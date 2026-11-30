@@ -156,6 +156,22 @@ internal class MinIntervalGate(private val intervalMs: Long) {
     }
 }
 
+/**
+ * Contract §8: which TV frames the phone stays awake to answer. A frame wakes a sleeping phone
+ * only long enough to be received, and the answer is built after that.
+ */
+internal object ServeWakePolicy {
+    /** Asked for again at most this often, so every request still gets most of the hold. */
+    const val REARM_MS = 2_000L
+
+    /** `browsing` and unknown frames ask for nothing, so they keep nothing awake. */
+    fun wanted(frame: TvFrame): Boolean = when (frame) {
+        is TvFrame.CatWant, is TvFrame.Play, is TvFrame.DetailWant, is TvFrame.SeasonWant,
+        is TvFrame.ThumbWant, TvFrame.Refresh -> true
+        else -> false
+    }
+}
+
 /** Contract §6.1 and §8: whether a TV's `play` may run, decided before anything is touched. */
 internal object LibraryPlayPolicy {
     const val ANDROID_S = 31

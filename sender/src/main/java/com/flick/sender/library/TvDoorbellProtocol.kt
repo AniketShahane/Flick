@@ -176,6 +176,50 @@ internal object KnockPolicy {
     /** The pause after the accept that failed following one that waited [previousMs] (0: the last one succeeded). */
     fun acceptBackoffMs(previousMs: Long): Long =
         if (previousMs <= 0L) ACCEPT_BACKOFF_FIRST_MS else (previousMs * 2).coerceAtMost(ACCEPT_BACKOFF_MAX_MS)
+
+    const val ACCEPT_FAILURES_BROKEN = 5
+
+    /**
+     * Whether [failures] accepts failing in a row, none working between them, mean the socket
+     * has stopped listening. A queue of connections that were reset fails once each and then
+     * blocks again; a listener the platform ended fails at once, every time.
+     */
+    fun listenerBroken(failures: Int): Boolean = failures >= ACCEPT_FAILURES_BROKEN
+}
+
+/**
+ * §13.1: the wait before the listener is bound again after a bind failed or a listener stopped
+ * accepting. Nothing else would try: the next network or pairing change may be hours away, and
+ * until then no knock can land.
+ */
+internal class DoorbellRebindBackoff {
+    private var failures = 0
+
+    fun afterFailedBind(): Long = STEPS_MS.getOrElse(failures++) { STEADY_MS }
+
+    /**
+     * A listener bound for [upMs] stopped accepting. One that had worked is bound again at
+     * once; one that broke young counts as a failed bind, so a socket that binds and breaks
+     * over and over cannot spin.
+     */
+    fun afterBroken(upMs: Long): Long {
+        if (upMs >= STABLE_MS) {
+            failures = 0
+            return 0L
+        }
+        return afterFailedBind()
+    }
+
+    /** A different address or network starts from its own first try. */
+    fun reset() {
+        failures = 0
+    }
+
+    companion object {
+        val STEPS_MS = listOf(1_000L, 5_000L, 15_000L)
+        const val STEADY_MS = 60_000L
+        const val STABLE_MS = 30_000L
+    }
 }
 
 /**

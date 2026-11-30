@@ -33,15 +33,21 @@ enum class TvConnectMode(internal val stored: String) {
 }
 
 /** Why a phone-side resume without a tap on the Connect screen started. */
-internal enum class SilentResumeKind(val journalEvent: String, val logName: String, val personActed: Boolean) {
+internal enum class SilentResumeKind(
+    val journalEvent: String,
+    val logName: String,
+    val personActed: Boolean,
+    /** A knock from that TV stands behind it, so the TV was reachable moments ago. */
+    val knockBacked: Boolean,
+) {
     /** A TV's verified knock. */
-    KNOCK("knock_resume", "knock resume", personActed = false),
+    KNOCK("knock_resume", "knock resume", personActed = false, knockBacked = true),
 
     /** The app came to the foreground. */
-    OPEN("open_resume", "open resume", personActed = true),
+    OPEN("open_resume", "open resume", personActed = true, knockBacked = false),
 
     /** "Connect" on the prompt. */
-    PROMPT("prompt_resume", "prompt resume", personActed = true),
+    PROMPT("prompt_resume", "prompt resume", personActed = true, knockBacked = true),
 }
 
 internal object KnockReplyPolicy {

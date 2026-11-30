@@ -216,6 +216,35 @@ class TvDoorbellTest {
         assertEquals(KnockPolicy.ACCEPT_BACKOFF_MAX_MS, KnockPolicy.acceptBackoffMs(KnockPolicy.ACCEPT_BACKOFF_MAX_MS))
     }
 
+    @Test fun onlyARunOfAcceptFailuresMeansTheListenerIsGone() {
+        assertFalse(KnockPolicy.listenerBroken(1))
+        assertFalse(KnockPolicy.listenerBroken(KnockPolicy.ACCEPT_FAILURES_BROKEN - 1))
+        assertTrue(KnockPolicy.listenerBroken(KnockPolicy.ACCEPT_FAILURES_BROKEN))
+    }
+
+    @Test fun aFailedBindIsTriedAgainSoonThenEveryMinute() {
+        val backoff = DoorbellRebindBackoff()
+        assertEquals(listOf(1_000L, 5_000L, 15_000L, 60_000L, 60_000L), List(5) { backoff.afterFailedBind() })
+        backoff.reset()
+        assertEquals(1_000L, backoff.afterFailedBind())
+    }
+
+    @Test fun aListenerThatHadWorkedIsBoundAgainAtOnce() {
+        val backoff = DoorbellRebindBackoff()
+        backoff.afterFailedBind()
+        backoff.afterFailedBind()
+        assertEquals(0L, backoff.afterBroken(DoorbellRebindBackoff.STABLE_MS))
+        // And its own failed bind starts the waits from the top.
+        assertEquals(1_000L, backoff.afterFailedBind())
+    }
+
+    @Test fun aListenerThatBreaksYoungCannotSpin() {
+        val backoff = DoorbellRebindBackoff()
+        assertEquals(0L, backoff.afterBroken(DoorbellRebindBackoff.STABLE_MS))
+        val young = DoorbellRebindBackoff.STABLE_MS - 1
+        assertEquals(listOf(1_000L, 5_000L, 15_000L, 60_000L), List(4) { backoff.afterBroken(young) })
+    }
+
     @Test fun onlyPrivateIpv4PeersAreAllowed() {
         listOf("10.0.0.2", "172.16.0.1", "172.31.255.255", "192.168.1.30").forEach { assertTrue(it, KnockPolicy.peerAllowed(it)) }
         listOf(null, "127.0.0.1", "8.8.8.8", "172.32.0.1", "169.254.1.1", "::1", "fe80::1", "192.168.01.1")
@@ -410,7 +439,12 @@ class TvDoorbellTest {
         val nonce = "MzMzMzMzMzMzMzMzMzMzMw"
     }
 
-    private fun listener(clock: () -> Long, bell: Bell, newServer: () -> ServerSocket = ::ServerSocket): TvDoorbell =
+    private fun listener(
+        clock: () -> Long,
+        bell: Bell,
+        onAcceptFailed: (Boolean) -> Unit = {},
+        newServer: () -> ServerSocket = ::ServerSocket,
+    ): TvDoorbell =
         TvDoorbell(
             keyFor = keys,
             onKnock = { t, k, peer, reply ->
@@ -428,6 +462,8 @@ class TvDoorbellTest {
                 assertEquals(tvId to keyId, t to k)
                 bell.answer
             },
+            onAcceptFailed = onAcceptFailed,
+            pause = {},
         )
 
     private fun validKnock(bound: Int, bell: Bell): (String) -> String = { hello ->
@@ -645,6 +681,79 @@ class TvDoorbellTest {
             assertEquals(KnockProtocol.ok(), exchange(bound, validKnock(bound, bell)))
             assertTrue(bell.knocks.await(3, TimeUnit.SECONDS))
             assertEquals(bound, doorbell.port)
+        } finally {
+            doorbell.shutdown()
+        }
+    }
+
+    @Test fun aFewAcceptFailuresInARowAreStillTheSameListener() {
+        val bell = Bell()
+        val failures = AtomicInteger(KnockPolicy.ACCEPT_FAILURES_BROKEN - 1)
+        val reports = java.util.concurrent.CopyOnWriteArrayList<Boolean>()
+        val doorbell = listener({ 0L }, bell, onAcceptFailed = { reports += it }) {
+            object : ServerSocket() {
+                override fun accept(): Socket {
+                    if (failures.getAndDecrement() > 0) throw SocketException("aborted")
+                    return super.accept()
+                }
+            }
+        }
+        val bound = doorbell.bind(InetAddress.getByName("127.0.0.1"))!!
+        try {
+            assertEquals(KnockProtocol.ok(), exchange(bound, validKnock(bound, bell)))
+            assertTrue(bell.knocks.await(3, TimeUnit.SECONDS))
+            assertEquals(bound, doorbell.port)
+            // Said once, at the first failure of the run, and never as broken.
+            assertEquals(listOf(false), reports.toList())
+        } finally {
+            doorbell.shutdown()
+        }
+    }
+
+    @Test fun aListenerThatOnlyFailsClosesItselfAndSaysSo() {
+        val bell = Bell()
+        val broken = CountDownLatch(1)
+        val reports = java.util.concurrent.CopyOnWriteArrayList<Boolean>()
+        val servers = AtomicInteger(0)
+        val dead = java.util.concurrent.atomic.AtomicReference<ServerSocket>()
+        val doorbell = listener({ 0L }, bell, onAcceptFailed = {
+            reports += it
+            if (it) broken.countDown()
+        }) {
+            if (servers.getAndIncrement() > 0) ServerSocket() else object : ServerSocket() {
+                override fun accept(): Socket = throw SocketException("not listening")
+            }.also { dead.set(it) }
+        }
+        doorbell.bind(InetAddress.getByName("127.0.0.1"))!!
+        try {
+            assertTrue(broken.await(3, TimeUnit.SECONDS))
+            assertEquals(listOf(false, true), reports.toList())
+            assertNull(doorbell.port)
+            assertTrue(dead.get().isClosed)
+            // The next bind listens again, and a knock lands.
+            val bound = doorbell.bind(InetAddress.getByName("127.0.0.1"))!!
+            assertEquals(KnockProtocol.ok(), exchange(bound, validKnock(bound, bell)))
+            assertTrue(bell.knocks.await(3, TimeUnit.SECONDS))
+        } finally {
+            doorbell.shutdown()
+        }
+    }
+
+    @Test fun aReportThatThrowsDoesNotStopTheListener() {
+        val bell = Bell()
+        val failures = AtomicInteger(1)
+        val doorbell = listener({ 0L }, bell, onAcceptFailed = { throw IllegalStateException("report") }) {
+            object : ServerSocket() {
+                override fun accept(): Socket {
+                    if (failures.getAndDecrement() > 0) throw SocketException("aborted")
+                    return super.accept()
+                }
+            }
+        }
+        val bound = doorbell.bind(InetAddress.getByName("127.0.0.1"))!!
+        try {
+            assertEquals(KnockProtocol.ok(), exchange(bound, validKnock(bound, bell)))
+            assertTrue(bell.knocks.await(3, TimeUnit.SECONDS))
         } finally {
             doorbell.shutdown()
         }

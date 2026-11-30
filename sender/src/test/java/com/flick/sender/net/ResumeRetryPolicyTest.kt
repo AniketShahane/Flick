@@ -19,4 +19,21 @@ class ResumeRetryPolicyTest {
     @Test fun aPhoneOffWifiIsNotMadeToWait() {
         assertFalse(ResumeRetryPolicy.sweepsAgain(sweep = 1, userDial = true, onWifi = false))
     }
+
+    @Test fun aKnockedResumeThatOnlyMetTheNetworkSweepsOnceMore() {
+        assertTrue(SilentResumeRetry.sweepsAgain(sweep = 1, knocked = true, transportOnly = true, onWifi = true))
+        assertFalse(SilentResumeRetry.sweepsAgain(sweep = 2, knocked = true, transportOnly = true, onWifi = true))
+    }
+
+    @Test fun aResumeNoKnockStandsBehindIsNotRepeated() {
+        assertFalse(SilentResumeRetry.sweepsAgain(sweep = 1, knocked = false, transportOnly = true, onWifi = true))
+    }
+
+    @Test fun anAnswerThatQuestionsThePairingIsNotAskedForTwice() {
+        assertFalse(SilentResumeRetry.sweepsAgain(sweep = 1, knocked = true, transportOnly = false, onWifi = true))
+    }
+
+    @Test fun aKnockedResumeOffWifiIsNotRepeated() {
+        assertFalse(SilentResumeRetry.sweepsAgain(sweep = 1, knocked = true, transportOnly = true, onWifi = false))
+    }
 }

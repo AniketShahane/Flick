@@ -212,6 +212,7 @@ internal class TvLibrary(
     private val thumbGate = Semaphore(THUMBS_IN_FLIGHT)
     private val thumbLimiter = SlidingWindowLimiter(THUMBS_PER_WINDOW, THUMB_WINDOW_MS)
     private val refreshGate = MinIntervalGate(REFRESH_INTERVAL_MS)
+    private val serveWake = MinIntervalGate(ServeWakePolicy.REARM_MS)
     private val detailGate = RequestGate(ANSWERS_IN_FLIGHT, ANSWERS_PER_WINDOW, ANSWER_WINDOW_MS)
     private val seasonGate = RequestGate(ANSWERS_IN_FLIGHT, ANSWERS_PER_WINDOW, ANSWER_WINDOW_MS)
     private var prefetchJob: Job? = null
@@ -542,6 +543,7 @@ internal class TvLibrary(
     private fun onTvFrame(frame: TvFrame) {
         // Every request is the TV in use, which is what the ready window measures.
         touchReadyWindow()
+        if (ServeWakePolicy.wanted(frame) && serveWake.tryPass(now())) TvReadyService.holdBriefWake(context)
         when (frame) {
             is TvFrame.CatWant -> onCatWant(frame.have)
             is TvFrame.Play -> onPlay(frame)
