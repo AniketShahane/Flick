@@ -135,4 +135,4 @@ object DirectLinkReset {
 }
 
 /** Where a teardown was decided; journaled by name. */
-internal enum class TeardownSite { IDLE, MIDFILM, PREFLIGHT }
+internal enum class TeardownSite { IDLE, MIDFILM, PREFLIGHT, KNOCK }

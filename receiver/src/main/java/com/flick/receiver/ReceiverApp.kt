@@ -89,6 +89,7 @@ import com.flick.receiver.library.decodeLibraryThumbnail
 import com.flick.receiver.net.ControlPortStore
 import com.flick.receiver.net.ControlServer
 import com.flick.receiver.net.DirectLinkReset
+import com.flick.receiver.net.KnockLinkRepair
 import com.flick.receiver.net.LanAddress
 import com.flick.receiver.net.LanBindingMonitor
 import com.flick.receiver.net.LanBlipPolicy
@@ -479,6 +480,11 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
             knockBook = knockBook,
         )
     }
+    val server = remember {
+        ControlServer(pairing, session, { playbackFlow.value }, library = libraryServer) { peer, trigger, stillQuiet ->
+            DirectLinkReset.watch(context, peer, trigger, stillQuiet)
+        }
+    }
     val doorbell = remember {
         TvDoorbell(
             book = knockBook,
@@ -493,6 +499,13 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
             scope = scope,
             times = KnockTimes.process,
             journal = { event, fields -> IncidentJournal.record(event, *fields.toTypedArray()) },
+            repair = { host ->
+                KnockLinkRepair.run(context, host) {
+                    KnockLinkRepair.allowed(
+                        server.castActive(), controller.lastMediaByteAtMs(), android.os.SystemClock.elapsedRealtime(),
+                    )
+                }
+            },
         )
     }
     val doorbellFace by doorbell.face.collectAsState()
@@ -512,11 +525,6 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
         }
     }
     val upNextOffer by library.upNext.collectAsState()
-    val server = remember {
-        ControlServer(pairing, session, { playbackFlow.value }, library = libraryServer) { peer, trigger, stillQuiet ->
-            DirectLinkReset.watch(context, peer, trigger, stillQuiet)
-        }
-    }
     val portStore = remember { ControlPortStore(context) }
     val activity = LocalActivity.current
     val summonArmed by summoner.armed.collectAsState()

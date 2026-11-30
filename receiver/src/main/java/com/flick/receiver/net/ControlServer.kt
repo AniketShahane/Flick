@@ -365,6 +365,9 @@ class ControlServer(
         emit(connection, json(audioSilentFrameFields(castId, mime)))
     }
 
+    /** Whether a cast is loading or playing, so the direct link to its phone is in use. Safe from any thread. */
+    fun castActive(): Boolean = ownership.isBusy()
+
     /** Main-thread local TV exit uses the same cast-correlated terminal path as WS stop. */
     fun stopLocalCast(): Boolean {
         val connection = active ?: return false

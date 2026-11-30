@@ -403,6 +403,9 @@ class TvDoorbellTest {
         var linked: Set<String> = emptySet(),
         val times: KnockTimes = KnockTimes(),
         hosts: List<String> = paired.indices.map { "192.168.1.${20 + it}" },
+        /** Empty: a round is never knocked again by itself, as the tests of one round expect. */
+        val againGapsMs: List<Long> = emptyList(),
+        val lostBudget: Int = 0,
     ) {
         val calls = mutableListOf<Long>()
         val knocked = mutableListOf<String>()
@@ -417,6 +420,10 @@ class TvDoorbellTest {
 
         /** How long a swept port's connect takes to fail: 0 is a refusal, more a host that drops it. */
         var sweepDropMs = 0L
+
+        /** Every host the doorbell asked to have its path repaired, and what the repair says it did. */
+        val repairs = mutableListOf<String>()
+        var repairClears = false
         var local: String? = "192.168.1.30"
         var key: String? = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
         private val script = ArrayDeque(outcomes)
@@ -464,6 +471,9 @@ class TvDoorbellTest {
             work = StandardTestDispatcher(test.testScheduler),
             times = times,
             journal = { event, fields -> journal += (listOf(event) + fields.map { (k, v) -> "$k=$v" }).joinToString(" ") },
+            againGapsMs = againGapsMs,
+            lostBudget = lostBudget,
+            repair = { host -> repairs += host; repairClears },
         )
 
         /** STARTED, then the bind loop's first pass binds the server: a cold start's order. */
@@ -548,11 +558,15 @@ class TvDoorbellTest {
     fun idleKeysAreRateLimited() = runTest {
         val h = Harness(this, List(10) { KnockOutcome.ANSWERED }, setOf(keyId))
         h.start()
-        advanceUntilIdle()
+        advanceTimeBy(200)
+        runCurrent()
         h.doorbell.onIdleKey()
-        advanceUntilIdle()
+        advanceTimeBy(KnockPolicy.KEY_GAP_MS - 201)
+        runCurrent()
+        h.doorbell.onIdleKey()
+        runCurrent()
         assertEquals(1, h.calls.size)
-        advanceTimeBy(KnockPolicy.KEY_GAP_MS)
+        advanceTimeBy(1)
         h.doorbell.onIdleKey()
         advanceUntilIdle()
         assertEquals(2, h.calls.size)
@@ -1050,6 +1064,268 @@ class TvDoorbellTest {
         advanceUntilIdle()
         assertEquals(2, h.calls.size)
         assertEquals(DoorbellFace.UNANSWERED, h.doorbell.face.value)
+    }
+
+    // --- Knocking again without a key --------------------------------------------
+
+    private fun Harness.triggers() = journal.filter { it.startsWith("knock_round") }
+        .map { it.substringAfter("trigger=").substringBefore(' ') }
+
+    @Test
+    fun onlyARoundNoPhoneHeardIsKnockedAgain() {
+        assertEquals(
+            setOf(KnockOutcome.UNREACHABLE, KnockOutcome.NO_HELLO, KnockOutcome.SILENT),
+            KnockOutcome.entries.filter(KnockPolicy::knocksAgain).toSet(),
+        )
+        assertFalse(KnockPolicy.knocksAgain(null))
+    }
+
+    @Test
+    fun theSeriesKeepsToThePhonesGate() {
+        // One admitted knock per 5 s and six a minute per peer (library-channel §13).
+        assertTrue(KnockPolicy.AGAIN_GAPS_MS.all { it >= KnockPolicy.ADMISSION_GAP_MS })
+        assertTrue(KnockPolicy.LOST_GAP_MS + KnockPolicy.AGAIN_GAPS_MS[1] >= KnockPolicy.ADMISSION_GAP_MS)
+        val starts = KnockPolicy.AGAIN_GAPS_MS.runningFold(0L) { at, gap -> at + gap }
+        assertTrue(starts.count { it < 60_000L } <= 6)
+        assertEquals(KnockPolicy.AGAIN_GAPS_MS.first(), KnockPolicy.againWaitMs(0))
+        assertNull(KnockPolicy.againWaitMs(KnockPolicy.AGAIN_GAPS_MS.size))
+        // The phone's dial may take a connect timeout, a pause and a second dial before the link.
+        assertTrue(KnockPolicy.CONNECTING_GRACE_MS >= 6_000L + 1_000L + 6_000L)
+    }
+
+    @Test
+    fun aRoundNoPhoneHeardIsKnockedAgainAfterEachGapThenLeftAlone() = runTest {
+        val h = Harness(this, emptyList(), setOf(keyId), againGapsMs = listOf(10_000L, 20_000L))
+        h.start()
+        advanceUntilIdle()
+        assertEquals(listOf(0L, 1_600L, 11_700L, 13_300L, 33_400L, 35_000L), h.calls)
+        assertEquals(listOf("start", "again", "again"), h.triggers())
+        assertEquals(DoorbellFace.UNANSWERED, h.doorbell.face.value)
+    }
+
+    @Test
+    fun aKnockMadeAgainKeepsTheScreenUntilAPhoneAnswers() = runTest {
+        val outcomes = listOf(KnockOutcome.UNREACHABLE, KnockOutcome.UNREACHABLE, KnockOutcome.ANSWERED)
+        val h = Harness(this, outcomes, setOf(keyId), againGapsMs = listOf(10_000L))
+        h.start()
+        advanceTimeBy(1_800)
+        runCurrent()
+        assertEquals(DoorbellFace.UNANSWERED, h.doorbell.face.value)
+        advanceTimeBy(9_950)
+        runCurrent()
+        assertEquals(3, h.calls.size)
+        assertEquals(DoorbellFace.UNANSWERED, h.doorbell.face.value)
+        advanceTimeBy(100)
+        runCurrent()
+        assertEquals(DoorbellFace.WAKING, h.doorbell.face.value)
+        h.linked = setOf(keyId)
+        h.doorbell.onLinkChanged(true, lost = false)
+        advanceUntilIdle()
+        assertEquals(DoorbellFace.QUIET, h.doorbell.face.value)
+        assertEquals(3, h.calls.size)
+    }
+
+    @Test
+    fun aPhoneThatAnsweredAndNeverLinkedIsKnockedAgainAfterTheGrace() = runTest {
+        val h = Harness(this, List(2) { KnockOutcome.ANSWERED }, setOf(keyId), againGapsMs = listOf(10_000L))
+        h.start()
+        advanceUntilIdle()
+        assertEquals(listOf(0L, 100L + KnockPolicy.CONNECTING_GRACE_MS + 10_000L), h.calls)
+        assertEquals(listOf("start", "again"), h.triggers())
+        assertEquals(DoorbellFace.UNANSWERED, h.doorbell.face.value)
+    }
+
+    @Test
+    fun aPhoneThatAskedOrDeclinedIsNotKnockedAgain() = runTest {
+        val asked = Harness(this, listOf(KnockOutcome.ASKED), setOf(keyId), againGapsMs = listOf(10_000L))
+        asked.start()
+        advanceUntilIdle()
+        assertEquals(1, asked.calls.size)
+
+        val declined = Harness(this, listOf(KnockOutcome.DECLINED), setOf(keyId), againGapsMs = listOf(10_000L))
+        declined.start()
+        advanceUntilIdle()
+        assertEquals(1, declined.calls.size)
+
+        // One phone asking holds the round even when another never heard it.
+        val both = listOf(KnockOutcome.UNREACHABLE, KnockOutcome.UNREACHABLE, KnockOutcome.ASKED)
+        val mixed = Harness(this, both, setOf(keyId, otherKeyId), againGapsMs = listOf(10_000L))
+        mixed.start()
+        advanceUntilIdle()
+        assertEquals(3, mixed.calls.size)
+    }
+
+    @Test
+    fun stoppingOrALinkEndsTheSeries() = runTest {
+        val stopped = Harness(this, emptyList(), setOf(keyId), againGapsMs = listOf(10_000L, 20_000L))
+        stopped.start()
+        advanceTimeBy(5_000)
+        runCurrent()
+        stopped.doorbell.onStopped()
+        advanceUntilIdle()
+        assertEquals(2, stopped.calls.size)
+
+        val linked = Harness(this, emptyList(), setOf(keyId), againGapsMs = listOf(10_000L, 20_000L))
+        linked.start()
+        advanceTimeBy(5_000)
+        runCurrent()
+        linked.linked = setOf(keyId)
+        linked.doorbell.onLinkChanged(true, lost = false)
+        advanceUntilIdle()
+        assertEquals(2, linked.calls.size)
+        assertEquals(listOf("start"), linked.triggers())
+    }
+
+    @Test
+    fun aKeyRoundStartsTheSeriesAfresh() = runTest {
+        val h = Harness(this, emptyList(), setOf(keyId), againGapsMs = listOf(10_000L))
+        h.start()
+        advanceUntilIdle()
+        assertEquals(4, h.calls.size)
+        advanceTimeBy(KnockPolicy.KEY_GAP_MS)
+        h.doorbell.onIdleKey()
+        advanceUntilIdle()
+        assertEquals(8, h.calls.size)
+        assertEquals(listOf("start", "again", "key", "again"), h.triggers())
+    }
+
+    @Test
+    fun aLinkLostWithoutACloseIsKnockedBackAfterAPauseWithinItsBudget() = runTest {
+        val h = Harness(this, List(4) { KnockOutcome.ANSWERED }, setOf(keyId), againGapsMs = listOf(10_000L), lostBudget = 1)
+        fun link() {
+            h.linked = setOf(keyId)
+            h.doorbell.onLinkChanged(true, lost = false)
+        }
+        fun drop(lost: Boolean) {
+            h.linked = emptySet()
+            h.doorbell.onLinkChanged(false, lost)
+        }
+        h.start()
+        advanceTimeBy(200)
+        runCurrent()
+        link()
+        advanceTimeBy(60_000)
+        // The phone hung up on purpose: it is not knocked back.
+        drop(lost = false)
+        advanceUntilIdle()
+        assertEquals(1, h.calls.size)
+
+        link()
+        drop(lost = true)
+        advanceTimeBy(KnockPolicy.LOST_GAP_MS - 1)
+        runCurrent()
+        assertEquals(1, h.calls.size)
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(2, h.calls.size)
+        assertEquals(DoorbellFace.QUIET, h.doorbell.face.value)
+        advanceTimeBy(200)
+        runCurrent()
+        assertEquals(listOf("start", "again"), h.triggers())
+
+        // The budget is spent until somebody uses the remote.
+        link()
+        drop(lost = true)
+        advanceUntilIdle()
+        assertEquals(2, h.calls.size)
+        advanceTimeBy(KnockPolicy.KEY_GAP_MS)
+        h.doorbell.onIdleKey()
+        advanceTimeBy(200)
+        runCurrent()
+        assertEquals(3, h.calls.size)
+        link()
+        drop(lost = true)
+        // So soon after the key's round, the phone's gate sets the wait instead.
+        advanceTimeBy(KnockPolicy.START_GAP_MS)
+        runCurrent()
+        assertEquals(4, h.calls.size)
+    }
+
+    @Test
+    fun aLostLinkReportedTwiceIsKnockedBackOnce() = runTest {
+        val h = Harness(this, List(3) { KnockOutcome.ANSWERED }, setOf(keyId), againGapsMs = listOf(10_000L), lostBudget = 3)
+        h.start()
+        advanceTimeBy(200)
+        runCurrent()
+        h.linked = setOf(keyId)
+        h.doorbell.onLinkChanged(true, lost = false)
+        h.linked = emptySet()
+        h.doorbell.onLinkChanged(false, lost = true)
+        h.doorbell.onLinkChanged(false, lost = true)
+        advanceTimeBy(KnockPolicy.START_GAP_MS + 200)
+        runCurrent()
+        assertEquals(2, h.calls.size)
+        // The same loss again, as a re-collected flow replays it, with the link never back.
+        h.doorbell.onLinkChanged(false, lost = true)
+        advanceTimeBy(KnockPolicy.START_GAP_MS + KnockPolicy.LOST_GAP_MS)
+        runCurrent()
+        assertEquals(2, h.calls.size)
+    }
+
+    @Test
+    fun aPhoneThatAcceptsNoConnectionGetsARepairAndAKnockRightAfterIt() = runTest {
+        val outcomes = listOf(KnockOutcome.UNREACHABLE, KnockOutcome.UNREACHABLE, KnockOutcome.ANSWERED)
+        val h = Harness(this, outcomes, setOf(keyId))
+        h.repairClears = true
+        h.start()
+        advanceTimeBy(2_000)
+        runCurrent()
+        assertEquals(listOf("192.168.1.20"), h.repairs)
+        assertEquals(listOf(0L, 1_600L, 1_700L), h.calls)
+        assertTrue(h.swept.isEmpty())
+        assertEquals(DoorbellFace.WAKING, h.doorbell.face.value)
+        assertEquals(listOf("knock_round trigger=start phones=1 outcome=answered sweep=none"), h.journal)
+    }
+
+    @Test
+    fun aRepairIsAskedOncePerPhoneAndSeries() = runTest {
+        val h = Harness(this, emptyList(), setOf(keyId), againGapsMs = listOf(10_000L))
+        h.start()
+        advanceUntilIdle()
+        assertEquals(4, h.calls.size)
+        assertEquals(listOf("192.168.1.20"), h.repairs)
+        // A key is a new series, so a link that broke since is looked at again.
+        advanceTimeBy(KnockPolicy.KEY_GAP_MS)
+        h.doorbell.onIdleKey()
+        advanceUntilIdle()
+        assertEquals(listOf("192.168.1.20", "192.168.1.20"), h.repairs)
+    }
+
+    @Test
+    fun noRepairUntilALinkThatJustEndedHasHadTimeToClear() = runTest {
+        assertTrue(KnockPolicy.mayRepair(null, 0))
+        assertFalse(KnockPolicy.mayRepair(1_000, 1_000 + KnockPolicy.REPAIR_QUIET_MS - 1))
+        assertTrue(KnockPolicy.mayRepair(1_000, 1_000 + KnockPolicy.REPAIR_QUIET_MS))
+
+        val outcomes = listOf(KnockOutcome.ANSWERED)
+        val h = Harness(this, outcomes, setOf(keyId), againGapsMs = listOf(10_000L, 45_000L), lostBudget = 1)
+        h.start()
+        advanceTimeBy(200)
+        runCurrent()
+        h.linked = setOf(keyId)
+        h.doorbell.onLinkChanged(true, lost = false)
+        advanceTimeBy(100_000)
+        h.linked = emptySet()
+        h.doorbell.onLinkChanged(false, lost = true)
+        // The knock for the lost link goes nowhere 5 s after it: both ends may still hold the link.
+        advanceTimeBy(KnockPolicy.LOST_GAP_MS + 2_000)
+        runCurrent()
+        assertEquals(3, h.calls.size)
+        assertTrue(h.repairs.isEmpty())
+        // The next of the series is past the 45 s, and asks.
+        advanceUntilIdle()
+        assertEquals(5, h.calls.size)
+        assertEquals(listOf("192.168.1.20"), h.repairs)
+    }
+
+    @Test
+    fun aPhoneThatRefusedOrWentSilentIsNotRepaired() = runTest {
+        val h = Harness(this, listOf(KnockOutcome.SILENT), setOf(keyId))
+        h.repairClears = true
+        h.start()
+        advanceUntilIdle()
+        assertTrue(h.repairs.isEmpty())
+        assertEquals(1, h.calls.size)
     }
 
     @Test
