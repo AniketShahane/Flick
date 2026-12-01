@@ -21,6 +21,8 @@ import java.io.InputStreamReader
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -1863,20 +1865,22 @@ class TvDoorbellTest {
     fun aConnectionCutBeforeTheProofIsNoHello() = runBlocking {
         val loopback = InetAddress.getLoopbackAddress()
         ServerSocket(0, 1, loopback).use { server ->
+            val connected = CountDownLatch(1)
             val phone = thread {
                 server.accept().use { s ->
+                    // A reset that beats the client's own connect check is a failed connect, not a cut one.
+                    connected.await(5, TimeUnit.SECONDS)
                     // A reset, not a clean close: the read fails with an I/O error, not end-of-stream.
                     s.setSoLinger(true, 0)
                 }
             }
-            var connected = false
             val outcome = SocketKnockTransport().knock(
                 loopback.hostAddress!!, server.localPort, loopback.hostAddress!!, tvId, keyId, key,
-                connected = { connected = true },
+                connected = { connected.countDown() },
             ) { true }
             phone.join()
             assertEquals(KnockOutcome.NO_HELLO, outcome)
-            assertTrue(connected)
+            assertEquals(0L, connected.count)
         }
     }
 
