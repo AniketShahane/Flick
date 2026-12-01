@@ -1064,8 +1064,6 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
                     if (!servedWithin(PhoneDirectLink.SERVING_PROOF_MS)) {
                         unheardHost?.let { releaseDirectLink(it, "knock_unanswered") }
                     }
-                    sweep++
-                    FlickLog.i("ws", "${kind.logName} sweep=$sweep")
                     // The first sweep may have used most of the knock's lock, and the wait below
                     // does not count down while the phone sleeps.
                     TvReadyService.extendKnockWake()
@@ -1074,6 +1072,8 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
                         outcome = "superseded"
                         return@launch
                     }
+                    sweep++
+                    FlickLog.i("ws", "${kind.logName} sweep=$sweep")
                     candidates += swept
                     swept.clear()
                     dialed.clear()
