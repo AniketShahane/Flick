@@ -799,12 +799,22 @@ the failures.
   process the platform is restarting, a direct link one side still holds. Each wait is past
   the phone's 5-s gate and the series stays under its six a minute (§13.1). Such a round goes
   through every check a start does (a link, an ask window or a decline meanwhile drops it), is
-  journaled `trigger=again`, and leaves the idle screen as it was until a phone answers it.
+  journaled `trigger=again`, and leaves the idle screen as it was until a phone answers it: its
+  own failures add no "Couldn't wake" hint to a screen that showed none.
   `asked` and `declined` are never knocked again (the phone has answered), nor are no LAN
-  address and no key (not the phone's to fix).
+  address and no key (not the phone's to fix). A start that is itself still owed (it found no
+  LAN address) is made as that start, never as a knock again.
+- **Whom a knock made again wakes:** nobody asked for it, so it must not take the TV from a
+  phone in use. While a cast is loading or playing it knocks nobody and its series ends (the
+  cast's control session is the link). While a phone holds the TV's control socket it knocks
+  that phone alone, and nobody when that phone cannot be knocked (linked, or no stored
+  address); the holder itself is still knocked because the TV never times a control socket
+  out, so the one it holds may be what a sleeping phone left behind. With no control socket
+  it knocks every phone a start would. Start, rebind and key rounds are unchanged.
 - **Lost link:** when the last link is **lost** (above) while STARTED, the TV knocks 5 s later
   (the phone re-dials its library socket by itself 2 s after losing it while control lives, and
-  that must win when it can), and that round's failures are knocked again as above. At most
+  that must win when it can). That knock is ahead of the series, not part of it: when it fails,
+  the waits of 10 s, 20 s, 45 s and 90 s follow in full. At most
   **three** lost links are knocked back between two remote keys on the idle screen, so a
   phone whose socket keeps dying while nobody watches is not woken for as long as the TV sits
   on that screen. A start owed again for the same lost link (above) takes its place.
@@ -864,7 +874,8 @@ empty library.
   screen still may under the key rules (the phone's prompt does not alert twice), and a rebind
   round owed meanwhile runs when the window ends.
 - A round that ended `declined` (some phone declined and none answered plainly or `ask`): today's
-  quiet text, and no more automatic rounds for the rest of that STARTED period.
+  quiet text, and no more automatic rounds for the rest of that STARTED period, or until a
+  phone links: its owner connected after all, so a link lost after that is knocked back.
 - Today's quiet text otherwise: no round yet, no LAN, no stored address or key, after a link
   comes up, and after that link is later closed by the phone. When the last link is lost instead,
   a start dropped for "linked" may be owed again (above), and the face then follows that round.

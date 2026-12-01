@@ -1765,10 +1765,17 @@ contract is [library-channel.md](design/library-channel.md); this section says w
   `armAgainLocked`): a round no phone heard, and a phone that answered plainly and did not link
   within the grace, are knocked again after 10, 20, 45 and 90 s, as an owed start that passes
   every check a start does, journaled `trigger=again`, and quiet on screen (`quiet` masks the
-  pending count and keeps the hint already shown) until a phone answers. A link **lost** while
+  pending count and keeps the hint already shown, and a quiet round's own failures add none)
+  until a phone answers. A link **lost** while
   STARTED is knocked back 5 s later (`LOST_GAP_MS`; the phone's own 2-s library re-dial wins
-  when it can), at most three times between two remote keys (`LOST_BUDGET`); `asked`, `declined`,
-  no LAN and no key are never knocked again. A phone that accepted no connection gets one
+  when it can), ahead of the series of four rather than as its first, at most three times
+  between two remote keys (`LOST_BUDGET`); `asked`, `declined`,
+  no LAN and no key are never knocked again. A knock made again wakes only whom
+  `KnockPolicy.unaskedTargets` allows: nobody while a cast is loading or playing
+  (`ControlServer.castActive`), only the phone whose control socket the TV holds
+  (`ControlServer.controllerKeyId`) while there is one, every phone a start would otherwise;
+  start, rebind and key rounds still knock everyone. A decline holds automatic rounds off for
+  the STARTED period or until a phone links. A phone that accepted no connection gets one
   direct-link repair per host and series (`KnockLinkRepair`, wired in `ReceiverApp` as the
   doorbell's `repair`): only with TDLS supported, no cast loading or playing
   (`ControlServer.castActive`), no media byte for 45 s, the last link ended 45 s or more ago

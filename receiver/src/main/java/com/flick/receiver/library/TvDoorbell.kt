@@ -445,6 +445,20 @@ object KnockPolicy {
     /** The wait before automatic knock number [made] + 1 of [gaps], or null once they are spent. */
     fun againWaitMs(made: Int, gaps: List<Long> = AGAIN_GAPS_MS): Long? = gaps.getOrNull(made)
 
+    /**
+     * The phones a round the TV makes by itself may knock, of the [targets] a start would.
+     * None while a cast is loading or playing: its control session is the link, and the phone
+     * answers such a knock with nothing. While a phone holds the control socket, that phone
+     * alone: waking another would take the TV from the one in use. The holder itself is still
+     * knocked because the TV never times a control socket out, so the one it holds may be a
+     * socket a sleeping phone left behind.
+     */
+    fun unaskedTargets(targets: List<String>, controllerKeyId: String?, castActive: Boolean): List<String> = when {
+        castActive -> emptyList()
+        controllerKeyId != null -> targets.filter { it == controllerKeyId }
+        else -> targets
+    }
+
     /** A remote key on the idle screen knocks only while no phone is linked, at most once per [KEY_GAP_MS]. */
     fun keyMayKnock(anyLinked: Boolean, lastRoundAtMs: Long?, nowMs: Long): Boolean =
         !anyLinked && (lastRoundAtMs == null || nowMs - lastRoundAtMs >= KEY_GAP_MS)
@@ -597,12 +611,15 @@ class SocketKnockTransport(
  * at a time, most recently proven first, moving on only when one never answered. Without a
  * LAN address it waits rather than failing. A phone that asks its owner holds automatic
  * rounds off for its prompt's life; a round in which phones only declined holds them off for
- * the STARTED period.
+ * the STARTED period, or until a phone links.
  *
- * A round no phone heard, a phone that answered and never linked, and a link lost without a
- * close are each knocked again without a key, after [againGapsMs]: at most that many times,
- * and for lost links at most [lostBudget] times between two remote keys. Those rounds leave
- * the screen as it was until a phone answers.
+ * A round no phone heard and a phone that answered and never linked are knocked again
+ * without a key, after [againGapsMs]: at most that many times. A link lost without a close is
+ * knocked once ahead of that series, at most [lostBudget] times between two remote keys. Those
+ * rounds leave the screen as it was until a phone answers, and knock only whom
+ * [KnockPolicy.unaskedTargets] allows: [controllerKeyId] is the phone whose control socket the
+ * TV holds now, [castActive] whether a cast is loading or playing. Both are called with no
+ * lock held.
  *
  * [repair] is asked once per phone and series of rounds, when that phone did not accept a
  * connection: true when it cleared something between this TV and that phone's address, so
@@ -628,6 +645,8 @@ class TvDoorbell(
     private val againGapsMs: List<Long> = KnockPolicy.AGAIN_GAPS_MS,
     private val lostBudget: Int = KnockPolicy.LOST_BUDGET,
     private val repair: (suspend (host: String) -> Boolean)? = null,
+    private val controllerKeyId: () -> String? = { null },
+    private val castActive: () -> Boolean = { false },
 ) {
     private val lock = Any()
     private var started = false
@@ -650,7 +669,7 @@ class TvDoorbell(
     private var notReady = false
     private var linked = false
 
-    /** A round this STARTED period ended declined: no more start or rebind rounds until the next one. */
+    /** A round this STARTED period ended declined: no more start or rebind rounds until the next one, or a link. */
     private var declinedThisStart = false
 
     /** A start or key round has made this STARTED period's start, so a later server round is a rebind. */
@@ -687,13 +706,13 @@ class TvDoorbell(
     fun onStarted() {
         synchronized(lock) {
             started = true
+            newSeriesLocked()
             startOwed = true
             declinedThisStart = false
             startMadeThisPeriod = false
             linkedSkipOwed = false
             deferredBy = null
             skipsJournaled.clear()
-            newSeriesLocked()
             lostLeft = lostBudget
         }
         startIfDue()
@@ -762,6 +781,8 @@ class TvDoorbell(
                 later?.cancel()
                 later = null
                 newSeriesLocked()
+                // A phone linked after all, so "not now" no longer speaks for this period.
+                declinedThisStart = false
                 times.lastAnsweredAtMs = null
                 endRoundLocked()
                 false
@@ -775,7 +796,8 @@ class TvDoorbell(
                         // The phone did not mean to leave, and asleep it cannot come back unasked.
                         lostLeft--
                         newSeriesLocked()
-                        armAgainLocked(KnockPolicy.LOST_GAP_MS)
+                        // Its own knock, ahead of the series: that one's failure starts the waits.
+                        armAgainLocked(KnockPolicy.LOST_GAP_MS, counts = false)
                     }
                 }
             }
@@ -790,11 +812,15 @@ class TvDoorbell(
             }
         ) return
         val linkedNow = linkedKeyIds()
-        val targets = KnockPolicy.targets(pairedKeyIds(), book.snapshot(), linkedNow)
+        val everyone = KnockPolicy.targets(pairedKeyIds(), book.snapshot(), linkedNow)
+        val unasked = KnockPolicy.unaskedTargets(everyone, controllerKeyId(), castActive())
         val local = localHost()
+        var knocked = 0
         synchronized(lock) {
             // A round still out keeps the start owed: it is made once that round ends.
             if (!startMayBeDueLocked()) return
+            // A rebind owed with it is a trigger of its own, so that round knocks everyone.
+            val targets = if (againOwed && !rebindOwed) unasked else everyone
             // The phone already heard this period's knock and answered with its owner's choice.
             if (declinedThisStart) {
                 startOwed = false
@@ -846,8 +872,9 @@ class TvDoorbell(
                 return
             }
             beginLocked(targets, linkedNow, isStart = true)
+            knocked = targets.size
         }
-        logBegin("start", targets.size)
+        logBegin("start", knocked)
     }
 
     private fun startMayBeDueLocked(): Boolean = started && serverReady && startOwed && round?.isActive != true
@@ -933,7 +960,8 @@ class TvDoorbell(
 
     private fun recordLocked(outcome: KnockOutcome, ofRound: Long) {
         roundOutcomes += outcome
-        if (KnockPolicy.hints(outcome)) hinted = true
+        // One made again adds no hint of its own: nobody asked for it, so its failure is not news.
+        if (!quiet && KnockPolicy.hints(outcome)) hinted = true
         if (outcome == KnockOutcome.NO_LAN) notReady = true
         when (outcome) {
             KnockOutcome.ANSWERED -> {
@@ -1004,15 +1032,19 @@ class TvDoorbell(
      * Knocks again by itself after [waitMs], unless the series is spent. The start it owes then
      * goes through every check a start does: a link, an ask or a decline meanwhile drops it.
      */
-    private fun armAgainLocked(waitMs: Long? = KnockPolicy.againWaitMs(againMade, againGapsMs)) {
+    private fun armAgainLocked(
+        waitMs: Long? = KnockPolicy.againWaitMs(againMade, againGapsMs),
+        counts: Boolean = true,
+    ) {
         if (waitMs == null || !started || linked || again?.isActive == true) return
-        if (againMade >= againGapsMs.size) return
         again = scope.launch {
             delay(waitMs)
             synchronized(lock) {
                 again = null
                 if (!started || linked) return@launch
-                againMade++
+                // A start still owed knocks the same phones under its own name, and knocks again after.
+                if (startOwed) return@launch
+                if (counts) againMade++
                 againOwed = true
                 startOwed = true
             }
@@ -1024,6 +1056,8 @@ class TvDoorbell(
     private fun newSeriesLocked() {
         again?.cancel()
         again = null
+        // Only the knock made again owed that start ([armAgainLocked] leaves a real one alone).
+        if (againOwed) startOwed = false
         againOwed = false
         againMade = 0
         repairedHosts.clear()

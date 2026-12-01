@@ -506,6 +506,8 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
                     )
                 }
             },
+            controllerKeyId = server::controllerKeyId,
+            castActive = server::castActive,
         )
     }
     val doorbellFace by doorbell.face.collectAsState()

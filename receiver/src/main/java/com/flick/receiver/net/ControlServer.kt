@@ -368,6 +368,9 @@ class ControlServer(
     /** Whether a cast is loading or playing, so the direct link to its phone is in use. Safe from any thread. */
     fun castActive(): Boolean = ownership.isBusy()
 
+    /** The phone whose control socket is installed now, or null. Never times out: a phone that left without a close still counts. */
+    fun controllerKeyId(): String? = active?.keyId
+
     /** Main-thread local TV exit uses the same cast-correlated terminal path as WS stop. */
     fun stopLocalCast(): Boolean {
         val connection = active ?: return false

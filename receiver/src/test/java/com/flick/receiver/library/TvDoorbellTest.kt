@@ -424,6 +424,10 @@ class TvDoorbellTest {
         /** Every host the doorbell asked to have its path repaired, and what the repair says it did. */
         val repairs = mutableListOf<String>()
         var repairClears = false
+
+        /** The phone whose control socket the TV holds, and whether a cast is loading or playing. */
+        var controller: String? = null
+        var casting = false
         var local: String? = "192.168.1.30"
         var key: String? = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
         private val script = ArrayDeque(outcomes)
@@ -474,6 +478,8 @@ class TvDoorbellTest {
             againGapsMs = againGapsMs,
             lostBudget = lostBudget,
             repair = { host -> repairs += host; repairClears },
+            controllerKeyId = { controller },
+            castActive = { casting },
         )
 
         /** STARTED, then the bind loop's first pass binds the server: a cold start's order. */
@@ -1084,9 +1090,11 @@ class TvDoorbellTest {
     fun theSeriesKeepsToThePhonesGate() {
         // One admitted knock per 5 s and six a minute per peer (library-channel §13).
         assertTrue(KnockPolicy.AGAIN_GAPS_MS.all { it >= KnockPolicy.ADMISSION_GAP_MS })
-        assertTrue(KnockPolicy.LOST_GAP_MS + KnockPolicy.AGAIN_GAPS_MS[1] >= KnockPolicy.ADMISSION_GAP_MS)
         val starts = KnockPolicy.AGAIN_GAPS_MS.runningFold(0L) { at, gap -> at + gap }
         assertTrue(starts.count { it < 60_000L } <= 6)
+        // A lost link's own knock comes ahead of the whole series.
+        val afterLoss = KnockPolicy.AGAIN_GAPS_MS.runningFold(KnockPolicy.LOST_GAP_MS) { at, gap -> at + gap }
+        assertTrue(afterLoss.count { it < 60_000L } <= 6)
         assertEquals(KnockPolicy.AGAIN_GAPS_MS.first(), KnockPolicy.againWaitMs(0))
         assertNull(KnockPolicy.againWaitMs(KnockPolicy.AGAIN_GAPS_MS.size))
         // The phone's dial may take a connect timeout, a pause and a second dial before the link.
@@ -1263,6 +1271,148 @@ class TvDoorbellTest {
     }
 
     @Test
+    fun aKnockMadeAgainIsForThePhoneInControlAndForNobodyDuringACast() {
+        val both = listOf(keyId, otherKeyId)
+        assertEquals(both, KnockPolicy.unaskedTargets(both, controllerKeyId = null, castActive = false))
+        assertEquals(listOf(otherKeyId), KnockPolicy.unaskedTargets(both, controllerKeyId = otherKeyId, castActive = false))
+        // The phone in control is linked, or has no address: nobody else is woken in its place.
+        assertTrue(KnockPolicy.unaskedTargets(listOf(keyId), controllerKeyId = otherKeyId, castActive = false).isEmpty())
+        assertTrue(KnockPolicy.unaskedTargets(both, controllerKeyId = null, castActive = true).isEmpty())
+        assertTrue(KnockPolicy.unaskedTargets(both, controllerKeyId = keyId, castActive = true).isEmpty())
+    }
+
+    @Test
+    fun aKnockMadeAgainWakesOnlyThePhoneHoldingTheControlSocket() = runTest {
+        val h = Harness(this, emptyList(), setOf(keyId, otherKeyId), againGapsMs = listOf(10_000L))
+        h.controller = keyId
+        h.start()
+        advanceUntilIdle()
+        // The start knocks every phone a start would; the knock made again leaves the other asleep.
+        assertEquals(listOf(otherKeyId, otherKeyId, keyId, keyId, keyId, keyId), h.knocked)
+        assertEquals(
+            listOf(
+                "knock_round trigger=start phones=2 outcome=unreachable sweep=missed",
+                "knock_round trigger=again phones=1 outcome=unreachable sweep=missed",
+            ),
+            h.journal,
+        )
+    }
+
+    @Test
+    fun aKnockMadeAgainWakesNobodyWhenThePhoneInControlCannotBeKnocked() = runTest {
+        val h = Harness(this, emptyList(), setOf(keyId), againGapsMs = listOf(10_000L, 20_000L))
+        h.controller = otherKeyId
+        h.start()
+        advanceUntilIdle()
+        assertEquals(2, h.calls.size)
+        assertEquals(listOf("knock_round trigger=start phones=1 outcome=unreachable sweep=missed"), h.journal)
+        // A key still knocks every phone.
+        advanceTimeBy(KnockPolicy.KEY_GAP_MS)
+        h.doorbell.onIdleKey()
+        advanceTimeBy(2_000)
+        runCurrent()
+        assertEquals(4, h.calls.size)
+    }
+
+    @Test
+    fun nothingIsKnockedAgainWhileACastLoadsOrPlays() = runTest {
+        val h = Harness(this, emptyList(), setOf(keyId), againGapsMs = listOf(10_000L, 20_000L))
+        h.start()
+        advanceTimeBy(5_000)
+        runCurrent()
+        h.casting = true
+        advanceUntilIdle()
+        assertEquals(2, h.calls.size)
+        // The series ended with the round it dropped.
+        h.casting = false
+        advanceUntilIdle()
+        assertEquals(2, h.calls.size)
+        assertEquals(listOf("start"), h.triggers())
+    }
+
+    @Test
+    fun aDeclineSpeaksOnlyUntilAPhoneLinks() = runTest {
+        val h = Harness(this, listOf(KnockOutcome.DECLINED, KnockOutcome.ANSWERED), setOf(keyId), lostBudget = 1)
+        h.start()
+        advanceUntilIdle()
+        assertEquals(1, h.calls.size)
+        // Its owner connected from the phone after all, and that link is then lost.
+        h.linked = setOf(keyId)
+        h.doorbell.onLinkChanged(true, lost = false)
+        advanceTimeBy(60_000)
+        h.linked = emptySet()
+        h.doorbell.onLinkChanged(false, lost = true)
+        advanceUntilIdle()
+        assertEquals(2, h.calls.size)
+        assertEquals(listOf("start", "again"), h.triggers())
+    }
+
+    @Test
+    fun aKnockMadeAgainFromAQuietScreenLeavesItQuiet() = runTest {
+        val h = Harness(this, listOf(KnockOutcome.ANSWERED), setOf(keyId), againGapsMs = listOf(10_000L), lostBudget = 1)
+        h.start()
+        advanceTimeBy(200)
+        runCurrent()
+        h.linked = setOf(keyId)
+        h.doorbell.onLinkChanged(true, lost = false)
+        advanceTimeBy(100_000)
+        h.linked = emptySet()
+        h.doorbell.onLinkChanged(false, lost = true)
+        // The knock is out, its first try has failed, its round has ended, and so has the next.
+        for (step in listOf(KnockPolicy.LOST_GAP_MS + 50, 150L, 2_000L, 15_000L)) {
+            advanceTimeBy(step)
+            runCurrent()
+            assertEquals(DoorbellFace.QUIET, h.doorbell.face.value)
+        }
+        assertEquals(5, h.calls.size)
+    }
+
+    @Test
+    fun theKnockForALostLinkComesAheadOfTheWholeSeries() = runTest {
+        val h = Harness(this, listOf(KnockOutcome.ANSWERED), setOf(keyId), againGapsMs = listOf(10_000L, 20_000L), lostBudget = 1)
+        h.start()
+        advanceTimeBy(200)
+        runCurrent()
+        h.linked = setOf(keyId)
+        h.doorbell.onLinkChanged(true, lost = false)
+        advanceTimeBy(100_000)
+        val lostAt = testScheduler.currentTime
+        h.linked = emptySet()
+        h.doorbell.onLinkChanged(false, lost = true)
+        advanceUntilIdle()
+        assertEquals(
+            listOf(5_000L, 6_600L, 16_700L, 18_300L, 38_400L, 40_000L),
+            h.calls.drop(1).map { it - lostAt },
+        )
+        assertEquals(listOf("start", "again", "again", "again"), h.triggers())
+    }
+
+    @Test
+    fun aStartStillOwedIsNotTakenOverByTheKnockMadeAgain() = runTest {
+        val h = Harness(this, List(3) { KnockOutcome.SILENT }, setOf(keyId, otherKeyId), againGapsMs = listOf(10_000L))
+        // Were the owed start made as a knock again, only this phone would be knocked.
+        h.controller = keyId
+        h.start()
+        advanceTimeBy(50)
+        // The LAN address goes while the first phone's knock is out: the second is never knocked.
+        h.local = null
+        advanceTimeBy(15_000)
+        runCurrent()
+        assertEquals(listOf(otherKeyId), h.knocked)
+        assertEquals(listOf("knock_round trigger=start phones=2 outcome=silent sweep=none"), h.journal)
+
+        h.local = "192.168.1.30"
+        h.doorbell.onServer(bound = true, rebound = false)
+        advanceTimeBy(50)
+        runCurrent()
+        assertEquals(DoorbellFace.WAKING, h.doorbell.face.value)
+        advanceTimeBy(500)
+        runCurrent()
+        assertEquals(listOf(otherKeyId, otherKeyId, keyId), h.knocked)
+        assertEquals(listOf("start", "start"), h.triggers())
+    }
+
+    @Test
     fun aPhoneThatAcceptsNoConnectionGetsARepairAndAKnockRightAfterIt() = runTest {
         val outcomes = listOf(KnockOutcome.UNREACHABLE, KnockOutcome.UNREACHABLE, KnockOutcome.ANSWERED)
         val h = Harness(this, outcomes, setOf(keyId))
@@ -1298,7 +1448,7 @@ class TvDoorbellTest {
         assertTrue(KnockPolicy.mayRepair(1_000, 1_000 + KnockPolicy.REPAIR_QUIET_MS))
 
         val outcomes = listOf(KnockOutcome.ANSWERED)
-        val h = Harness(this, outcomes, setOf(keyId), againGapsMs = listOf(10_000L, 45_000L), lostBudget = 1)
+        val h = Harness(this, outcomes, setOf(keyId), againGapsMs = listOf(45_000L), lostBudget = 1)
         h.start()
         advanceTimeBy(200)
         runCurrent()
