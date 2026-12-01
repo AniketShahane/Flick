@@ -27,6 +27,14 @@ jobs:
           java-version: 21
           cache: gradle
 
+      # The project's 2 GB daemon heap suits one app at a time; assembling four variants in one
+      # invocation ran D8 out of heap on this machine. The user-home file outranks the project's.
+      - name: Give Gradle a larger heap
+        run: |
+          mkdir -p ~/.gradle
+          echo 'org.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8' >> ~/.gradle/gradle.properties
+          free -h
+
       # No keys are configured here: the apps build without them, and release falls back to the debug keystore.
       - name: Assemble both apps
         run: ./gradlew :sender:assembleDebug :receiver:assembleDebug :sender:assembleRelease :receiver:assembleRelease --stacktrace
