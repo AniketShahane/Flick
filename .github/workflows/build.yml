@@ -1,0 +1,46 @@
+name: Build
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build and test (${{ matrix.label }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: this change
+            ref: ''
+          # One-off: pull request 39's own head, which predates this workflow. Removed once it has run.
+          - label: pull request 39 alone
+            ref: b38d155c375008ba40308c34fd7cf88149bdabf4
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ matrix.ref }}
+
+      # The system default JDK is too new for this AGP and Gradle pair.
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+
+      # No keys are configured here: the apps build without them, and release falls back to the debug keystore.
+      - name: Assemble both apps
+        run: ./gradlew :sender:assembleDebug :receiver:assembleDebug :sender:assembleRelease :receiver:assembleRelease --stacktrace
+
+      - name: Unit tests
+        run: ./gradlew :sender:testDebugUnitTest :receiver:testDebugUnitTest --stacktrace
