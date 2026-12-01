@@ -329,4 +329,26 @@ class LibraryLinkPolicyTest {
         assertFalse(mayOpen(cast = true))
         assertFalse(mayOpen(fgs = false))
     }
+
+    @Test
+    fun thePhoneStaysAwakeOnlyForFramesThatAskForSomething() {
+        val asking = listOf(
+            TvFrame.CatWant(null), TvFrame.Play("r", "id", fromStart = false), TvFrame.DetailWant("id"),
+            TvFrame.SeasonWant("show", 1), TvFrame.ThumbWant("id"), TvFrame.Refresh,
+        )
+        asking.forEach { assertTrue(it.toString(), ServeWakePolicy.wanted(it)) }
+        listOf(TvFrame.Browsing, TvFrame.Unknown("later"), TvFrame.Malformed, TvFrame.Denied).forEach {
+            assertFalse(it.toString(), ServeWakePolicy.wanted(it))
+        }
+    }
+
+    @Test
+    fun aBurstOfRequestsAsksForTheWakeLockOnceAndStillCoversTheLast() {
+        val gate = MinIntervalGate(ServeWakePolicy.REARM_MS)
+        assertTrue(gate.tryPass(0L))
+        assertFalse(gate.tryPass(ServeWakePolicy.REARM_MS - 1))
+        assertTrue(gate.tryPass(ServeWakePolicy.REARM_MS))
+        // The request least covered arrives just before a re-arm and still has most of the hold.
+        assertTrue(TvReadyService.BRIEF_WAKE_MS - ServeWakePolicy.REARM_MS >= 8_000L)
+    }
 }

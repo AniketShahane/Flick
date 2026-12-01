@@ -40,7 +40,8 @@ import java.net.InetAddress
  *
  * In ready mode (§8, §13) it also runs the doorbell: a listener on the Wi-Fi address only,
  * bound while a Wi-Fi network is up. Idle, it holds no wake lock, no Wi-Fi lock, no
- * multicast lock and no timer; a partial wake lock is taken only around a valid knock.
+ * multicast lock and no timer. A partial wake lock is only ever taken for seconds: around a
+ * valid knock, while a TV request is answered, and while a listener that failed is put back.
  */
 class TvReadyService : Service() {
 
@@ -119,6 +120,8 @@ class TvReadyService : Service() {
         }
         val connectivity = getSystemService(ConnectivityManager::class.java) ?: return
         val store = PairingStore(this)
+        // Assigned before the network watch is registered, and nothing binds before that.
+        lateinit var callback: DoorbellNetworks
         val bell = TvDoorbell(
             keyFor = { tvId, keyId -> store.get(tvId)?.takeIf { it.keyId == keyId && !it.needsRepair }?.key },
             onKnock = { tvId, keyId, peerHost, reply ->
@@ -127,9 +130,14 @@ class TvReadyService : Service() {
             },
             nowMs = { SystemClock.elapsedRealtime() },
             replyFor = { tvId, _ -> coordinator()?.knockReply(tvId) ?: KnockReply.CONNECT },
+            onAcceptFailed = { broken ->
+                // The listener's own pauses do not count down while the phone sleeps.
+                holdBriefWake(this@TvReadyService)
+                if (broken) callback.listenerBroken()
+            },
         )
         doorbell = bell
-        val callback = DoorbellNetworks(bell, store)
+        callback = DoorbellNetworks(bell, store)
         // Without INTERNET: a home LAN with its uplink down is still where the TV is.
         val request = NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
@@ -154,6 +162,10 @@ class TvReadyService : Service() {
      * The subnet rule is asked again whenever the pairings change, so a TV paired, moved or
      * forgotten on this network is followed without waiting for the next Wi-Fi change. All of
      * it runs on one thread of its own, off the main thread the socket binds would block.
+     *
+     * A bind that failed and a listener that stopped accepting are bound again by
+     * [DoorbellRebindBackoff]; its waits are on the uptime clock, so only the short ones, taken
+     * under the brief wake lock, are sure to run while the phone is asleep.
      */
     private inner class DoorbellNetworks(
         private val bell: TvDoorbell,
@@ -163,6 +175,10 @@ class TvReadyService : Service() {
         val handler = Handler(thread.looper)
         private val links = LinkedHashMap<Network, LinkProperties>()
         private var bound: DoorbellBinding.Choice<Network>? = null
+        private var boundAtMs = 0L
+        private var attempted: DoorbellBinding.Choice<Network>? = null
+        private val backoff = DoorbellRebindBackoff()
+        @Volatile private var released = false
         private val rebindTask = Runnable { rebind() }
 
         // Held here: SharedPreferences keeps its change listeners only weakly.
@@ -185,8 +201,28 @@ class TvReadyService : Service() {
         }
 
         fun release() {
+            released = true
             store.unwatch(pairingsWatch)
             thread.quitSafely()
+        }
+
+        /** From the listener thread: its socket stopped accepting and has closed itself. */
+        fun listenerBroken() {
+            if (released) return
+            handler.post {
+                // A bind since then has already replaced the listener this was about.
+                if (bound == null || bell.port != null) return@post
+                bound = null
+                report(bell, null)
+                retryIn(backoff.afterBroken(SystemClock.elapsedRealtime() - boundAtMs))
+            }
+        }
+
+        private fun retryIn(waitMs: Long) {
+            if (released) return
+            if (waitMs <= BRIEF_WAKE_MS / 2) holdBriefWake(this@TvReadyService)
+            handler.removeCallbacks(rebindTask)
+            handler.postDelayed(rebindTask, waitMs)
         }
 
         private fun rebind() {
@@ -198,7 +234,12 @@ class TvReadyService : Service() {
                 DoorbellBinding.listenAddress(addresses, paired)
             }
             val next = DoorbellBinding.choose(bound, candidates)
+            if (next != attempted) {
+                attempted = next
+                backoff.reset()
+            }
             if (next == bound) return
+            handler.removeCallbacks(rebindTask)
             if (next == null) {
                 bound = null
                 bell.close()
@@ -206,8 +247,9 @@ class TvReadyService : Service() {
                 return
             }
             val port = runCatching { bell.bind(InetAddress.getByName(next.host)) }.getOrNull()
-            // A failed bind is tried again on the next network or pairing change rather than remembered.
+            // Not remembered as bound, so any network or pairing change tries again before the wait is up.
             bound = next.takeIf { port != null }
+            if (port == null) retryIn(backoff.afterFailedBind()) else boundAtMs = SystemClock.elapsedRealtime()
             report(bell, port)
         }
     }
@@ -303,7 +345,9 @@ class TvReadyService : Service() {
         private const val EXTRA_TV = "com.flick.sender.extra.TV_NAME"
         private const val EXTRA_READY = "com.flick.sender.extra.TV_READY_MODE"
         private const val WAKE_TAG = "Flick:knock"
+        private const val BRIEF_WAKE_TAG = "Flick:tv"
         internal const val KNOCK_WAKE_MS = 20_000L
+        internal const val BRIEF_WAKE_MS = 10_000L
 
         private val events = MutableSharedFlow<End>(extraBufferCapacity = 4)
 
@@ -333,6 +377,36 @@ class TvReadyService : Service() {
         internal fun releaseKnockWake() {
             synchronized(wakeGuard) {
                 knockWake?.takeIf { it.isHeld }?.let { runCatching { it.release() } }
+            }
+        }
+
+        /**
+         * A fresh [KNOCK_WAKE_MS] for the work a knock began, and only while that knock's lock
+         * is still held: a knock already answered, or given up on, is not woken for again.
+         */
+        internal fun extendKnockWake() {
+            synchronized(wakeGuard) {
+                knockWake?.takeIf { it.isHeld }?.let { runCatching { it.acquire(KNOCK_WAKE_MS) } }
+            }
+        }
+
+        private var briefWake: PowerManager.WakeLock? = null
+
+        /**
+         * [BRIEF_WAKE_MS] of processor for work the TV is waiting on: answering a request it
+         * sent, or putting the doorbell's listener back. A packet from the TV wakes a sleeping
+         * phone only long enough to be received; without this the answer can sit half-built
+         * until something else wakes the phone. Never released early: it is the same few
+         * seconds whichever caller asked last.
+         */
+        internal fun holdBriefWake(context: Context) {
+            synchronized(wakeGuard) {
+                val lock = briefWake ?: context.applicationContext.getSystemService(PowerManager::class.java)
+                    ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, BRIEF_WAKE_TAG)
+                    ?.apply { setReferenceCounted(false) }
+                    ?: return
+                briefWake = lock
+                runCatching { lock.acquire(BRIEF_WAKE_MS) }
             }
         }
 

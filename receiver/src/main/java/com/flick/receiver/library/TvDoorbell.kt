@@ -292,6 +292,9 @@ enum class KnockOutcome { ANSWERED, ASKED, DECLINED, NO_LAN, UNREACHABLE, NO_HEL
 class KnockTimes {
     @Volatile var lastRoundAtMs: Long? = null
     @Volatile var lastAnsweredAtMs: Long? = null
+
+    /** When the last library link went: until then this TV and that phone were talking. */
+    @Volatile var lastLinkEndedAtMs: Long? = null
     private val connectedAtMs = HashMap<String, Long>()
 
     /** When a knock last connected to the phone at [host]: the moment it could have admitted one. */
@@ -316,8 +319,32 @@ object KnockPolicy {
     const val RETRY_GAP_MS = 1_500L
     const val KEY_GAP_MS = 10_000L
 
-    /** How long after `knockOk` the screen keeps saying it is waking the phone. */
-    const val CONNECTING_GRACE_MS = 8_000L
+    /**
+     * How long after `knockOk` the screen keeps saying it is waking the phone. The phone's dial
+     * can take one 6-s connect timeout, a second's pause and a second dial (library-channel §13.3).
+     */
+    const val CONNECTING_GRACE_MS = 15_000L
+
+    /**
+     * The waits before each knock the TV makes again on its own, after a round no phone heard
+     * or one whose phone answered and never linked. Faults there are short and clear by
+     * themselves: a phone whose Wi-Fi was asleep, a process the platform is restarting, a
+     * direct link one side still holds (about 50 s). Each wait is past the phone's 5-s gate,
+     * and the whole series stays under its six knocks a minute (library-channel §13).
+     */
+    val AGAIN_GAPS_MS = listOf(10_000L, 20_000L, 45_000L, 90_000L)
+
+    /**
+     * From a lost link to the knock for it. The phone re-dials its library socket by itself
+     * 2 s after losing it while its control session lives, and that must win when it can.
+     */
+    const val LOST_GAP_MS = 5_000L
+
+    /**
+     * Lost links knocked back between two remote keys. A phone whose socket keeps dying while
+     * nobody watches is otherwise woken for as long as the TV stays on this screen.
+     */
+    const val LOST_BUDGET = 3
 
     /** How long the screen says to check the phone after it asked its owner: its prompt's own timeout. */
     const val ASK_WINDOW_MS = 60_000L
@@ -396,6 +423,41 @@ object KnockPolicy {
         KnockOutcome.ANSWERED, KnockOutcome.ASKED, KnockOutcome.DECLINED, KnockOutcome.SILENT, KnockOutcome.NO_HELLO,
         KnockOutcome.UNREACHABLE, KnockOutcome.NO_KEY, KnockOutcome.NO_LAN, KnockOutcome.NOT_STARTED,
     )
+
+    /**
+     * How long after the last link a repair of the path to a phone may run. Its direct link is
+     * held at both ends until the phone drops its own, up to 32 s after the traffic stops, and
+     * a teardown from this side before that is the blackout the repair exists to cure
+     * (`DirectLinkReset`; the same 45 s as `IdleLinkChecks`' first check).
+     */
+    const val REPAIR_QUIET_MS = 45_000L
+
+    fun mayRepair(linkEndedAtMs: Long?, nowMs: Long): Boolean =
+        linkEndedAtMs == null || nowMs - linkEndedAtMs >= REPAIR_QUIET_MS
+
+    /**
+     * Whether a round whose best outcome was [outcome] is knocked again on its own. Only a
+     * phone that did not hear: one that asked its owner or was declined has its answer, and no
+     * LAN or no key is not the phone's to fix. A phone that answered is judged by its link.
+     */
+    fun knocksAgain(outcome: KnockOutcome?): Boolean = outcome != null && hints(outcome)
+
+    /** The wait before automatic knock number [made] + 1 of [gaps], or null once they are spent. */
+    fun againWaitMs(made: Int, gaps: List<Long> = AGAIN_GAPS_MS): Long? = gaps.getOrNull(made)
+
+    /**
+     * The phones a round the TV makes by itself may knock, of the [targets] a start would.
+     * None while a cast is loading or playing: its control session is the link, and the phone
+     * answers such a knock with nothing. While a phone holds the control socket, that phone
+     * alone: waking another would take the TV from the one in use. The holder itself is still
+     * knocked because the TV never times a control socket out, so the one it holds may be a
+     * socket a sleeping phone left behind.
+     */
+    fun unaskedTargets(targets: List<String>, controllerKeyId: String?, castActive: Boolean): List<String> = when {
+        castActive -> emptyList()
+        controllerKeyId != null -> targets.filter { it == controllerKeyId }
+        else -> targets
+    }
 
     /** A remote key on the idle screen knocks only while no phone is linked, at most once per [KEY_GAP_MS]. */
     fun keyMayKnock(anyLinked: Boolean, lastRoundAtMs: Long?, nowMs: Long): Boolean =
@@ -549,7 +611,19 @@ class SocketKnockTransport(
  * at a time, most recently proven first, moving on only when one never answered. Without a
  * LAN address it waits rather than failing. A phone that asks its owner holds automatic
  * rounds off for its prompt's life; a round in which phones only declined holds them off for
- * the STARTED period.
+ * the STARTED period, or until a phone links.
+ *
+ * A round no phone heard and a phone that answered and never linked are knocked again
+ * without a key, after [againGapsMs]: at most that many times. A link lost without a close is
+ * knocked once ahead of that series, at most [lostBudget] times between two remote keys. Those
+ * rounds leave the screen as it was until a phone answers, and knock only whom
+ * [KnockPolicy.unaskedTargets] allows: [controllerKeyId] is the phone whose control socket the
+ * TV holds now, [castActive] whether a cast is loading or playing. Both are called with no
+ * lock held.
+ *
+ * [repair] is asked once per phone and series of rounds, when that phone did not accept a
+ * connection: true when it cleared something between this TV and that phone's address, so
+ * one more knock is worth making at once. It must itself leave a phone that answers alone.
  *
  * [keyFor] reads the pairing store and is called off the main thread with no lock held.
  * [times] outlives this object, so a reopened screen keeps the gaps of the last one.
@@ -568,6 +642,11 @@ class TvDoorbell(
     private val work: CoroutineDispatcher = Dispatchers.IO,
     private val times: KnockTimes = KnockTimes(),
     private val journal: (event: String, fields: List<Pair<String, Any?>>) -> Unit = { _, _ -> },
+    private val againGapsMs: List<Long> = KnockPolicy.AGAIN_GAPS_MS,
+    private val lostBudget: Int = KnockPolicy.LOST_BUDGET,
+    private val repair: (suspend (host: String) -> Boolean)? = null,
+    private val controllerKeyId: () -> String? = { null },
+    private val castActive: () -> Boolean = { false },
 ) {
     private val lock = Any()
     private var started = false
@@ -590,7 +669,7 @@ class TvDoorbell(
     private var notReady = false
     private var linked = false
 
-    /** A round this STARTED period ended declined: no more start or rebind rounds until the next one. */
+    /** A round this STARTED period ended declined: no more start or rebind rounds until the next one, or a link. */
     private var declinedThisStart = false
 
     /** A start or key round has made this STARTED period's start, so a later server round is a rebind. */
@@ -598,6 +677,20 @@ class TvDoorbell(
 
     /** This period's start was dropped because a phone was linked; it is owed again if the last link is lost first. */
     private var linkedSkipOwed = false
+
+    /** The wait before a knock made again without a key. */
+    private var again: Job? = null
+
+    /** Knocks made again since the last round a start, a rebind, a key or a lost link began. */
+    private var againMade = 0
+
+    /** The owed start is one made again: it keeps the screen, and is named so in the journal. */
+    private var againOwed = false
+
+    /** The round out now was made again, so the screen says what it said before it. */
+    private var quiet = false
+    private var lostLeft = lostBudget
+    private val repairedHosts = HashSet<String>()
 
     /** Why the owed start last waited, journaled if the STARTED period ends with it still owed. */
     private var deferredBy: String? = null
@@ -613,18 +706,20 @@ class TvDoorbell(
     fun onStarted() {
         synchronized(lock) {
             started = true
+            newSeriesLocked()
             startOwed = true
             declinedThisStart = false
             startMadeThisPeriod = false
             linkedSkipOwed = false
             deferredBy = null
             skipsJournaled.clear()
+            lostLeft = lostBudget
         }
         startIfDue()
     }
 
     fun onStopped() = synchronized(lock) {
-        if (started && startOwed) deferredBy?.let(::skipLocked)
+        if (started && startOwed && !againOwed) deferredBy?.let(::skipLocked)
         started = false
         serverReady = false
         startOwed = false
@@ -632,6 +727,7 @@ class TvDoorbell(
         linkedSkipOwed = false
         later?.cancel()
         later = null
+        newSeriesLocked()
         endRoundLocked()
     }
 
@@ -649,7 +745,11 @@ class TvDoorbell(
 
     /** A remote key on the idle screen. Called for every key, auto-repeat included. */
     fun onIdleKey() {
-        if (!synchronized(lock) { keyMayKnockLocked() }) return
+        if (!synchronized(lock) {
+                lostLeft = lostBudget
+                keyMayKnockLocked()
+            }
+        ) return
         val linkedNow = linkedKeyIds()
         val targets = KnockPolicy.targets(pairedKeyIds(), book.snapshot(), linkedNow)
         val local = localHost()
@@ -671,13 +771,18 @@ class TvDoorbell(
      */
     fun onLinkChanged(anyLinked: Boolean, lost: Boolean) {
         val owedAgain = synchronized(lock) {
+            val wasLinked = linked
             linked = anyLinked
+            if (wasLinked && !anyLinked) times.lastLinkEndedAtMs = clock()
             if (anyLinked) {
-                if (started && startOwed) skipLinkedLocked()
+                if (started && startOwed && !againOwed) skipLinkedLocked()
                 startOwed = false
                 rebindOwed = false
                 later?.cancel()
                 later = null
+                newSeriesLocked()
+                // A phone linked after all, so "not now" no longer speaks for this period.
+                declinedThisStart = false
                 times.lastAnsweredAtMs = null
                 endRoundLocked()
                 false
@@ -685,7 +790,15 @@ class TvDoorbell(
                 publishLocked()
                 (started && linkedSkipOwed && lost).also { owed ->
                     linkedSkipOwed = false
-                    if (owed) startOwed = true
+                    if (owed) {
+                        startOwed = true
+                    } else if (started && lost && wasLinked && lostLeft > 0) {
+                        // The phone did not mean to leave, and asleep it cannot come back unasked.
+                        lostLeft--
+                        newSeriesLocked()
+                        // Its own knock, ahead of the series: that one's failure starts the waits.
+                        armAgainLocked(KnockPolicy.LOST_GAP_MS, counts = false)
+                    }
                 }
             }
         }
@@ -699,27 +812,37 @@ class TvDoorbell(
             }
         ) return
         val linkedNow = linkedKeyIds()
-        val targets = KnockPolicy.targets(pairedKeyIds(), book.snapshot(), linkedNow)
+        val everyone = KnockPolicy.targets(pairedKeyIds(), book.snapshot(), linkedNow)
+        val unasked = KnockPolicy.unaskedTargets(everyone, controllerKeyId(), castActive())
         val local = localHost()
+        var knocked = 0
         synchronized(lock) {
             // A round still out keeps the start owed: it is made once that round ends.
             if (!startMayBeDueLocked()) return
+            // A rebind owed with it is a trigger of its own, so that round knocks everyone.
+            val targets = if (againOwed && !rebindOwed) unasked else everyone
             // The phone already heard this period's knock and answered with its owner's choice.
             if (declinedThisStart) {
                 startOwed = false
                 rebindOwed = false
+                againOwed = false
                 return
             }
             // A rebind stays owed: the ask window's end makes it.
             if (askingLocked()) {
                 if (!rebindOwed) startOwed = false
+                againOwed = false
                 return
             }
             // A second phone's login would displace the linked one's.
             if (targets.isEmpty() || linkedNow.isNotEmpty() || linked) {
-                if (linkedNow.isNotEmpty() || linked) skipLinkedLocked() else skipLocked("no_target")
+                // One made again is nobody's start: nothing is journaled or owed for it.
+                if (!againOwed) {
+                    if (linkedNow.isNotEmpty() || linked) skipLinkedLocked() else skipLocked("no_target")
+                }
                 startOwed = false
                 rebindOwed = false
+                againOwed = false
                 return
             }
             // Still owed: the next server pass, which follows every address change, tries again.
@@ -732,6 +855,7 @@ class TvDoorbell(
             // A phone answering an address the TV has since re-bound away from may never arrive.
             if (!rebindOwed && answeredAt != null && KnockPolicy.stillConnecting(answeredAt, now)) {
                 startOwed = false
+                againOwed = false
                 if (!(began && answered)) showConnectingLocked(answeredAt, now)
                 return
             }
@@ -748,8 +872,9 @@ class TvDoorbell(
                 return
             }
             beginLocked(targets, linkedNow, isStart = true)
+            knocked = targets.size
         }
-        logBegin("start", targets.size)
+        logBegin("start", knocked)
     }
 
     private fun startMayBeDueLocked(): Boolean = started && serverReady && startOwed && round?.isActive != true
@@ -758,11 +883,24 @@ class TvDoorbell(
 
     private fun beginLocked(targets: List<String>, linkedNow: Set<String>, isStart: Boolean) {
         times.lastRoundAtMs = clock()
+        // A rebind owed with it is news of its own: that round is the rebind's.
+        val isAgain = isStart && againOwed && !rebindOwed
         roundTrigger = when {
             !isStart -> "key"
+            isAgain -> "again"
             rebindOwed && startMadeThisPeriod -> "rebind"
             else -> "start"
         }
+        if (isAgain) {
+            again?.cancel()
+            again = null
+            againOwed = false
+        } else {
+            newSeriesLocked()
+        }
+        // One made again says nothing new until a phone answers it.
+        val keptHint = isAgain && (hinted || (answered && graceOver))
+        quiet = isAgain
         roundPhones = targets.size
         roundSweep = SweepMark.NONE
         roundOutcomes.clear()
@@ -778,7 +916,7 @@ class TvDoorbell(
         pending = 1
         answered = false
         graceOver = false
-        hinted = false
+        hinted = keptHint
         asked = false
         askOver = false
         declined = false
@@ -806,13 +944,15 @@ class TvDoorbell(
                 round = null
                 // A start that found no LAN address has not been made yet.
                 if (makesStart && notReady) startOwed = true
-                if (KnockPolicy.best(roundOutcomes) == KnockOutcome.DECLINED) {
+                val best = KnockPolicy.best(roundOutcomes)
+                if (best == KnockOutcome.DECLINED) {
                     declinedThisStart = true
                     startOwed = false
                     rebindOwed = false
                 }
                 journalRoundLocked()
                 publishLocked()
+                if (KnockPolicy.knocksAgain(best)) armAgainLocked()
             }
             startIfDue()
         }
@@ -820,7 +960,8 @@ class TvDoorbell(
 
     private fun recordLocked(outcome: KnockOutcome, ofRound: Long) {
         roundOutcomes += outcome
-        if (KnockPolicy.hints(outcome)) hinted = true
+        // One made again adds no hint of its own: nobody asked for it, so its failure is not news.
+        if (!quiet && KnockPolicy.hints(outcome)) hinted = true
         if (outcome == KnockOutcome.NO_LAN) notReady = true
         when (outcome) {
             KnockOutcome.ANSWERED -> {
@@ -843,6 +984,7 @@ class TvDoorbell(
     /** The screen of a round whose phone answered at [answeredAtMs] and may still be connecting. */
     private fun showConnectingLocked(answeredAtMs: Long, nowMs: Long) {
         val ofRound = ++generation
+        quiet = false
         began = true
         pending = 0
         answered = true
@@ -865,6 +1007,8 @@ class TvDoorbell(
                 if (generation != ofRound) return@synchronized
                 graceOver = true
                 publishLocked()
+                // It heard the knock and no link followed: its dial failed, or it is busy.
+                armAgainLocked()
             }
         }
     }
@@ -884,8 +1028,44 @@ class TvDoorbell(
         }
     }
 
+    /**
+     * Knocks again by itself after [waitMs], unless the series is spent. The start it owes then
+     * goes through every check a start does: a link, an ask or a decline meanwhile drops it.
+     */
+    private fun armAgainLocked(
+        waitMs: Long? = KnockPolicy.againWaitMs(againMade, againGapsMs),
+        counts: Boolean = true,
+    ) {
+        if (waitMs == null || !started || linked || again?.isActive == true) return
+        again = scope.launch {
+            delay(waitMs)
+            synchronized(lock) {
+                again = null
+                if (!started || linked) return@launch
+                // A start still owed knocks the same phones under its own name, and knocks again after.
+                if (startOwed) return@launch
+                if (counts) againMade++
+                againOwed = true
+                startOwed = true
+            }
+            startIfDue()
+        }
+    }
+
+    /** Whatever was being knocked again is over: the next unanswered round starts its own series. */
+    private fun newSeriesLocked() {
+        again?.cancel()
+        again = null
+        // Only the knock made again owed that start ([armAgainLocked] leaves a real one alone).
+        if (againOwed) startOwed = false
+        againOwed = false
+        againMade = 0
+        repairedHosts.clear()
+    }
+
     private fun endRoundLocked() {
         if (round?.isActive == true) journalRoundLocked()
+        quiet = false
         generation++
         round?.cancel()
         round = null
@@ -920,12 +1100,27 @@ class TvDoorbell(
         }
         FlickLog.i("doorbell", "knock end outcome=${outcome.name.lowercase()} attempts=$attempt")
         if (outcome != KnockOutcome.UNREACHABLE) return outcome to SweepMark.NONE
+        if (repaired(keyId, ofRound)) {
+            outcome = attempt(keyId)
+            FlickLog.i("doorbell", "knock repaired outcome=${outcome.name.lowercase()}")
+            if (outcome != KnockOutcome.UNREACHABLE) return outcome to SweepMark.NONE
+        }
         if (book.snapshot()[keyId]?.port == null) return outcome to SweepMark.NONE
         synchronized(lock) { if (generation == ofRound) roundSweep = maxOf(roundSweep, SweepMark.MISSED) }
         val swept = sweep(keyId) ?: return outcome to SweepMark.MISSED
         FlickLog.i("doorbell", "knock sweep outcome=${swept.name.lowercase()}")
         val fromListener = swept == KnockOutcome.SILENT || KnockPolicy.sweepFound(swept)
         return swept to if (fromListener) SweepMark.FOUND else SweepMark.MISSED
+    }
+
+    /** Whether [repair] cleared something on the way to [keyId]'s host: asked once per host and series. */
+    private suspend fun repaired(keyId: String, ofRound: Long): Boolean {
+        val fix = repair ?: return false
+        val host = book.snapshot()[keyId]?.host ?: return false
+        // Too soon after a link is not spent: a later round of the series may still ask.
+        if (!KnockPolicy.mayRepair(times.lastLinkEndedAtMs, clock())) return false
+        if (!synchronized(lock) { started && generation == ofRound && repairedHosts.add(host) }) return false
+        return fix(host)
     }
 
     /**
@@ -995,6 +1190,7 @@ class TvDoorbell(
     private enum class SweepMark { NONE, MISSED, FOUND }
 
     private fun publishLocked() {
-        _face.value = KnockPolicy.face(pending, answered, graceOver, linked, began, hinted, asked, askOver, declined)
+        val out = if (quiet) 0 else pending
+        _face.value = KnockPolicy.face(out, answered, graceOver, linked, began, hinted, asked, askOver, declined)
     }
 }

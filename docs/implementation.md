@@ -1586,7 +1586,7 @@ contract is [library-channel.md](design/library-channel.md); this section says w
 - **The ready window.** Android 14+ freezes a cached app ~10 s after it is cached and kills its
   sockets, which would drop the library the moment a film ends with the phone in a pocket.
   `TvReadyService` is a `connectedDevice` foreground service with a quiet "Ready for <TV>"
-  notification, no wake lock and no Wi-Fi lock. It opens when a cast ends or the app goes to the
+  notification, no standing wake lock (only the seconds-long ones below) and no Wi-Fi lock. It opens when a cast ends or the app goes to the
   background while the library socket is up, and closes 30 minutes after the last viewer
   activity on either device, two minutes after control is lost, on Stop, or at once when the
   setting is turned off. A start from the background happens only when Android allows it (the
@@ -1603,12 +1603,21 @@ contract is [library-channel.md](design/library-channel.md); this section says w
   activity hidden and no connection attempt running (an open pair sheet doesn't count) it hangs up the library and control sockets quietly, so
   control's 15-s pings stop, and schedules nothing more. Inside it, `TvDoorbell` listens on TCP 47670 (falling back
   through 47679, then ephemeral; `SO_REUSEADDR`, failed candidates closed, an `accept` error backs
-  off up to 1 s instead of ending the loop) on a Wi-Fi private IPv4 address only, and only on a
+  off up to 1 s instead of ending the loop; five in a row with none working between them mean the
+  socket no longer listens, so the listener closes itself and reports `onAcceptFailed(true)`) on a Wi-Fi private IPv4 address only, and only on a
   Wi-Fi network whose subnet holds a verified pairing's stored host (`DoorbellBinding`; a
   heuristic: another network on the same private subnet qualifies too); the service tracks every
   Wi-Fi network so a network switch moves the listener rather than dropping it, and re-asks the
   rule on its own thread whenever the pairings change (a `PairingStore.watch` listener), so a
-  newly committed endpoint gets a listener and a `knockAt` at once. The port goes to the TV in a `knockAt` library frame. Admission is per peer (one per 5 s,
+  newly committed endpoint gets a listener and a `knockAt` at once. Nothing else would bind it
+  again for hours, so `DoorbellNetworks` does (`DoorbellRebindBackoff`, pure): a failed bind is
+  tried again after 1 s, 5 s, 15 s and then every 60 s while that address still qualifies (a
+  different address or network starts over), and a listener that broke is bound again at once
+  when it had been up 30 s or more, otherwise after those same waits, so one that binds and
+  breaks cannot spin. `Handler` waits are on the uptime clock, so the first accept failure of a
+  run and every wait of 5 s or less take `TvReadyService.holdBriefWake` (a 10-s, non-counted
+  partial wake lock, tag `Flick:tv`); the longer waits run whenever the phone is next awake.
+  The port goes to the TV in a `knockAt` library frame. Admission is per peer (one per 5 s,
   six per minute) under a global 30 per minute (`KnockGate`), on `SystemClock.elapsedRealtime` so
   the limits are in real time across deep sleep; rate refusals are logged once a minute with a
   count (`RefusalLog`). A TV knock is a line-delimited
@@ -1624,11 +1633,26 @@ contract is [library-channel.md](design/library-channel.md); this section says w
   (`CastCoordinator.silentResume` with kind `KNOCK`, `refreshTvName`'s shape: no repair mark, no
   route change) to the stored endpoint, then to the knocker's address at the stored port as a
   hint behind it. That resume dials stored addresses only, so it does not start an mDNS browse.
-  The same resume, journaled per kind (`knock_resume`, `open_resume`, `prompt_resume`), also
+  A resume a knock stands behind (kind `KNOCK` or `PROMPT`, or `OPEN` once a knock's late hint
+  has joined it; `SilentResumeKind.knockBacked`, `SilentResumeRun.knocked`) gets one more sweep
+  of the same endpoints 1 s later when every failed dial was the network's and the phone is on
+  Wi-Fi (`SilentResumeRetry.sweepsAgain`, pure): the TV reached the phone a moment ago, so the
+  fault is short. Before it, a last dial that proved unheard (`PhoneDirectLink.provesUnheard`)
+  with no stream served in the last 3 s drops the phone's direct link
+  (`link_release reason=knock_unanswered`), and the knock's wake lock is re-armed
+  (`TvReadyService.extendKnockWake`, only while still held), because the first sweep can use
+  12 of its 20 s and a `delay` does not count down while the phone sleeps. Success re-arms it
+  once more, so the library dial and the catalog build get the full 20 s however long control took.
+  The same resume, journaled per kind (`knock_resume`, `open_resume`, `prompt_resume`, now with
+  `sweeps=<1|2>`), also
   serves connect on open and the prompt's Connect below. Every failure releases the knock's wake
   lock, since a knock from the same TV that arrived meanwhile waits on it (`resuming`).
   Idle, the listener is the only thing running: it blocks in `accept` with no wake lock, timer
-  or polling, so nothing wakes the phone until a TV connects. Settings › Show my library on my TV says the TV can
+  or polling, so nothing wakes the phone until a TV connects. Once linked, each TV request
+  frame (`ServeWakePolicy.wanted`: everything but `browsing` and unknown frames) takes the same
+  10-s `holdBriefWake`, re-armed at most every 2 s (`MinIntervalGate`): a packet wakes a
+  sleeping phone only long enough to be received, and the thumbnail encode, detail lookup or
+  cast start behind it would otherwise sit half-done until the next wake. Settings › Show my library on my TV says the TV can
   wake Flick and offers the battery settings when the exemption is missing.
 - **Connect on open** (contract §3). `CastCoordinator.onForeground` runs the silent resume (kind
   `OPEN`, no knock host, no wake lock) to the last TV when `OpenResumePolicy.shouldResume` holds:
@@ -1737,7 +1761,28 @@ contract is [library-channel.md](design/library-channel.md); this section says w
   `declined`; the outcome ranks `answered` > `asked` > `declined` > failures. Connect 2.5 s, hello 1.5 s, `knockOk` 2 s; a second attempt
   1.5 s later only when the connect failed; start rounds at least 6 s apart, and a phone's first knock waits
   6 s after the last connect to it (the phone's per-peer gate). These timings live for the TV
-  process, not the screen. An 8-s grace after `knockOk` shows "Waking your phone…"; a failure
+  process, not the screen. The TV also knocks again by itself (`KnockPolicy.AGAIN_GAPS_MS`,
+  `armAgainLocked`): a round no phone heard, and a phone that answered plainly and did not link
+  within the grace, are knocked again after 10, 20, 45 and 90 s, as an owed start that passes
+  every check a start does, journaled `trigger=again`, and quiet on screen (`quiet` masks the
+  pending count and keeps the hint already shown, and a quiet round's own failures add none)
+  until a phone answers. A link **lost** while
+  STARTED is knocked back 5 s later (`LOST_GAP_MS`; the phone's own 2-s library re-dial wins
+  when it can), ahead of the series of four rather than as its first, at most three times
+  between two remote keys (`LOST_BUDGET`); `asked`, `declined`,
+  no LAN and no key are never knocked again. A knock made again wakes only whom
+  `KnockPolicy.unaskedTargets` allows: nobody while a cast is loading or playing
+  (`ControlServer.castActive`), only the phone whose control socket the TV holds
+  (`ControlServer.controllerKeyId`) while there is one, every phone a start would otherwise;
+  start, rebind and key rounds still knock everyone. A decline holds automatic rounds off for
+  the STARTED period or until a phone links. A phone that accepted no connection gets one
+  direct-link repair per host and series (`KnockLinkRepair`, wired in `ReceiverApp` as the
+  doorbell's `repair`): only with TDLS supported, no cast loading or playing
+  (`ControlServer.castActive`), no media byte for 45 s, the last link ended 45 s or more ago
+  (`KnockPolicy.mayRepair`) and a 1.5-s probe unanswered does the TV tear its end down
+  (`tdls_teardown site=KNOCK`), wait 0.5 s and knock once more before the port sweep; the
+  constraint is `DirectLinkReset`'s, never to tear down a link both ends still hold.
+  A 15-s grace after `knockOk` (was 8 s; the phone may now dial twice) shows "Waking your phone…"; a failure
   falls back to today's idle text plus "Couldn't wake your phone. Check it's on this Wi-Fi and
   Flick's battery is set to Unrestricted." A phone whose stored port stays unreachable has its
   other listener ports (47670..47679) swept on the same host, 4 s in all, going on past a port
@@ -1747,7 +1792,7 @@ contract is [library-channel.md](design/library-channel.md); this section says w
   text without the hint, and starts no automatic round meanwhile (an owed rebind round is kept
   and runs when the window ends); one where a phone declined and none answered or asked goes
   quiet and starts no more automatic rounds that STARTED period. The TV journals
-  `knock_round trigger=<start|key|rebind> phones=<n> outcome=<answered|asked|declined|unreachable|no_hello|silent|no_key|no_lan|not_started> sweep=<none|missed|found>`
+  `knock_round trigger=<start|key|rebind|again> phones=<n> outcome=<answered|asked|declined|unreachable|no_hello|silent|no_key|no_lan|not_started> sweep=<none|missed|found>`
   once per round and `knock_skip reason=<linked|no_target|no_lan|not_ready|gap>` when an owed
   start round did not run (once per reason per STARTED period).
 - **TV side** (`receiver/.../library/`). `LibraryServer` is the route: the same binding, `Host`

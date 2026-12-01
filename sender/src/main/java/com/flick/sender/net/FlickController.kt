@@ -941,7 +941,10 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         }
         override fun lateResumeHint(tvId: String, host: String?) {
             if (host == null || knockResumeJob?.isActive != true) return
-            silentRun?.takeIf { it.tvId == tvId && LateResumeHint.accepts(it.kind) }?.lateHint = host
+            silentRun?.takeIf { it.tvId == tvId && LateResumeHint.accepts(it.kind) }?.let {
+                it.lateHint = host
+                it.knocked = true
+            }
         }
         override fun hangUpControl() {
             if (currentCastId == null && pendingCast == null && !castProbeRunning()) control.close()
@@ -986,6 +989,9 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
      * host ahead of the verified one. Only a resume that succeeds there writes it, as any
      * resume does. Every way out journals once; every failure lets the knock's wake lock go,
      * since a knock that arrived meanwhile from the same TV waits on this resume.
+     *
+     * A resume a knock stands behind sweeps its endpoints once more ([SilentResumeRetry]),
+     * after dropping a direct link the last dial proved one-sided.
      */
     private fun silentResume(pairing: PairingStore.Pairing, knockHost: String?, kind: SilentResumeKind): Boolean {
         if (pairingJob?.isActive == true) return false
@@ -998,37 +1004,81 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         val job = scope.launch {
             var outcome = "failed"
             var dials = 0
+            var sweep = 1
             val dialed = HashSet<Pair<String, Int>>()
+            val swept = ArrayList<ResumeCandidates.Endpoint>()
+            var sawTransportFailure = false
+            var sawOtherFailure = false
+            var unheardHost: String? = null
             try {
-                while (true) {
-                    val endpoint = candidates.removeFirstOrNull()
-                        ?: LateResumeHint.endpoint(run.lateHint, pairing.port, dialed)?.also { run.lateHint = null }
-                        ?: break
-                    dialed += endpoint.address
-                    dials += 1
-                    val result = control.resume(pairing, endpoint.host, endpoint.port)
+                sweeps@ while (true) {
+                    while (true) {
+                        val endpoint = candidates.removeFirstOrNull()
+                            ?: LateResumeHint.endpoint(run.lateHint, pairing.port, dialed)?.also { run.lateHint = null }
+                            ?: break
+                        dialed += endpoint.address
+                        swept += endpoint
+                        dials += 1
+                        val result = control.resume(pairing, endpoint.host, endpoint.port)
+                        if (!pairingGate.isCurrent(attempt)) {
+                            outcome = "superseded"
+                            return@launch
+                        }
+                        val resumed = (result as? ControlClient.Result.Resumed)?.endpoint
+                        if (resumed == null) {
+                            FlickLog.w("ws", "${kind.logName} dial=$dials -> ${result.javaClass.simpleName}")
+                            unheardHost = endpoint.host.takeIf { PhoneDirectLink.provesUnheard(result) }
+                            when (result) {
+                                is ControlClient.Result.Denied ->
+                                    if (result.reason in TRANSIENT_DENIALS) sawTransportFailure = true else sawOtherFailure = true
+                                is ControlClient.Result.Unreachable,
+                                is ControlClient.Result.TimedOut,
+                                is ControlClient.Result.RejectedByTv -> sawTransportFailure = true
+                                else -> sawOtherFailure = true
+                            }
+                            continue
+                        }
+                        val committed = PairingPersistence.commit {
+                            store.commitVerifiedEndpoint(pairing.tvId, resumed.tv, endpoint.host, endpoint.port)
+                        }
+                        if (!committed) {
+                            control.close()
+                            outcome = "commit"
+                            return@launch
+                        }
+                        _connectedTv.value = PairedTv(resumed.tv, endpoint.host, endpoint.port, pairing.tvId)
+                        _connectedTv.value?.let(::seedEchoTrust)
+                        publishTransport()
+                        outcome = "ok"
+                        return@launch
+                    }
+                    val again = SilentResumeRetry.sweepsAgain(
+                        sweep = sweep,
+                        knocked = kind.knockBacked || run.knocked,
+                        transportOnly = sawTransportFailure && !sawOtherFailure,
+                        onWifi = com.flick.sender.NetworkUtils.getWifiLinkInfo(appContext) != null,
+                    )
+                    if (!again) break@sweeps
+                    // A knock that just crossed the LAN and a dial that then went unheard is the
+                    // one-sided direct link; a stream still flowing proves the link instead.
+                    if (!servedWithin(PhoneDirectLink.SERVING_PROOF_MS)) {
+                        unheardHost?.let { releaseDirectLink(it, "knock_unanswered") }
+                    }
+                    // The first sweep may have used most of the knock's lock, and the wait below
+                    // does not count down while the phone sleeps.
+                    TvReadyService.extendKnockWake()
+                    delay(ResumeRetryPolicy.RETRY_DELAY_MS)
                     if (!pairingGate.isCurrent(attempt)) {
                         outcome = "superseded"
                         return@launch
                     }
-                    val resumed = (result as? ControlClient.Result.Resumed)?.endpoint
-                    if (resumed == null) {
-                        FlickLog.w("ws", "${kind.logName} dial=$dials -> ${result.javaClass.simpleName}")
-                        continue
-                    }
-                    val committed = PairingPersistence.commit {
-                        store.commitVerifiedEndpoint(pairing.tvId, resumed.tv, endpoint.host, endpoint.port)
-                    }
-                    if (!committed) {
-                        control.close()
-                        outcome = "commit"
-                        return@launch
-                    }
-                    _connectedTv.value = PairedTv(resumed.tv, endpoint.host, endpoint.port, pairing.tvId)
-                    _connectedTv.value?.let(::seedEchoTrust)
-                    publishTransport()
-                    outcome = "ok"
-                    return@launch
+                    sweep++
+                    FlickLog.i("ws", "${kind.logName} sweep=$sweep")
+                    candidates += swept
+                    swept.clear()
+                    dialed.clear()
+                    sawTransportFailure = false
+                    unheardHost = null
                 }
             } finally {
                 // A dial the person started cancels this one through the same gate.
@@ -1037,9 +1087,12 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
                 val replaced = silentRun.let { it != null && it !== run }
                 if (silentRun === run) silentRun = null
                 val ok = outcome == "ok"
-                IncidentJournal.record(kind.journalEvent, "ok" to ok, "reason" to outcome, "dials" to dials)
-                // On success the library holds it until the TV's first catalog.
-                if (!ok && !replaced) TvReadyService.releaseKnockWake()
+                IncidentJournal.record(
+                    kind.journalEvent, "ok" to ok, "reason" to outcome, "dials" to dials, "sweeps" to sweep,
+                )
+                // On success the library holds it until the TV's first catalog, and gets the
+                // whole of it however long the dials took.
+                if (ok) TvReadyService.extendKnockWake() else if (!replaced) TvReadyService.releaseKnockWake()
             }
         }
         knockResumeJob = job
@@ -3940,6 +3993,9 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
 
     private class SilentResumeRun(val tvId: String, val kind: SilentResumeKind) {
         var lateHint: String? = null
+
+        /** A knock, or the prompt a knock raised, reached this run after it began. */
+        var knocked = false
     }
 
     private companion object {

@@ -22,6 +22,11 @@ import java.nio.charset.StandardCharsets
  * [nowMs] must keep counting through deep sleep (`SystemClock.elapsedRealtime` on Android):
  * the admission limits are in real time, and a clock that stops while the phone sleeps would
  * keep a window full for hours.
+ *
+ * [onAcceptFailed] is called on the listener thread: with false at the first `accept` that
+ * fails after one that worked, and with true once enough fail in a row that the socket has
+ * stopped listening (the platform can end one without closing it). The listener has then
+ * closed itself and nothing listens until the next [bind].
  */
 internal class TvDoorbell(
     private val keyFor: (tvId: String, keyId: String) -> String?,
@@ -32,6 +37,8 @@ internal class TvDoorbell(
     private val log: (String) -> Unit = { FlickLog.i("doorbell", it) },
     private val newServer: () -> ServerSocket = ::ServerSocket,
     private val replyFor: (tvId: String, keyId: String) -> KnockReply = { _, _ -> KnockReply.CONNECT },
+    private val onAcceptFailed: (broken: Boolean) -> Unit = {},
+    private val pause: (ms: Long) -> Unit = { Thread.sleep(it) },
 ) {
     private val gate = KnockGate()
     private val rateRefusals = ThrottledLog()
@@ -104,16 +111,29 @@ internal class TvDoorbell(
 
     private fun acceptLoop(socket: ServerSocket) {
         var backoffMs = 0L
+        var failures = 0
         while (!socket.isClosed) {
             val peer = try {
                 socket.accept()
             } catch (e: IOException) {
                 if (socket.isClosed) break
-                // EMFILE or ECONNABORTED: the listener is still bound and must keep answering.
-                if (backoffMs == 0L) log("accept failed err=${e.javaClass.simpleName}")
+                failures += 1
+                if (failures == 1) {
+                    log("accept failed err=${e.javaClass.simpleName}")
+                    notifyAcceptFailed(broken = false)
+                }
+                // One failure is EMFILE or ECONNABORTED on a listener still bound, which must keep
+                // answering. A run of them is a socket that no longer listens and never will.
+                if (KnockPolicy.listenerBroken(failures)) {
+                    if (retire(socket)) {
+                        log("listener broken err=${e.javaClass.simpleName}")
+                        notifyAcceptFailed(broken = true)
+                    }
+                    break
+                }
                 backoffMs = KnockPolicy.acceptBackoffMs(backoffMs)
                 try {
-                    Thread.sleep(backoffMs)
+                    pause(backoffMs)
                 } catch (interrupted: InterruptedException) {
                     Thread.currentThread().interrupt()
                     break
@@ -121,6 +141,7 @@ internal class TvDoorbell(
                 continue
             }
             backoffMs = 0L
+            failures = 0
             // One bad connection, or a failed close of it, must not stop the listener for every later knock.
             try {
                 handle(peer)
@@ -133,6 +154,26 @@ internal class TvDoorbell(
                     log("knock close failed err=${e.javaClass.simpleName}")
                 }
             }
+        }
+    }
+
+    /** Close [socket] if it is still the listener; false when a bind or close got there first. */
+    private fun retire(socket: ServerSocket): Boolean {
+        val current = synchronized(lock) {
+            if (server !== socket) return@synchronized false
+            server = null
+            thread = null
+            true
+        }
+        runCatching { socket.close() }
+        return current
+    }
+
+    private fun notifyAcceptFailed(broken: Boolean) {
+        try {
+            onAcceptFailed(broken)
+        } catch (e: RuntimeException) {
+            log("accept report failed err=${e.javaClass.simpleName}")
         }
     }
 

@@ -73,6 +73,12 @@ class ConnectPromptPolicyTest {
         assertEquals("knock_resume", SilentResumeKind.KNOCK.journalEvent)
     }
 
+    @Test fun onlyAResumeAKnockRaisedHasTheTvsOwnWordThatItIsUp() {
+        assertTrue(SilentResumeKind.KNOCK.knockBacked)
+        assertTrue(SilentResumeKind.PROMPT.knockBacked)
+        assertFalse(SilentResumeKind.OPEN.knockBacked)
+    }
+
     private fun promptStep(
         tvId: String = "tv-a",
         resumingTv: String? = null,
