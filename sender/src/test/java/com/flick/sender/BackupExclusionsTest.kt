@@ -211,8 +211,14 @@ class BackupExclusionsTest {
          * on. It is a bearer secret: a restore onto a second device hands that
          * device the first one's authority, which is exactly what it is not meant
          * to do.
+         *
+         * `flick_prompt_token` holds the token that proves a tap came from this
+         * install's own "Connect?" notification. `MainActivity` is exported, so
+         * that token is the only thing between any other app's Intent and a
+         * connection the owner never asked for; restored elsewhere it would be a
+         * second install answering to the first one's token.
          */
-        val SECRET_BEARING = setOf("flick_pairings")
+        val SECRET_BEARING = setOf("flick_pairings", "flick_prompt_token")
 
         /**
          * Credential stores no code opens any more, whose exclusions stay anyway.
