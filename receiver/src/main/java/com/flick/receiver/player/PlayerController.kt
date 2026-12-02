@@ -1916,12 +1916,24 @@ class PlayerController(context: Context) : SessionPlayer {
         return bufferBudget.protectionSecondsAt(bitrate).toInt()
     }
 
-    /** Post a delayed re-prepare of the current player at [lastGoodPositionMs]. */
+    /**
+     * Post a delayed re-prepare of the current player where it stopped.
+     *
+     * A failed player keeps its position, and that is the frame on screen — or, after a
+     * seek that never finished buffering, the seek's target. [lastGoodPositionMs] is the
+     * last sample taken while READY: up to half a second before the first, and wherever
+     * the film was before the second, so it is only the fallback for a player reporting
+     * nothing.
+     */
     private fun scheduleRecovery(attempt: Int) {
         val delayMs = RECOVERY_BACKOFF_MS[(attempt - 1).coerceIn(0, RECOVERY_BACKOFF_MS.lastIndex)]
         pendingRecovery.post(delayMs) {
             val exo = player ?: return@post
-            exo.seekTo(abandonScrubAt("reprepared") ?: lastGoodPositionMs)
+            exo.seekTo(
+                abandonScrubAt("reprepared")
+                    ?: exo.currentPosition.takeIf { it > 0L }
+                    ?: lastGoodPositionMs,
+            )
             exo.prepare()
             // A recovery inside the picture hold keeps the film at its frame for the release.
             exo.playWhenReady = pictureHold.gate(true)

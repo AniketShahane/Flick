@@ -14,7 +14,10 @@ data class ExternalSubtitle(
 )
 
 interface ControlCommands {
-    /** Returns the retained outcome synchronously, before the server acknowledges a cast. */
+    /**
+     * Returns the retained outcome synchronously, before the server acknowledges a cast.
+     * [keyId] is the phone the frame came from.
+     */
     fun onLoadMedia(
         controlLeaseGeneration: Long,
         castId: String,
@@ -23,6 +26,7 @@ interface ControlCommands {
         durationMs: Long,
         startMs: Long,
         subtitle: ExternalSubtitle?,
+        keyId: String? = null,
     ): ControlCastResult
     /**
      * A repeated `loadMedia` for the cast that is already running. Returns a new
@@ -39,6 +43,7 @@ interface ControlCommands {
         durationMs: Long,
         startMs: Long,
         subtitle: ExternalSubtitle?,
+        keyId: String? = null,
     ): ControlCastResult?
     fun replayResult(castId: String): ControlCastResult?
 
@@ -58,6 +63,14 @@ interface ControlCommands {
 
     /** The cast owned by lease [fromGeneration] now belongs to lease [toGeneration]. */
     fun onControlLeaseMoved(fromGeneration: Long, toGeneration: Long)
+
+    /**
+     * [keyId]'s phone holds control lease [leaseGeneration], installed on a TV that was
+     * holding no cast for any socket. It says nothing about a film: a phone that means
+     * to keep one says so with the `loadMedia` that follows. The lease installed before
+     * it is gone by then, and no [onControlLost] is owed for one that was displaced.
+     */
+    fun onPhoneReturned(keyId: String, leaseGeneration: Long)
 
     /** [keyId] was forgotten on this TV; null is every phone. */
     fun onPhoneForgotten(keyId: String?)

@@ -1,7 +1,12 @@
 package com.flick.receiver.session
 
+import com.flick.receiver.net.CastFailureCode
+import com.flick.receiver.net.ControlCastResult
 import com.flick.receiver.net.ControlLossReason
+import com.flick.receiver.player.PlaybackPhase
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -59,9 +64,86 @@ class CastReattachPolicyTest {
         assertFalse(CastReattachPolicy.continues(null, null, active = true, castId = CAST, url = URL))
     }
 
-    /** The phone gives up at 40 s; its last attempt has to land inside this hold. */
+    /** The phone's `ControlReattachPolicy.WINDOW_MS`; its last attempt has to land inside this hold. */
     @Test fun theHoldOutlastsThePhonesReattachWindow() {
-        assertTrue(CastReattachPolicy.ORPHAN_GRACE_MS > 40_000L)
+        assertTrue(CastReattachPolicy.ORPHAN_GRACE_MS > 595_000L)
+    }
+
+    /** A phone that has connected sends its reattach load well inside this. */
+    @Test fun aReturnedPhoneHasLongerThanAReattachTakes() {
+        assertTrue(CastReattachPolicy.RETURNED_GRACE_MS >= 10_000L)
+        assertTrue(CastReattachPolicy.RETURNED_GRACE_MS < CastReattachPolicy.ORPHAN_GRACE_MS)
+    }
+
+    @Test fun onlyAFilmShowingPictureOutlastsItsHold() {
+        for (phase in PlaybackPhase.entries) {
+            val extension = CastReattachPolicy.holdExtensionMs(phase, playingAtLastLook = false, phoneConnected = false)
+            val expected = if (phase == PlaybackPhase.Playing) CastReattachPolicy.PLAYING_RECHECK_MS else null
+            assertEquals(phase.name, expected, extension)
+        }
+    }
+
+    /** One sample cannot tell a stutter from a film that stopped, so a second is taken. */
+    @Test fun aFilmCaughtRebufferingAfterPlayingIsLookedAtOnceMore() {
+        assertEquals(
+            CastReattachPolicy.PLAYING_RECHECK_MS,
+            CastReattachPolicy.holdExtensionMs(PlaybackPhase.Buffering, playingAtLastLook = true, phoneConnected = false),
+        )
+        for (phase in listOf(PlaybackPhase.Paused, PlaybackPhase.Ended, PlaybackPhase.Error, PlaybackPhase.Idle)) {
+            assertNull(phase.name, CastReattachPolicy.holdExtensionMs(phase, playingAtLastLook = true, phoneConnected = false))
+        }
+    }
+
+    /** Its phone is on a socket: that socket's own clock ends the hold, whatever the film shows. */
+    @Test fun aHoldWhosePhoneIsConnectedWaitsOutThatPhonesTime() {
+        for (phase in PlaybackPhase.entries) {
+            assertEquals(
+                phase.name,
+                CastReattachPolicy.RETURNED_GRACE_MS,
+                CastReattachPolicy.holdExtensionMs(phase, playingAtLastLook = false, phoneConnected = true),
+            )
+        }
+    }
+
+    /** A failure nobody could be told about gives way to the phone that comes back for the film. */
+    @Test fun aRetryableFailureRestartsOnlyForALaterLease() {
+        val failed = ControlCastResult.Failed(CAST, CastFailureCode.MEDIA_UNREACHABLE, retryable = true, beforeReady = false)
+
+        assertTrue(CastReattachPolicy.restartsAfterFailure(failed, failedLease = 1L, askingLease = 2L))
+        assertTrue(CastReattachPolicy.restartsAfterFailure(failed, failedLease = null, askingLease = 2L))
+        assertFalse(CastReattachPolicy.restartsAfterFailure(failed, failedLease = 2L, askingLease = 2L))
+    }
+
+    @Test fun aFailureTheFilmEarnedIsStillTheAnswer() {
+        val earned = ControlCastResult.Failed(CAST, CastFailureCode.DECODER_INIT, retryable = false, beforeReady = false)
+
+        assertFalse(CastReattachPolicy.restartsAfterFailure(earned, failedLease = 1L, askingLease = 2L))
+    }
+
+    /** Every mid-film failure is marked retryable, so the code has to say which the link could cure. */
+    @Test fun aFilmThisTvCannotPlayIsNotRestartedHoweverItIsMarked() {
+        val unplayable = listOf(
+            CastFailureCode.MALFORMED_MEDIA,
+            CastFailureCode.UNSUPPORTED_CONTAINER,
+            CastFailureCode.UNSUPPORTED_VIDEO_FORMAT,
+            CastFailureCode.UNSUPPORTED_VIDEO_CODEC,
+            CastFailureCode.UNSUPPORTED_HDR_PROFILE,
+            CastFailureCode.DECODER_INIT,
+        )
+        for (code in unplayable) {
+            val failed = ControlCastResult.Failed(CAST, code, retryable = true, beforeReady = false)
+            assertFalse(code.name, CastReattachPolicy.restartsAfterFailure(failed, failedLease = 1L, askingLease = 2L))
+        }
+        for (code in listOf(CastFailureCode.MEDIA_UNREACHABLE, CastFailureCode.SENDER_NOT_SERVING, CastFailureCode.UNKNOWN)) {
+            val failed = ControlCastResult.Failed(CAST, code, retryable = true, beforeReady = false)
+            assertTrue(code.name, CastReattachPolicy.restartsAfterFailure(failed, failedLease = 1L, askingLease = 2L))
+        }
+    }
+
+    @Test fun onlyAFailureIsEverRestarted() {
+        assertFalse(CastReattachPolicy.restartsAfterFailure(ControlCastResult.Accepted(CAST), 1L, 2L))
+        assertFalse(CastReattachPolicy.restartsAfterFailure(ControlCastResult.Ready(CAST, 0L, 0L), 1L, 2L))
+        assertFalse(CastReattachPolicy.restartsAfterFailure(ControlCastResult.Stopped(CAST), 1L, 2L))
     }
 
     private companion object {

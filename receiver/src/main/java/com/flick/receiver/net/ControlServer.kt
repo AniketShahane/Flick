@@ -580,6 +580,11 @@ class ControlServer(
                         // ahead of the move and be discarded as a stranger's.
                         val from = previous?.generation
                         if (inherited != null && from != null) main.post { commands.onControlLeaseMoved(from, next) }
+                    } else {
+                        // Under [serverLock] for the same reason: the loss of this lease
+                        // must never reach the main thread ahead of its arrival.
+                        val keyId = auth.record.keyId
+                        main.post { commands.onPhoneReturned(keyId, next) }
                     }
                 }
                 decision
@@ -956,10 +961,10 @@ class ControlServer(
                         // removes an external subtitle mid-watch. Replaying the
                         // retained result unconditionally would discard the
                         // validated frame and silently drop the selection.
-                        commands.onReloadMedia(connection.generation, cast, url!!, title!!, duration, start, subtitle)
+                        commands.onReloadMedia(connection.generation, cast, url!!, title!!, duration, start, subtitle, connection.keyId)
                             ?: commands.replayResult(cast)
                     } else {
-                        commands.onLoadMedia(connection.generation, cast, url!!, title!!, duration, start, subtitle)
+                        commands.onLoadMedia(connection.generation, cast, url!!, title!!, duration, start, subtitle, connection.keyId)
                     }
                 }
                 val adoptMs = SystemClock.elapsedRealtime() - postedAtMs

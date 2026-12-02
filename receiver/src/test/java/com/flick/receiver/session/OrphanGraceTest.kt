@@ -5,6 +5,8 @@ import com.flick.receiver.net.CastFailureCode
 import com.flick.receiver.net.ControlCastResult
 import com.flick.receiver.net.ControlLossReason
 import com.flick.receiver.net.ProbeResult
+import com.flick.receiver.player.PlaybackFrame
+import com.flick.receiver.player.PlaybackPhase
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -208,6 +210,247 @@ class OrphanGraceTest {
         assertEquals(MediaStage.None, session.stage)
     }
 
+    // --- A hold that lasts minutes -----------------------------------------------
+
+    /** Media still arriving with the control link down: nobody is driving it, but it plays. */
+    @Test fun aFilmStillShowingPictureOutlivesItsHold() = runTest {
+        val h = held()
+        h.player.frame = frame(PlaybackPhase.Playing)
+
+        settle(HOLD_MS + 3L * CastReattachPolicy.PLAYING_RECHECK_MS)
+
+        assertEquals(MediaStage.Active(CAST, LEASE), h.session.stage)
+        assertEquals(0, h.player.stops)
+        assertTrue(h.session.reconnecting)
+        // Still its phone's to take back, however late.
+        assertEquals(ControlCastResult.Ready(CAST, 0L, 0L), h.session.onReadoptMedia(LEASE + 1L, KEY, CAST, URL))
+    }
+
+    /** Frozen at one look may be a stutter; frozen at two is a film that stopped. */
+    @Test fun aFilmThatStopsShowingPictureEndsAtTheSecondLookThatFindsItSo() = runTest {
+        val h = held()
+        h.player.frame = frame(PlaybackPhase.Playing)
+        settle(HOLD_MS)
+        assertTrue(h.session.reconnecting)
+
+        h.player.frame = frame(PlaybackPhase.Buffering)
+        settle(CastReattachPolicy.PLAYING_RECHECK_MS)
+        assertEquals(MediaStage.Active(CAST, LEASE), h.session.stage)
+        settle(CastReattachPolicy.PLAYING_RECHECK_MS)
+
+        assertEquals(MediaStage.None, h.session.stage)
+        assertEquals(1, h.player.stops)
+        settle(ANNOUNCE_DELAY_MS)
+        assertEquals(CastFailureCode.CONTROL_DISCONNECTED, (h.session.stage as MediaStage.Error).code)
+    }
+
+    /** A re-buffer that happens to straddle the deadline does not end a film that is playing. */
+    @Test fun aStutterAtTheDeadlineDoesNotEndAPlayingFilm() = runTest {
+        val h = held()
+        h.player.frame = frame(PlaybackPhase.Playing)
+        settle(HOLD_MS - 1_000L)
+
+        h.player.frame = frame(PlaybackPhase.Buffering)
+        settle(1_000L)
+        assertEquals(MediaStage.Active(CAST, LEASE), h.session.stage)
+        h.player.frame = frame(PlaybackPhase.Playing)
+        settle(3L * CastReattachPolicy.PLAYING_RECHECK_MS)
+
+        assertEquals(MediaStage.Active(CAST, LEASE), h.session.stage)
+        assertEquals(0, h.player.stops)
+    }
+
+    /** A film frozen, paused or finished through the last stretch of its hold ends on time. */
+    @Test fun onlyAPlayingFilmOutlivesItsHold() = runTest {
+        for (phase in listOf(PlaybackPhase.Buffering, PlaybackPhase.Paused, PlaybackPhase.Ended, PlaybackPhase.Error)) {
+            val h = held()
+            h.player.frame = frame(phase)
+
+            settle(HOLD_MS)
+
+            assertEquals(phase.name, MediaStage.None, h.session.stage)
+        }
+    }
+
+    /**
+     * The phone is back on a socket and has not asked for the film: it dropped the cast on
+     * its side. The film ends without the sentence, because no link is down.
+     */
+    @Test fun thePhoneComingBackWithoutTheFilmEndsItQuietly() = runTest {
+        val h = held()
+        settle(20_000L)
+
+        h.session.onPhoneReturned(KEY, LEASE + 1L)
+        settle(CastReattachPolicy.RETURNED_GRACE_MS - 1L)
+        assertEquals(MediaStage.Active(CAST, LEASE), h.session.stage)
+        settle(1L)
+
+        assertEquals(MediaStage.None, h.session.stage)
+        assertEquals(1, h.player.stops)
+        assertFalse(h.session.reconnecting)
+        settle(HOLD_MS + ANNOUNCE_DELAY_MS)
+        assertEquals(MediaStage.None, h.session.stage)
+    }
+
+    /** It ends even a film that is still showing picture: its phone is here and let it go. */
+    @Test fun aReturnedPhoneThatDroppedTheFilmEndsItEvenWhilePlaying() = runTest {
+        val h = held()
+        h.player.frame = frame(PlaybackPhase.Playing)
+
+        h.session.onPhoneReturned(KEY, LEASE + 1L)
+        settle(CastReattachPolicy.RETURNED_GRACE_MS)
+
+        assertEquals(MediaStage.None, h.session.stage)
+    }
+
+    /**
+     * A recovery that is still shaky: the socket the phone came back on dies before its
+     * load is out. That proves nothing about the film, and the hold stands for the next dial.
+     */
+    @Test fun aReturnedSocketThatDiesLeavesTheHoldStanding() = runTest {
+        val h = held()
+        settle(20_000L)
+
+        h.session.onPhoneReturned(KEY, LEASE + 1L)
+        settle(5_000L)
+        h.session.onControlLost(LEASE + 1L, ControlLossReason.DROPPED, KEY)
+        settle(60_000L)
+
+        assertEquals(MediaStage.Active(CAST, LEASE), h.session.stage)
+        assertTrue(h.session.reconnecting)
+        assertEquals(0, h.player.stops)
+        h.session.onPhoneReturned(KEY, LEASE + 2L)
+        assertEquals(ControlCastResult.Ready(CAST, 0L, 0L), h.session.onReadoptMedia(LEASE + 2L, KEY, CAST, URL))
+    }
+
+    /** A socket replaced by the phone's next one is never reported lost; the new one's clock is its own. */
+    @Test fun eachSocketThePhoneComesBackOnHasItsOwnTime() = runTest {
+        val h = held()
+
+        h.session.onPhoneReturned(KEY, LEASE + 1L)
+        settle(10_000L)
+        h.session.onPhoneReturned(KEY, LEASE + 2L)
+        settle(10_000L)
+        assertEquals(MediaStage.Active(CAST, LEASE), h.session.stage)
+        settle(CastReattachPolicy.RETURNED_GRACE_MS - 10_000L)
+
+        assertEquals(MediaStage.None, h.session.stage)
+    }
+
+    /** Another phone's socket displaced the one this film's phone came back on. */
+    @Test fun anotherPhoneTakingTheSocketStopsTheReturnedPhonesClock() = runTest {
+        val h = held()
+
+        h.session.onPhoneReturned(KEY, LEASE + 1L)
+        settle(5_000L)
+        h.session.onPhoneReturned("other-key", LEASE + 2L)
+        settle(60_000L)
+
+        assertEquals(MediaStage.Active(CAST, LEASE), h.session.stage)
+        assertTrue(h.session.reconnecting)
+    }
+
+    /** The loss of some other lease is not the returned phone leaving. */
+    @Test fun aStrangersLossDoesNotStopTheReturnedPhonesClock() = runTest {
+        val h = held()
+
+        h.session.onPhoneReturned(KEY, LEASE + 1L)
+        h.session.onControlLost(LEASE + 7L, ControlLossReason.DROPPED, KEY)
+        settle(CastReattachPolicy.RETURNED_GRACE_MS)
+
+        assertEquals(MediaStage.None, h.session.stage)
+    }
+
+    /** A film still playing past its hold is ended the same way by a phone that is back and silent. */
+    @Test fun aReturnWhileThePlayingFilmOutlivesItsHoldStillEndsADroppedFilm() = runTest {
+        val h = held()
+        h.player.frame = frame(PlaybackPhase.Playing)
+        settle(HOLD_MS + 10_000L)
+
+        h.session.onPhoneReturned(KEY, LEASE + 1L)
+        settle(CastReattachPolicy.RETURNED_GRACE_MS)
+
+        assertEquals(MediaStage.None, h.session.stage)
+        settle(ANNOUNCE_DELAY_MS)
+        assertEquals(MediaStage.None, h.session.stage)
+    }
+
+    @Test fun thePhoneComingBackForTheFilmKeepsIt() = runTest {
+        val h = held()
+        settle(20_000L)
+
+        h.session.onPhoneReturned(KEY, LEASE + 1L)
+        settle(1_000L)
+        val answer = h.session.onReadoptMedia(LEASE + 1L, KEY, CAST, URL)
+        settle(HOLD_MS + ANNOUNCE_DELAY_MS)
+
+        assertEquals(ControlCastResult.Ready(CAST, 0L, 0L), answer)
+        assertEquals(MediaStage.Active(CAST, LEASE + 1L), h.session.stage)
+        assertEquals(0, h.player.stops)
+    }
+
+    @Test fun anotherPhoneComingBackChangesNothing() = runTest {
+        val h = held()
+
+        h.session.onPhoneReturned("other-key", LEASE + 1L)
+        settle(CastReattachPolicy.RETURNED_GRACE_MS)
+
+        assertEquals(MediaStage.Active(CAST, LEASE), h.session.stage)
+        assertTrue(h.session.reconnecting)
+    }
+
+    /** A phone that makes it back in the hold's last seconds is not cut off mid-reattach. */
+    @Test fun aReturnInTheLastSecondsStillHasItsFullTime() = runTest {
+        val h = held()
+        settle(HOLD_MS - 5_000L)
+
+        h.session.onPhoneReturned(KEY, LEASE + 1L)
+        settle(CastReattachPolicy.RETURNED_GRACE_MS - 1_000L)
+
+        assertEquals(MediaStage.Active(CAST, LEASE), h.session.stage)
+        assertEquals(ControlCastResult.Ready(CAST, 0L, 0L), h.session.onReadoptMedia(LEASE + 1L, KEY, CAST, URL))
+        settle(HOLD_MS)
+        assertEquals(MediaStage.Active(CAST, LEASE + 1L), h.session.stage)
+    }
+
+    /** Back in the last seconds and silent: it ends as a film its phone dropped, with no sentence. */
+    @Test fun aSilentReturnInTheLastSecondsEndsTheFilmQuietly() = runTest {
+        val h = held()
+        settle(HOLD_MS - 5_000L)
+
+        h.session.onPhoneReturned(KEY, LEASE + 1L)
+        settle(CastReattachPolicy.RETURNED_GRACE_MS)
+
+        assertEquals(MediaStage.None, h.session.stage)
+        settle(ANNOUNCE_DELAY_MS)
+        assertEquals(MediaStage.None, h.session.stage)
+    }
+
+    /** Back in the last seconds and gone again: the hold ends where it always did, sentence and all. */
+    @Test fun aReturnThatIsLostBeforeTheDeadlineLeavesTheSentenceOwed() = runTest {
+        val h = held()
+        settle(HOLD_MS - 5_000L)
+
+        h.session.onPhoneReturned(KEY, LEASE + 1L)
+        settle(3_000L)
+        h.session.onControlLost(LEASE + 1L, ControlLossReason.DROPPED, KEY)
+        settle(2_000L)
+
+        assertEquals(MediaStage.None, h.session.stage)
+        settle(ANNOUNCE_DELAY_MS)
+        assertEquals(CastFailureCode.CONTROL_DISCONNECTED, (h.session.stage as MediaStage.Error).code)
+    }
+
+    @Test fun aPhoneComingBackWithNothingHeldIsIgnored() = runTest {
+        val h = active()
+
+        h.session.onPhoneReturned(KEY, LEASE + 1L)
+        settle(CastReattachPolicy.RETURNED_GRACE_MS)
+
+        assertEquals(MediaStage.Active(CAST, LEASE), h.session.stage)
+        assertEquals(0, h.player.stops)
+    }
+
     // --- Same-phone takeover ---------------------------------------------------
 
     @Test fun aTakeoverMovesTheCastToTheNewLease() = runTest {
@@ -287,6 +530,15 @@ class OrphanGraceTest {
         advanceTimeBy(ms)
         runCurrent()
     }
+
+    private fun frame(phase: PlaybackPhase) = PlaybackFrame(
+        posMs = 600_000L,
+        durationMs = DURATION_MS,
+        playing = phase == PlaybackPhase.Playing,
+        bufferedMs = 600_000L,
+        phase = phase,
+        volume = 1f,
+    )
 
     private companion object {
         const val KEY = "key-a"

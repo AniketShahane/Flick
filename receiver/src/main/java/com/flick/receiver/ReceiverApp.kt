@@ -130,6 +130,8 @@ import com.flick.receiver.player.silentAudioNoticePhase
 import com.flick.receiver.player.surfaceTurnTransform
 import com.flick.receiver.session.MediaStage
 import com.flick.receiver.session.ReceiverErrorFace
+import com.flick.receiver.session.ResumePointPrefs
+import com.flick.receiver.session.ResumePoints
 import com.flick.receiver.session.SessionController
 import com.flick.receiver.summon.ForegroundSummoner
 import com.flick.receiver.summon.SummonPolicy
@@ -452,6 +454,7 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
             },
             foreground = summoner,
             directLink = MidFilmLinkGuard(context, controller::mediaStarvedMs, controller::lastMediaByteAtMs),
+            resumePoints = ResumePoints(ResumePointPrefs(context)),
         )
     }
     val libraryPrefs = remember { LibraryPrefs(context) }
@@ -688,7 +691,7 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
                     lifecycleStarted = false
                     bindingGate.onBackground()
                     pairing.onBackground()
-                    val teardown = session.forceLocalTeardown()
+                    val teardown = session.forceLocalTeardown(leftAs = com.flick.receiver.net.CastFailureCode.TV_BACKGROUNDED)
                     shellMemory.offstage = true
                     // The socket is NOT closed below any more, so this terminal
                     // actually reaches the phone instead of racing the close.
@@ -806,14 +809,23 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
                     // A blip — band steering, a mesh hand-off, a re-key — removes the
                     // address for a second or two and gives the same one back. Releasing
                     // on the first empty sample cost the viewer the film for that.
-                    FlickLog.i("bind", "lan blip wait prev=$held graceMs=${LanBlipPolicy.LAN_BLIP_GRACE_MS}")
+                    FlickLog.i(
+                        "bind",
+                        "lan blip wait prev=$held graceMs=${LanBlipPolicy.LAN_BLIP_GRACE_MS} " +
+                            "filmGraceMs=${LanBlipPolicy.LAN_BLIP_FILM_GRACE_MS} film=${session.stage is MediaStage.Active}",
+                    )
                     val waitStartedMs = android.os.SystemClock.elapsedRealtime()
-                    var verdict = LanBlipPolicy.decide(held, host, waitedMs = 0L)
+                    var verdict = LanBlipPolicy.decide(held, host, waitedMs = 0L, filmOnScreen = session.stage is MediaStage.Active)
                     while (verdict == LanBlipVerdict.WAIT) {
                         delay(LanBlipPolicy.LAN_BLIP_RESAMPLE_MS)
                         if (!bindingGate.mayBindOrAdvertise()) return false
                         host = LanAddress.current()
-                        verdict = LanBlipPolicy.decide(held, host, android.os.SystemClock.elapsedRealtime() - waitStartedMs)
+                        verdict = LanBlipPolicy.decide(
+                            held,
+                            host,
+                            android.os.SystemClock.elapsedRealtime() - waitStartedMs,
+                            filmOnScreen = session.stage is MediaStage.Active,
+                        )
                     }
                     blipped = true
                     FlickLog.i("bind", "lan blip end verdict=$verdict waitedMs=${android.os.SystemClock.elapsedRealtime() - waitStartedMs}")
