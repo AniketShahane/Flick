@@ -1377,6 +1377,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         var linkReleases = 0
         var lastLinkReleaseAtMs = 0L
         var pastWindow = false
+        var lastAnswer: String? = null
         while (true) {
             val waitMs = ControlReattachPolicy.delayWithinWindowMs(
                 ControlReattachPolicy.nextDelayMs(dials, absent),
@@ -1414,7 +1415,11 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
             val candidate = candidates[(dials - 1) % candidates.size]
             val result = control.resume(pairing, candidate.host, candidate.port)
             if (currentCastId != castId) return
-            FlickLog.i("ws", "reattach dial=$dials ${candidate.host}:${candidate.port} -> ${result.javaClass.simpleName}")
+            val answer = result.javaClass.simpleName
+            if (ControlReattachPolicy.logsDial(dials, sameAnswer = answer == lastAnswer)) {
+                FlickLog.i("ws", "reattach dial=$dials ${candidate.host}:${candidate.port} -> $answer")
+            }
+            lastAnswer = answer
             if (PhoneDirectLink.provesUnheard(result) && !servedWithin(PhoneDirectLink.SERVING_PROOF_MS) &&
                 ControlReattachPolicy.releasesLink(linkReleases, lastLinkReleaseAtMs, SystemClock.elapsedRealtime()) &&
                 releaseDirectLink(candidate.host, "reattach_unanswered")

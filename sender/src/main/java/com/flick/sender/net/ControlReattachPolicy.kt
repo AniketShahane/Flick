@@ -49,8 +49,10 @@ internal object ControlReattachPolicy {
      * a dial that lands at the very end still has a `loadMedia` to deliver, and one that
      * arrives after the orphan was released starts the film again rather than re-adopting.
      *
-     * It costs this phone nothing it was not already spending: the cast's server, its
-     * foreground service and its locks stay up for as long as the cast does.
+     * The price is this phone's to pay: the cast's server, its foreground service, its
+     * wake and Wi-Fi locks and a discovery browse all stay up for the length of the
+     * window, where a window of forty seconds let go of them at once. A film nobody is
+     * coming back to pays that for ten minutes; stopping the cast on the phone ends it.
      */
     const val WINDOW_MS = 595_000L
 
@@ -80,6 +82,14 @@ internal object ControlReattachPolicy {
      */
     const val EAGER_LINK_RELEASES = 3
     const val LINK_RELEASE_SPACING_MS = 60_000L
+
+    /**
+     * Dials that are each logged, and how often one is after them. A window of minutes
+     * makes dozens of identical dials, and one line apiece would push the loss that
+     * started them out of the log's ring.
+     */
+    const val EAGER_DIAL_LOGS = 5
+    const val DIAL_LOG_EVERY = 8
 
     private const val RETRY_MAX_DOUBLINGS = 5
 
@@ -162,6 +172,10 @@ internal object ControlReattachPolicy {
         val leftMs = armedAtMs + WINDOW_MS - nowMs
         return if (leftMs > 0L) delayMs.coerceAtMost(leftMs) else delayMs
     }
+
+    /** Whether dial number [dial] is logged; [sameAnswer] is it ending as the one before did. */
+    fun logsDial(dial: Int, sameAnswer: Boolean): Boolean =
+        dial <= EAGER_DIAL_LOGS || !sameAnswer || dial % DIAL_LOG_EVERY == 0
 
     /**
      * Whether an unanswered dial drops this phone's direct link, after [releases] this

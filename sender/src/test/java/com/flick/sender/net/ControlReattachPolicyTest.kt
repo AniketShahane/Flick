@@ -211,6 +211,30 @@ class ControlReattachPolicyTest {
     }
 
     /** The whole backoff fits the window several times over, so a short blip is met early. */
+    /** A window of minutes must not fill the log's ring with one identical line per dial. */
+    @Test fun aLongRunOfIdenticalDialsIsLoggedSparingly() {
+        var dial = 0
+        var logged = 0
+        var elapsedMs = 0L
+        while (elapsedMs < ControlReattachPolicy.WINDOW_MS) {
+            elapsedMs += ControlReattachPolicy.nextDelayMs(dial, addressAbsent = false)
+            dial += 1
+            if (ControlReattachPolicy.logsDial(dial, sameAnswer = dial > 1)) logged += 1
+        }
+
+        assertTrue("dials=$dial", dial > 60)
+        assertTrue("logged=$logged", logged <= 20)
+    }
+
+    @Test fun theFirstDialsAndEveryChangedAnswerAreLogged() {
+        for (dial in 1..ControlReattachPolicy.EAGER_DIAL_LOGS) {
+            assertTrue(ControlReattachPolicy.logsDial(dial, sameAnswer = true))
+        }
+        assertFalse(ControlReattachPolicy.logsDial(ControlReattachPolicy.EAGER_DIAL_LOGS + 1, sameAnswer = true))
+        assertTrue(ControlReattachPolicy.logsDial(ControlReattachPolicy.EAGER_DIAL_LOGS + 1, sameAnswer = false))
+        assertTrue(ControlReattachPolicy.logsDial(4 * ControlReattachPolicy.DIAL_LOG_EVERY, sameAnswer = true))
+    }
+
     @Test fun theFirstFiveDialsLandInsideTheWindow() {
         val firstFive = (0..4).sumOf { ControlReattachPolicy.nextDelayMs(dials = it, addressAbsent = false) }
         assertTrue(firstFive < ControlReattachPolicy.WINDOW_MS)
