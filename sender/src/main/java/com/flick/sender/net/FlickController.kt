@@ -687,7 +687,8 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
     private var reattachJob: Job? = null
         set(value) { field = value; trackDiscoveryDemand(value) }
     private var reattachCastId: String? = null
-    private var reattaches = 0
+    /** When each recent reattach began, newest last — see [ControlReattachPolicy.attempt]. */
+    private val reattachStartsMs = ArrayDeque<Long>()
     private var lastReattachAtMs = 0L
 
     // A subtitle chosen while the link was being put back: a receiver that re-adopts ignores
@@ -704,7 +705,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
 
     private val _reattaching = MutableStateFlow(false)
 
-    /** Whether the Now Playing banner says the link is being put back under a film that keeps playing. */
+    /** Whether the Now Playing banner says the link is being put back under a film the TV still holds. */
     val reattaching: StateFlow<Boolean> = _reattaching.asStateFlow()
 
     private val _route = MutableStateFlow<Route>(if (store.last() == null) Route.Connect else Route.Library)
@@ -1326,7 +1327,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         val server = servingState(castId)
         val pairing = _connectedTv.value?.let { store.get(it.tvId) }?.takeIf { !it.needsRepair }
         val reachedActive = (_castStart.value as? CastStartState.Active)?.castId == castId
-        val attempt = ControlRecoveryPolicy.attempt(reattaches, lastReattachAtMs, nowMs)
+        val attempt = ControlReattachPolicy.attempt(reattachStartsMs, nowMs)
         val address = server?.lanIp?.let(::servedAddress) ?: ServedAddress.ABSENT
         val reattach = ControlReattachPolicy.reattaches(
             reachedActive = reachedActive,
@@ -1336,7 +1337,8 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
             attempt = attempt,
         )
         if (!reattach) return false
-        reattaches = attempt
+        while (reattachStartsMs.size >= ControlReattachPolicy.MAX_ATTEMPTS) reattachStartsMs.removeFirst()
+        reattachStartsMs.addLast(nowMs)
         lastReattachAtMs = nowMs
         reattachCastId = castId
         _reattaching.value = true
@@ -1372,6 +1374,9 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         var dials = 0
         var absent = false
         var sawGap = false
+        var linkReleases = 0
+        var lastLinkReleaseAtMs = 0L
+        var pastWindow = false
         while (true) {
             val waitMs = ControlReattachPolicy.delayWithinWindowMs(
                 ControlReattachPolicy.nextDelayMs(dials, absent),
@@ -1381,7 +1386,15 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
             delay(waitMs)
             val nowMs = SystemClock.elapsedRealtime()
             if (currentCastId != castId) return
-            if (!ControlReattachPolicy.open(armedAtMs, nowMs)) return fallBackFromReattach(castId, servingAtLoss, "window", dials)
+            val tvPulling = servedWithin(ControlReattachPolicy.PULLING_WINDOW_MS)
+            if (!ControlReattachPolicy.continues(armedAtMs, nowMs, tvPulling)) {
+                return fallBackFromReattach(castId, servingAtLoss, "window", dials, windowClosed = true)
+            }
+            if (!pastWindow && !ControlReattachPolicy.open(armedAtMs, nowMs)) {
+                pastWindow = true
+                FlickLog.i("cast", "reattach window passed, tv still pulling castIdFp=${FlickLog.fp(castId)} dials=$dials")
+                IncidentJournal.record("reattach_extended", "dials" to dials)
+            }
             val server = servingState(castId) ?: return fallBackFromReattach(castId, servingAtLoss, "server", dials)
             val host = server.lanIp ?: return fallBackFromReattach(castId, servingAtLoss, "server", dials)
             val address = servedAddress(host)
@@ -1402,8 +1415,12 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
             val result = control.resume(pairing, candidate.host, candidate.port)
             if (currentCastId != castId) return
             FlickLog.i("ws", "reattach dial=$dials ${candidate.host}:${candidate.port} -> ${result.javaClass.simpleName}")
-            if (PhoneDirectLink.provesUnheard(result) && !servedWithin(PhoneDirectLink.SERVING_PROOF_MS)) {
+            if (PhoneDirectLink.provesUnheard(result) && !servedWithin(PhoneDirectLink.SERVING_PROOF_MS) &&
+                ControlReattachPolicy.releasesLink(linkReleases, lastLinkReleaseAtMs, SystemClock.elapsedRealtime()) &&
                 releaseDirectLink(candidate.host, "reattach_unanswered")
+            ) {
+                linkReleases += 1
+                lastLinkReleaseAtMs = SystemClock.elapsedRealtime()
             }
             when (ControlReattachPolicy.classify(result)) {
                 ReattachDial.RETRY -> Unit
@@ -1559,7 +1576,13 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
      * The reattach is cleared FIRST: every way out of [recoverOrFail] runs [cleanup], which
      * ends a running reattach — and this is still running inside it.
      */
-    private fun fallBackFromReattach(castId: String, servingAtLoss: Boolean, reason: String, dials: Int) {
+    private fun fallBackFromReattach(
+        castId: String,
+        servingAtLoss: Boolean,
+        reason: String,
+        dials: Int,
+        windowClosed: Boolean = false,
+    ) {
         clearReattach()
         if (currentCastId != castId) return
         val servingNow = ControlRecoveryPolicy.mediaPathServing(lastServedByteAtMs, SystemClock.elapsedRealtime())
@@ -1567,7 +1590,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         IncidentJournal.record("reattach_gave_up", "reason" to reason, "dials" to dials)
         // The window may end on a socket that authenticated and then sat silent over the
         // load; a re-cast checks a held line before trusting it, so it is left for that.
-        recoverOrFail(castId, ControlReattachPolicy.fallbackServing(servingAtLoss, servingNow))
+        recoverOrFail(castId, ControlReattachPolicy.fallbackServing(servingAtLoss, servingNow, windowClosed))
     }
 
     /** Stop a reattach without touching the cast: whatever ended it owns the cast now. */
@@ -2893,7 +2916,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         endBlockWait()
         controlRecoveries = 0
         lastControlRecoveryAtMs = 0L
-        reattaches = 0
+        reattachStartsMs.clear()
         lastReattachAtMs = 0L
         startupRetries = 0
         startupRetrying = null
