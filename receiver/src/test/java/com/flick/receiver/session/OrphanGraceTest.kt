@@ -5,6 +5,8 @@ import com.flick.receiver.net.CastFailureCode
 import com.flick.receiver.net.ControlCastResult
 import com.flick.receiver.net.ControlLossReason
 import com.flick.receiver.net.ProbeResult
+import com.flick.receiver.player.PlaybackFrame
+import com.flick.receiver.player.PlaybackPhase
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -208,6 +210,127 @@ class OrphanGraceTest {
         assertEquals(MediaStage.None, session.stage)
     }
 
+    // --- A hold that lasts minutes -----------------------------------------------
+
+    /** Media still arriving with the control link down: nobody is driving it, but it plays. */
+    @Test fun aFilmStillShowingPictureOutlivesItsHold() = runTest {
+        val h = held()
+        h.player.frame = frame(PlaybackPhase.Playing)
+
+        settle(HOLD_MS + 3L * CastReattachPolicy.PLAYING_RECHECK_MS)
+
+        assertEquals(MediaStage.Active(CAST, LEASE), h.session.stage)
+        assertEquals(0, h.player.stops)
+        assertTrue(h.session.reconnecting)
+        // Still its phone's to take back, however late.
+        assertEquals(ControlCastResult.Ready(CAST, 0L, 0L), h.session.onReadoptMedia(LEASE + 1L, KEY, CAST, URL))
+    }
+
+    @Test fun aFilmThatStopsShowingPictureEndsAtTheNextLook() = runTest {
+        val h = held()
+        h.player.frame = frame(PlaybackPhase.Playing)
+        settle(HOLD_MS)
+        assertTrue(h.session.reconnecting)
+
+        h.player.frame = frame(PlaybackPhase.Buffering)
+        settle(CastReattachPolicy.PLAYING_RECHECK_MS)
+
+        assertEquals(MediaStage.None, h.session.stage)
+        assertEquals(1, h.player.stops)
+        settle(ANNOUNCE_DELAY_MS)
+        assertEquals(CastFailureCode.CONTROL_DISCONNECTED, (h.session.stage as MediaStage.Error).code)
+    }
+
+    /** A frozen, paused or finished film is not showing picture, and its hold ends on time. */
+    @Test fun onlyAPlayingFilmOutlivesItsHold() = runTest {
+        for (phase in listOf(PlaybackPhase.Buffering, PlaybackPhase.Paused, PlaybackPhase.Ended, PlaybackPhase.Error)) {
+            val h = held()
+            h.player.frame = frame(phase)
+
+            settle(HOLD_MS)
+
+            assertEquals(phase.name, MediaStage.None, h.session.stage)
+        }
+    }
+
+    /**
+     * The phone is back on a socket and has not asked for the film: it dropped the cast on
+     * its side. The film ends without the sentence, because no link is down.
+     */
+    @Test fun thePhoneComingBackWithoutTheFilmEndsItQuietly() = runTest {
+        val h = held()
+        settle(20_000L)
+
+        h.session.onPhoneReturned(KEY)
+        settle(CastReattachPolicy.RETURNED_GRACE_MS - 1L)
+        assertEquals(MediaStage.Active(CAST, LEASE), h.session.stage)
+        settle(1L)
+
+        assertEquals(MediaStage.None, h.session.stage)
+        assertEquals(1, h.player.stops)
+        assertFalse(h.session.reconnecting)
+        settle(HOLD_MS + ANNOUNCE_DELAY_MS)
+        assertEquals(MediaStage.None, h.session.stage)
+    }
+
+    /** It ends even a film that is still showing picture: its phone is here and let it go. */
+    @Test fun aReturnedPhoneThatDroppedTheFilmEndsItEvenWhilePlaying() = runTest {
+        val h = held()
+        h.player.frame = frame(PlaybackPhase.Playing)
+
+        h.session.onPhoneReturned(KEY)
+        settle(CastReattachPolicy.RETURNED_GRACE_MS)
+
+        assertEquals(MediaStage.None, h.session.stage)
+    }
+
+    @Test fun thePhoneComingBackForTheFilmKeepsIt() = runTest {
+        val h = held()
+        settle(20_000L)
+
+        h.session.onPhoneReturned(KEY)
+        settle(1_000L)
+        val answer = h.session.onReadoptMedia(LEASE + 1L, KEY, CAST, URL)
+        settle(HOLD_MS + ANNOUNCE_DELAY_MS)
+
+        assertEquals(ControlCastResult.Ready(CAST, 0L, 0L), answer)
+        assertEquals(MediaStage.Active(CAST, LEASE + 1L), h.session.stage)
+        assertEquals(0, h.player.stops)
+    }
+
+    @Test fun anotherPhoneComingBackChangesNothing() = runTest {
+        val h = held()
+
+        h.session.onPhoneReturned("other-key")
+        settle(CastReattachPolicy.RETURNED_GRACE_MS)
+
+        assertEquals(MediaStage.Active(CAST, LEASE), h.session.stage)
+        assertTrue(h.session.reconnecting)
+    }
+
+    /** A return can only shorten a hold; one in its last seconds leaves the sentence owed. */
+    @Test fun aReturnInTheLastSecondsDoesNotLengthenTheHold() = runTest {
+        val h = held()
+        settle(HOLD_MS - 5_000L)
+
+        h.session.onPhoneReturned(KEY)
+        settle(5_000L)
+
+        assertEquals(MediaStage.None, h.session.stage)
+        settle(ANNOUNCE_DELAY_MS)
+        assertEquals(CastFailureCode.CONTROL_DISCONNECTED, (h.session.stage as MediaStage.Error).code)
+    }
+
+    @Test fun aPhoneComingBackWithNothingHeldIsIgnored() = runTest {
+        val h = active()
+
+        h.session.onPhoneReturned(KEY)
+        settle(CastReattachPolicy.RETURNED_GRACE_MS)
+
+        assertEquals(MediaStage.Active(CAST, LEASE), h.session.stage)
+        assertEquals(0, h.player.stops)
+    }
+
     // --- Same-phone takeover ---------------------------------------------------
 
     @Test fun aTakeoverMovesTheCastToTheNewLease() = runTest {
@@ -287,6 +410,15 @@ class OrphanGraceTest {
         advanceTimeBy(ms)
         runCurrent()
     }
+
+    private fun frame(phase: PlaybackPhase) = PlaybackFrame(
+        posMs = 600_000L,
+        durationMs = DURATION_MS,
+        playing = phase == PlaybackPhase.Playing,
+        bufferedMs = 600_000L,
+        phase = phase,
+        volume = 1f,
+    )
 
     private companion object {
         const val KEY = "key-a"

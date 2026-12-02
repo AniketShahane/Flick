@@ -606,7 +606,7 @@ class ControlServer(
                 }
                 LeaseAdmission.TAKEOVER ->
                     FlickLog.i("ws", "takeover keyIdFp=${FlickLog.fp(auth.record.keyId)} castIdFp=${inherited?.let(FlickLog::fp) ?: "none"} peer=$peer")
-                LeaseAdmission.INSTALL -> Unit
+                LeaseAdmission.INSTALL -> main.post { commands.onPhoneReturned(auth.record.keyId) }
             }
             library?.onControlProven(auth.record.keyId, peer)
             // Published as soon as the lease is this connection's, so a screen raised by
@@ -956,10 +956,10 @@ class ControlServer(
                         // removes an external subtitle mid-watch. Replaying the
                         // retained result unconditionally would discard the
                         // validated frame and silently drop the selection.
-                        commands.onReloadMedia(connection.generation, cast, url!!, title!!, duration, start, subtitle)
+                        commands.onReloadMedia(connection.generation, cast, url!!, title!!, duration, start, subtitle, connection.keyId)
                             ?: commands.replayResult(cast)
                     } else {
-                        commands.onLoadMedia(connection.generation, cast, url!!, title!!, duration, start, subtitle)
+                        commands.onLoadMedia(connection.generation, cast, url!!, title!!, duration, start, subtitle, connection.keyId)
                     }
                 }
                 val adoptMs = SystemClock.elapsedRealtime() - postedAtMs

@@ -1,6 +1,10 @@
 package com.flick.receiver.session
 
+import com.flick.receiver.net.CastFailureCode
+import com.flick.receiver.net.ControlCastResult
 import com.flick.receiver.net.ControlLossReason
+import com.flick.receiver.player.PlaybackPhase
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -59,9 +63,42 @@ class CastReattachPolicyTest {
         assertFalse(CastReattachPolicy.continues(null, null, active = true, castId = CAST, url = URL))
     }
 
-    /** The phone gives up at 40 s; its last attempt has to land inside this hold. */
+    /** The phone's `ControlReattachPolicy.WINDOW_MS`; its last attempt has to land inside this hold. */
     @Test fun theHoldOutlastsThePhonesReattachWindow() {
-        assertTrue(CastReattachPolicy.ORPHAN_GRACE_MS > 40_000L)
+        assertTrue(CastReattachPolicy.ORPHAN_GRACE_MS > 595_000L)
+    }
+
+    /** A phone that reconnects and reattaches does both inside the shortened hold. */
+    @Test fun aReturnedPhoneHasLongerThanAReattachTakes() {
+        assertTrue(CastReattachPolicy.RETURNED_GRACE_MS >= 10_000L)
+        assertTrue(CastReattachPolicy.RETURNED_GRACE_MS < CastReattachPolicy.ORPHAN_GRACE_MS)
+    }
+
+    @Test fun onlyAFilmShowingPictureOutlastsItsHold() {
+        for (phase in PlaybackPhase.entries) {
+            assertEquals(phase.name, phase == PlaybackPhase.Playing, CastReattachPolicy.outlastsHold(phase))
+        }
+    }
+
+    /** A failure nobody could be told about gives way to the phone that comes back for the film. */
+    @Test fun aRetryableFailureRestartsOnlyForALaterLease() {
+        val failed = ControlCastResult.Failed(CAST, CastFailureCode.MEDIA_UNREACHABLE, retryable = true, beforeReady = false)
+
+        assertTrue(CastReattachPolicy.restartsAfterFailure(failed, failedLease = 1L, askingLease = 2L))
+        assertTrue(CastReattachPolicy.restartsAfterFailure(failed, failedLease = null, askingLease = 2L))
+        assertFalse(CastReattachPolicy.restartsAfterFailure(failed, failedLease = 2L, askingLease = 2L))
+    }
+
+    @Test fun aFailureTheFilmEarnedIsStillTheAnswer() {
+        val earned = ControlCastResult.Failed(CAST, CastFailureCode.DECODER_INIT, retryable = false, beforeReady = false)
+
+        assertFalse(CastReattachPolicy.restartsAfterFailure(earned, failedLease = 1L, askingLease = 2L))
+    }
+
+    @Test fun onlyAFailureIsEverRestarted() {
+        assertFalse(CastReattachPolicy.restartsAfterFailure(ControlCastResult.Accepted(CAST), 1L, 2L))
+        assertFalse(CastReattachPolicy.restartsAfterFailure(ControlCastResult.Ready(CAST, 0L, 0L), 1L, 2L))
+        assertFalse(CastReattachPolicy.restartsAfterFailure(ControlCastResult.Stopped(CAST), 1L, 2L))
     }
 
     private companion object {

@@ -4,4 +4,5 @@
     <exclude domain="sharedpref" path="flick_open_for_casts.xml" />
     <exclude domain="sharedpref" path="flick_credits.xml" />
     <exclude domain="sharedpref" path="flick_doorbell.xml" />
+    <exclude domain="sharedpref" path="flick_resume.xml" />
 </full-backup-content>

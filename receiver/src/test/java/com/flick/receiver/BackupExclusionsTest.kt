@@ -189,8 +189,12 @@ class BackupExclusionsTest {
          * key id. It authorizes nothing, but it maps this household's phones on its
          * network, and restored onto another TV it would knock on addresses that mean
          * nothing there.
+         *
+         * `flick_resume` is where each film's picture last stopped on this TV, keyed by a
+         * hash of the phone and the film. It names no title, but it is a viewing record of
+         * this household, and a position another TV never showed is no use to it.
          */
-        val THIS_TV_ONLY = setOf("flick_open_for_casts", "flick_credits", "flick_doorbell")
+        val THIS_TV_ONLY = setOf("flick_open_for_casts", "flick_credits", "flick_doorbell", "flick_resume")
 
         /**
          * Prefs files that carry no credential, with the reason each is allowed to

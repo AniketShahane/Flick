@@ -544,6 +544,8 @@ internal class RecordingPlayer : SessionPlayer {
     override fun stop() {
         stops++
         isScrubbing = false
+        // The real controller drops its player here, and a dropped player reports nothing.
+        frame = PlaybackFrame.IDLE
         clearStartupListener()
     }
 
@@ -587,7 +589,9 @@ internal class RecordingPlayer : SessionPlayer {
     override fun setAutoVideoRotation() { autoRotations++ }
 
     override fun setAudioDelay(delayMs: Int) { audioDelays += delayMs }
-    override fun readPlaybackState(): PlaybackFrame = PlaybackFrame.IDLE
+    /** What the player reports: where the film is and what it is doing. */
+    var frame = PlaybackFrame.IDLE
+    override fun readPlaybackState(): PlaybackFrame = frame
 
     /** The one signal that ends a startup transaction on real hardware. */
     fun renderFirstFrame() {

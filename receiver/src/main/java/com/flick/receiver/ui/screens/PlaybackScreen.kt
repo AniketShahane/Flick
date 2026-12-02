@@ -744,7 +744,7 @@ fun PlaybackScreen(
                 // Clears the 32.2 dp top-chrome pill row plus a sibling gap.
                 .padding(top = 42.dp),
         ) {
-            retainedReconnecting?.let { ReconnectingCard(deviceLabel = it) }
+            retainedReconnecting?.let { ReconnectingCard(deviceLabel = it, stalled = phase == PlaybackPhase.Buffering) }
         }
 
         // Both chrome surfaces start hidden, so chrome that is already up at the
@@ -2355,10 +2355,16 @@ private fun SilentAudioCard(mimeType: String, modifier: Modifier = Modifier) {
  *
  * [BandNoticeCard]'s shape, and like it no affordance: there is nothing to press while
  * the phone finds its way back, and Back still ends the film exactly as it always has.
+ *
+ * [stalled] is the film having run out of what it held: the hold lasts minutes, and a
+ * card still saying the film keeps playing over a frozen frame would be false.
  */
 @Composable
-private fun ReconnectingCard(deviceLabel: String, modifier: Modifier = Modifier) {
-    val spoken = stringResource(R.string.notice_reconnecting_description, deviceLabel)
+private fun ReconnectingCard(deviceLabel: String, stalled: Boolean, modifier: Modifier = Modifier) {
+    val spoken = stringResource(
+        if (stalled) R.string.notice_reconnecting_stalled_description else R.string.notice_reconnecting_description,
+        deviceLabel,
+    )
     Column(
         modifier = modifier
             .glassPanel(FlickShape.Md)
@@ -2374,7 +2380,9 @@ private fun ReconnectingCard(deviceLabel: String, modifier: Modifier = Modifier)
             overflow = TextOverflow.Ellipsis,
         )
         Text(
-            text = stringResource(R.string.notice_reconnecting_line),
+            text = stringResource(
+                if (stalled) R.string.notice_reconnecting_stalled_line else R.string.notice_reconnecting_line,
+            ),
             style = FlickType.monoEyebrow(trackingEm = 0.14f),
             color = FlickColor.OnSurfaceDim,
             maxLines = 1,

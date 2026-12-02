@@ -271,6 +271,10 @@
     <string name="notice_reconnecting_title">Reconnecting to %1$s…</string>
     <string name="notice_reconnecting_line">THE FILM KEEPS PLAYING</string>
     <string name="notice_reconnecting_description">Reconnecting to %1$s. The film keeps playing.</string>
+    <!-- The same hold once the film has played out what it had buffered and stands on its
+         last frame. It carries on from that frame when the phone is back. -->
+    <string name="notice_reconnecting_stalled_line">IT PICKS UP WHERE IT LEFT OFF</string>
+    <string name="notice_reconnecting_stalled_description">Reconnecting to %1$s. The film picks up where it left off.</string>
 
     <!-- Stream metrics: transport key + panel -->
     <!-- Spoken, not drawn: the transport key is the glyph alone, so the throughput

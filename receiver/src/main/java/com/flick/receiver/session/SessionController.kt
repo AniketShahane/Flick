@@ -193,6 +193,8 @@ class SessionController(
     private val clock: () -> Long = { SystemClock.elapsedRealtime() },
     /** Injectable for the reason [probe] is: it probes the phone and asks the radio to act. */
     private val directLink: DirectLinkGuard = DirectLinkGuard.None,
+    /** Where each film's picture last stopped on this TV; in memory only unless given a store. */
+    private val resumePoints: ResumePoints = ResumePoints(),
 ) : ControlCommands {
     var stage by mutableStateOf<MediaStage>(MediaStage.None)
         private set
@@ -263,6 +265,14 @@ class SessionController(
     private var castUrl: String? = null
     private var orphan: OrphanedCast? = null
     private var orphanJob: Job? = null
+    /** The film [castId] plays, as [resumePoints] names it. */
+    private var castFilm: FilmKey? = null
+    /**
+     * Where the film was when its control link went, for as long as it has not come back
+     * — see [ResumePoint.heardMs]. It outlives the hold itself, because every teardown
+     * clears the hold before it is done reading where the film stopped.
+     */
+    private var heardAtLossMs: Long? = null
     private var retainedResult: ControlCastResult? = null
     private var terminal: ((String, CastFailureCode, Boolean, Int?, Boolean) -> Unit)? = null
     private var ready: ((String, Long, Long) -> Unit)? = null
@@ -305,6 +315,7 @@ class SessionController(
         durationMs: Long,
         startMs: Long,
         subtitle: ExternalSubtitle?,
+        keyId: String?,
     ): ControlCastResult {
         // Reached while a cast is held only when [onReadoptMedia] refused this frame,
         // so it is someone else's cast, or another film: it supersedes the held one as
@@ -315,7 +326,13 @@ class SessionController(
             clearOrphan()
             retainedResult = null
         }
-        replayResult(castId)?.let { return it }
+        replayResult(castId)?.let { retained ->
+            if (!CastReattachPolicy.restartsAfterFailure(retained, this.controlLeaseGeneration, controlLeaseGeneration)) {
+                return retained
+            }
+            FlickLog.i("cast", "failed cast restarted for its phone castIdFp=${FlickLog.fp(castId)}")
+            retainedResult = null
+        }
         // An A/V nudge belongs to the film it was dialled in for, and this is the
         // only path a genuinely new castId reaches: control ownership routes a
         // repeat for the live cast to [onReloadMedia], and a replayable retained
@@ -329,7 +346,7 @@ class SessionController(
         // external subtitle attached mid-watch re-raises the identical reading for
         // the identical film, and without this the phone would be told twice.
         audioSilentSent = false
-        return beginLoad(controlLeaseGeneration, castId, url, title, durationMs, startMs, subtitle)
+        return beginLoad(controlLeaseGeneration, castId, url, title, durationMs, startMs, subtitle, keyId)
     }
 
     /**
@@ -352,6 +369,7 @@ class SessionController(
         durationMs: Long,
         startMs: Long,
         subtitle: ExternalSubtitle?,
+        keyId: String?,
     ): ControlCastResult? {
         if (castId != this.castId || controlLeaseGeneration != this.controlLeaseGeneration) return null
         if (subtitle == preparedSubtitle) return null
@@ -361,7 +379,7 @@ class SessionController(
             "reload reason=subtitle castIdFp=${FlickLog.fp(castId)} extSub=${subtitle != null} inPlace=$inPlace",
         )
         if (inPlace && reloadInPlace(castId, url, startMs, subtitle)) return retainedResult
-        return beginLoad(controlLeaseGeneration, castId, url, title, durationMs, startMs, subtitle)
+        return beginLoad(controlLeaseGeneration, castId, url, title, durationMs, startMs, subtitle, keyId)
     }
 
     /**
@@ -409,27 +427,43 @@ class SessionController(
         durationMs: Long,
         startMs: Long,
         subtitle: ExternalSubtitle?,
+        keyId: String?,
     ): ControlCastResult {
         this.castId?.takeIf { it != castId }?.let {
             IncidentJournal.record("cast_end", "cast" to journalId(it), "reason" to "replaced")
         }
+        // Before the invalidate, and before the lookup below: the film this load replaces
+        // may be the very one it is picking back up.
+        rememberStop()
         invalidate(clearRetained = true)
         val accepted = ControlCastResult.Accepted(castId)
         retainedResult = accepted
         val generation = gate.adopt(castId, controlLeaseGeneration)
         this.controlLeaseGeneration = controlLeaseGeneration
         this.title = title
-        seekTargetMs = startMs
+        val film = FilmKey(keyId, title, durationMs)
+        castFilm = film
+        // The phone's start is the last position it heard; where the picture actually
+        // stopped is this TV's to say — see [ResumePointPolicy].
+        val resumeMs = resumePoints.startMs(film, startMs)
+        seekTargetMs = resumeMs
         stage = MediaStage.Checking(castId, controlLeaseGeneration)
         startupUrl = url
         castUrl = url
         preparedSubtitle = subtitle
-        startupPositionMs = startMs
+        startupPositionMs = resumeMs
         startupRetries = 0
         startupDeadlineExtended = false
         armStartupDeadline(castId, generation, STARTUP_DEADLINE_MS)
-        FlickLog.i("cast", "stage=checking castIdFp=${FlickLog.fp(castId)} src=${FlickLog.endpoint(url)} startMs=$startMs durationMs=$durationMs")
+        FlickLog.i(
+            "cast",
+            "stage=checking castIdFp=${FlickLog.fp(castId)} src=${FlickLog.endpoint(url)} " +
+                "startMs=$startMs resumeMs=$resumeMs durationMs=$durationMs",
+        )
         IncidentJournal.record("cast_start", "cast" to journalId(castId), "subtitle" to (subtitle != null))
+        if (resumeMs != startMs) {
+            IncidentJournal.record("resume_point", "cast" to journalId(castId), "asked_ms" to startMs, "start_ms" to resumeMs)
+        }
         val started = clock()
         probeJob = scope.launch {
             val hold = if (!lifecycleStarted()) foreground.holdAwake() else 0L
@@ -576,6 +610,7 @@ class SessionController(
             if (!active || !lifecycleStarted()) return null
             if (!CastReattachPolicy.readopts(held, keyId, castId, url, clock())) return null
             clearOrphan()
+            heardAtLossMs = null
             this.controlLeaseGeneration = controlLeaseGeneration
             gate.rebindLease(controlLeaseGeneration)
             stage = MediaStage.Active(id, controlLeaseGeneration)
@@ -599,6 +634,25 @@ class SessionController(
             is MediaStage.Active -> value.copy(controlLeaseGeneration = toGeneration)
             else -> value
         }
+    }
+
+    /**
+     * The phone a film is held for is back on a control socket. Its reattach load follows
+     * within moments when it still wants the film, so the long hold is cut down to
+     * [CastReattachPolicy.RETURNED_GRACE_MS]; a phone that never sends one has dropped
+     * the film on its side, and the hold ends quietly, with no card blaming a link that
+     * is plainly up.
+     *
+     * A return that outruns the loss it follows finds nothing held and is ignored; that
+     * hold then runs its full length, which is only the behaviour without this.
+     */
+    override fun onPhoneReturned(keyId: String) {
+        val held = orphan ?: return
+        if (held.keyId != keyId) return
+        val deadline = clock() + CastReattachPolicy.RETURNED_GRACE_MS
+        if (deadline >= held.deadlineElapsedMs) return
+        FlickLog.i("cast", "orphan phone returned castIdFp=${FlickLog.fp(held.castId)}")
+        awaitPhone(held.copy(deadlineElapsedMs = deadline), returned = true)
     }
 
     /**
@@ -638,6 +692,8 @@ class SessionController(
                 // The live lease, not the one captured at prepare: a takeover can have
                 // moved the cast to the phone's new socket while it was still starting.
                 stage = MediaStage.Active(castId, controlLeaseGeneration ?: lease)
+                // Spent: from here the phone hears this film's position from the feed.
+                castFilm?.let(resumePoints::forget)
                 FlickLog.i("cast", "stage=active castIdFp=${FlickLog.fp(castId)} startupMs=${clock() - startedElapsedMs}")
                 IncidentJournal.record("cast_ready", "cast" to journalId(castId), "startup_ms" to clock() - startedElapsedMs)
                 directLink.watchCast(castId, castUrl ?: url)
@@ -750,6 +806,7 @@ class SessionController(
         rendered: Boolean = true,
     ) {
         if (!gate.isCurrent(id, generation)) return
+        rememberStop()
         clearOrphan()
         scrubCadence.reset()
         directLink.releaseCast()
@@ -787,6 +844,8 @@ class SessionController(
         // active ownership survives a terminal failure.
         gate.invalidate()
         clearStartupState()
+        castFilm = null
+        heardAtLossMs = null
     }
 
     // The phone ends a drag by sending the viewer's play or pause right after its last
@@ -907,20 +966,46 @@ class SessionController(
     private fun holdForPhone(held: OrphanedCast) {
         clearOrphan()
         scrubCadence.reset()
-        orphan = held
-        reconnecting = true
-        reconnectingKeyId = held.keyId
+        heardAtLossMs = controller.readPlaybackState().posMs
         FlickLog.w(
             "cast",
             "controlLost reason=dropped held graceMs=${CastReattachPolicy.ORPHAN_GRACE_MS} " +
                 "keyIdFp=${held.keyId?.let(FlickLog::fp) ?: "none"} castIdFp=${FlickLog.fp(held.castId)}",
         )
         IncidentJournal.record("cast_orphaned", "cast" to journalId(held.castId))
+        awaitPhone(held, returned = false)
+    }
+
+    /**
+     * Holds [held] until its deadline, and ends the hold there unless it was re-adopted.
+     *
+     * A hold that runs out with the film still showing picture is extended instead —
+     * see [CastReattachPolicy.PLAYING_RECHECK_MS]. [returned] is the shorter hold
+     * [onPhoneReturned] arms: that one ends on time whatever the film is doing, and
+     * without the sentence, because the phone it was waiting on is connected.
+     */
+    private fun awaitPhone(held: OrphanedCast, returned: Boolean) {
+        orphanJob?.cancel()
+        orphan = held
+        reconnecting = true
+        reconnectingKeyId = held.keyId
         orphanJob = scope.launch {
-            delay(CastReattachPolicy.ORPHAN_GRACE_MS)
-            if (orphan !== held || castId != held.castId) return@launch
-            FlickLog.w("cast", "orphan expired castIdFp=${FlickLog.fp(held.castId)}")
-            announceControlLoss(held.castId)
+            var waiting = held
+            while (true) {
+                delay((waiting.deadlineElapsedMs - clock()).coerceAtLeast(0L))
+                if (orphan !== waiting || castId != waiting.castId) return@launch
+                if (returned || !CastReattachPolicy.outlastsHold(controller.readPlaybackState().phase)) break
+                waiting = waiting.copy(deadlineElapsedMs = clock() + CastReattachPolicy.PLAYING_RECHECK_MS)
+                orphan = waiting
+            }
+            if (returned) {
+                FlickLog.w("cast", "orphan dropped by its phone castIdFp=${FlickLog.fp(waiting.castId)}")
+                IncidentJournal.record("cast_end", "cast" to journalId(waiting.castId), "reason" to "dropped_by_phone")
+                invalidateToNone(clearRetained = true)
+            } else {
+                FlickLog.w("cast", "orphan expired castIdFp=${FlickLog.fp(waiting.castId)}")
+                announceControlLoss(waiting.castId)
+            }
         }
     }
 
@@ -937,6 +1022,7 @@ class SessionController(
     private fun announceControlLoss(id: String) {
         val beforeReady = TerminalPhase.beforeReady(stage)
         val lease = controlLeaseGeneration
+        rememberStop()
         invalidate(clearRetained = true)
         controller.stop()
         title = null
@@ -965,11 +1051,23 @@ class SessionController(
         teardown.castId?.let { terminal?.invoke(it, CastFailureCode.TV_BACKGROUNDED, false, null, teardown.beforeReady) }
     }
 
-    /** Unconditional local authority for lifecycle, LAN loss and endpoint rebind. */
-    fun forceLocalTeardown(): LocalTeardown {
+    /**
+     * Unconditional local authority for lifecycle, LAN loss and endpoint rebind.
+     *
+     * [leftAs] is the answer kept for the cast when this TV left it on purpose. The
+     * phone may be mid-outage and never hear the terminal, and it goes on reattaching
+     * for minutes: a load for the same cast that then found nothing retained would be
+     * taken as a new one, and bring Flick back over whatever the viewer left it for.
+     * A teardown the network forced keeps nothing, so that the same load restarts the
+     * film once this TV can be reached again.
+     */
+    fun forceLocalTeardown(leftAs: CastFailureCode? = null): LocalTeardown {
         val result = LocalTeardown(castId, TerminalPhase.beforeReady(stage))
         result.castId?.let { IncidentJournal.record("cast_end", "cast" to journalId(it), "reason" to "local_teardown") }
         invalidateToNone(clearRetained = true)
+        if (leftAs != null && result.castId != null) {
+            retainedResult = ControlCastResult.Failed(result.castId, leftAs, retryable = false, beforeReady = result.beforeReady)
+        }
         return result
     }
 
@@ -1012,6 +1110,8 @@ class SessionController(
         clearStartupState()
         castUrl = null
         controlLeaseGeneration = null
+        castFilm = null
+        heardAtLossMs = null
         if (clearRetained) retainedResult = null
     }
 
@@ -1024,7 +1124,22 @@ class SessionController(
         startupPositionMs = 0L
     }
 
+    /**
+     * Keeps where the film on screen stopped, for the cast that picks it back up — see
+     * [ResumePointPolicy]. Called by every teardown of a film that had started, while
+     * the player still holds the position: a stopped player reports zero, which is
+     * ignored here rather than read as a film at its first frame.
+     */
+    private fun rememberStop() {
+        val film = castFilm ?: return
+        if (stage !is MediaStage.Active) return
+        val stoppedMs = controller.readPlaybackState().posMs
+        if (stoppedMs <= 0L) return
+        resumePoints.onStopped(film, heardMs = heardAtLossMs ?: stoppedMs, positionMs = stoppedMs)
+    }
+
     private fun invalidateToNone(clearRetained: Boolean = true) {
+        rememberStop()
         invalidate(clearRetained)
         controller.stop()
         title = null
