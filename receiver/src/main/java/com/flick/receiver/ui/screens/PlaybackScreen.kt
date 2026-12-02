@@ -744,7 +744,7 @@ fun PlaybackScreen(
                 // Clears the 32.2 dp top-chrome pill row plus a sibling gap.
                 .padding(top = 42.dp),
         ) {
-            retainedReconnecting?.let { ReconnectingCard(deviceLabel = it, stalled = phase == PlaybackPhase.Buffering) }
+            retainedReconnecting?.let { ReconnectingCard(deviceLabel = it, stalled = phase != PlaybackPhase.Playing) }
         }
 
         // Both chrome surfaces start hidden, so chrome that is already up at the

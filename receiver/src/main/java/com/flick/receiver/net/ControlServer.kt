@@ -580,6 +580,11 @@ class ControlServer(
                         // ahead of the move and be discarded as a stranger's.
                         val from = previous?.generation
                         if (inherited != null && from != null) main.post { commands.onControlLeaseMoved(from, next) }
+                    } else {
+                        // Under [serverLock] for the same reason: the loss of this lease
+                        // must never reach the main thread ahead of its arrival.
+                        val keyId = auth.record.keyId
+                        main.post { commands.onPhoneReturned(keyId, next) }
                     }
                 }
                 decision
@@ -606,7 +611,7 @@ class ControlServer(
                 }
                 LeaseAdmission.TAKEOVER ->
                     FlickLog.i("ws", "takeover keyIdFp=${FlickLog.fp(auth.record.keyId)} castIdFp=${inherited?.let(FlickLog::fp) ?: "none"} peer=$peer")
-                LeaseAdmission.INSTALL -> main.post { commands.onPhoneReturned(auth.record.keyId) }
+                LeaseAdmission.INSTALL -> Unit
             }
             library?.onControlProven(auth.record.keyId, peer)
             // Published as soon as the lease is this connection's, so a screen raised by

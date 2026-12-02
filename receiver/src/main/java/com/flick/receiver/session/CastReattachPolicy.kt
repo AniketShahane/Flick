@@ -45,11 +45,12 @@ internal object CastReattachPolicy {
     const val PLAYING_RECHECK_MS = 30_000L
 
     /**
-     * How long the phone a film is held for has, once it holds a control lease again,
-     * to pick the film back up. A reattach sends its load within a second or two of
-     * connecting; a phone that connects and says nothing about the film has dropped it
-     * — the viewer stopped it there while the link was down, or its app restarted —
-     * and nothing it can still send would reach the held cast.
+     * How long the phone a film is held for has, on one control lease, to pick the film
+     * back up. A reattach sends its load within a second or two of connecting; a phone
+     * that stays connected this long and says nothing about the film has dropped it —
+     * the viewer stopped it there while the link was down, or its app restarted — and
+     * nothing it can still send would reach the held cast. A lease that is lost first
+     * proves none of that, and its phone is waited on as before.
      */
     const val RETURNED_GRACE_MS = 15_000L
 
@@ -75,8 +76,22 @@ internal object CastReattachPolicy {
             orphan.url == url &&
             nowElapsedMs < orphan.deadlineElapsedMs
 
-    /** Whether a hold that has run out is extended — see [PLAYING_RECHECK_MS]. */
-    fun outlastsHold(phase: PlaybackPhase): Boolean = phase == PlaybackPhase.Playing
+    /**
+     * How much longer a hold that has run out goes on, or null when it ends there.
+     *
+     * [phoneConnected] — its phone holds a lease and [RETURNED_GRACE_MS] is still
+     * running on it — leaves the ending to that clock, so a phone that came back in
+     * the hold's last seconds is not cut off mid-reattach. Otherwise only a film that
+     * shows picture goes on — see [PLAYING_RECHECK_MS]. One caught re-buffering after
+     * a look that found it playing is given one more look: a single sample cannot tell
+     * a stutter from a film that has stopped. A paused film has stopped.
+     */
+    fun holdExtensionMs(phase: PlaybackPhase, playingAtLastLook: Boolean, phoneConnected: Boolean): Long? = when {
+        phoneConnected -> RETURNED_GRACE_MS
+        phase == PlaybackPhase.Playing -> PLAYING_RECHECK_MS
+        phase == PlaybackPhase.Buffering && playingAtLastLook -> PLAYING_RECHECK_MS
+        else -> null
+    }
 
     /**
      * Whether a `loadMedia` naming a cast this TV already failed starts the film again
@@ -85,11 +100,18 @@ internal object CastReattachPolicy {
      * The retained failure exists for a retransmit on the socket that was told about it.
      * A load for the same cast on a LATER lease can only be the phone reattaching to a
      * film it never heard had failed — the failure had no socket to travel on — and
-     * what failed it was the link that has just come back. A failure the film itself
-     * earned is not retryable and is still the answer.
+     * the link that has just come back is the likeliest thing to have failed it.
      */
     fun restartsAfterFailure(retained: ControlCastResult, failedLease: Long?, askingLease: Long): Boolean =
-        retained is ControlCastResult.Failed && retained.retryable && failedLease != askingLease
+        retained is ControlCastResult.Failed && curedByLink(retained) && failedLease != askingLease
+
+    /**
+     * Whether a link coming back could put [failed] right. Every mid-film failure is
+     * marked retryable, so the code is what tells a film this TV cannot play apart: that
+     * one fails again however good the link, and stays the answer.
+     */
+    fun curedByLink(failed: ControlCastResult.Failed): Boolean =
+        failed.retryable && errorKindFor(failed.code) != ErrorKind.Unplayable
 
     /**
      * The other route back: the phone's new socket took the lease over before the old

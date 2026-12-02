@@ -114,6 +114,64 @@ class ResumePointSessionTest {
         assertEquals(1, h.player.startups)
     }
 
+    /**
+     * The film had already failed for want of the link when the viewer left Flick. It has
+     * no live id by then, and leaving is kept as its answer all the same.
+     */
+    @Test fun aFailedFilmThisTvThenLeftIsNotRestartedByALateReattach() = runTest {
+        val h = playingAt(600_000L)
+        h.session.onControlLost(LEASE, ControlLossReason.DROPPED, KEY)
+        h.player.failPlayback(PlaybackException("io", null, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED))
+        assertTrue(h.session.stage is MediaStage.Error)
+
+        h.session.forceLocalTeardown(leftAs = CastFailureCode.TV_BACKGROUNDED)
+        val answer = h.load(CAST, startMs = 599_100L, lease = LEASE + 1L)
+
+        assertEquals(
+            ControlCastResult.Failed(CAST, CastFailureCode.TV_BACKGROUNDED, retryable = false, beforeReady = false),
+            answer,
+        )
+        assertEquals(1, h.player.startups)
+    }
+
+    /** A film this TV could not play is answered with that, not with the leaving that came after. */
+    @Test fun aFilmThatCouldNotBePlayedKeepsThatAnswerWhenThisTvLeaves() = runTest {
+        val h = playingAt(600_000L)
+        h.player.failPlayback(PlaybackException("decoder", null, PlaybackException.ERROR_CODE_DECODING_FAILED))
+
+        h.session.forceLocalTeardown(leftAs = CastFailureCode.TV_BACKGROUNDED)
+        val answer = h.load(CAST, startMs = 599_100L, lease = LEASE + 1L)
+
+        assertEquals(CastFailureCode.MALFORMED_MEDIA, (answer as ControlCastResult.Failed).code)
+        assertEquals(1, h.player.startups)
+    }
+
+    /** The link coming back cures nothing about a file this TV cannot decode. */
+    @Test fun aFilmThatCouldNotBePlayedIsNotRestartedForItsPhone() = runTest {
+        val h = playingAt(600_000L)
+        h.session.onControlLost(LEASE, ControlLossReason.DROPPED, KEY)
+        h.player.failPlayback(PlaybackException("decoder", null, PlaybackException.ERROR_CODE_DECODING_FAILED))
+
+        val answer = h.load(CAST, startMs = 599_100L, lease = LEASE + 1L)
+
+        assertEquals(CastFailureCode.MALFORMED_MEDIA, (answer as ControlCastResult.Failed).code)
+        assertEquals(1, h.player.startups)
+    }
+
+    /** A forgotten phone is owed no memory of what it was watching. */
+    @Test fun aFilmEndedByForgettingItsPhoneLeavesNoPoint() = runTest {
+        val held = playingAt(600_000L)
+        held.session.onControlLost(LEASE, ControlLossReason.DROPPED, KEY)
+        held.session.onPhoneForgotten(KEY)
+        held.load(CAST_B, startMs = 598_600L, lease = LEASE + 1L)
+        assertEquals(598_600L, held.player.lastStartupPositionMs)
+
+        val driven = playingAt(600_000L)
+        driven.session.onControlLost(LEASE, ControlLossReason.FORGOTTEN, KEY)
+        driven.load(CAST_B, startMs = 598_600L, lease = LEASE + 1L)
+        assertEquals(598_600L, driven.player.lastStartupPositionMs)
+    }
+
     /** The network took the cast down, so the same cast may start again, where it stopped. */
     @Test fun aFilmTheNetworkTookDownStartsAgainForTheSameCast() = runTest {
         val h = playingAt(600_000L)

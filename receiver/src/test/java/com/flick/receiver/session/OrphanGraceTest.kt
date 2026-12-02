@@ -226,13 +226,16 @@ class OrphanGraceTest {
         assertEquals(ControlCastResult.Ready(CAST, 0L, 0L), h.session.onReadoptMedia(LEASE + 1L, KEY, CAST, URL))
     }
 
-    @Test fun aFilmThatStopsShowingPictureEndsAtTheNextLook() = runTest {
+    /** Frozen at one look may be a stutter; frozen at two is a film that stopped. */
+    @Test fun aFilmThatStopsShowingPictureEndsAtTheSecondLookThatFindsItSo() = runTest {
         val h = held()
         h.player.frame = frame(PlaybackPhase.Playing)
         settle(HOLD_MS)
         assertTrue(h.session.reconnecting)
 
         h.player.frame = frame(PlaybackPhase.Buffering)
+        settle(CastReattachPolicy.PLAYING_RECHECK_MS)
+        assertEquals(MediaStage.Active(CAST, LEASE), h.session.stage)
         settle(CastReattachPolicy.PLAYING_RECHECK_MS)
 
         assertEquals(MediaStage.None, h.session.stage)
@@ -241,7 +244,23 @@ class OrphanGraceTest {
         assertEquals(CastFailureCode.CONTROL_DISCONNECTED, (h.session.stage as MediaStage.Error).code)
     }
 
-    /** A frozen, paused or finished film is not showing picture, and its hold ends on time. */
+    /** A re-buffer that happens to straddle the deadline does not end a film that is playing. */
+    @Test fun aStutterAtTheDeadlineDoesNotEndAPlayingFilm() = runTest {
+        val h = held()
+        h.player.frame = frame(PlaybackPhase.Playing)
+        settle(HOLD_MS - 1_000L)
+
+        h.player.frame = frame(PlaybackPhase.Buffering)
+        settle(1_000L)
+        assertEquals(MediaStage.Active(CAST, LEASE), h.session.stage)
+        h.player.frame = frame(PlaybackPhase.Playing)
+        settle(3L * CastReattachPolicy.PLAYING_RECHECK_MS)
+
+        assertEquals(MediaStage.Active(CAST, LEASE), h.session.stage)
+        assertEquals(0, h.player.stops)
+    }
+
+    /** A film frozen, paused or finished through the last stretch of its hold ends on time. */
     @Test fun onlyAPlayingFilmOutlivesItsHold() = runTest {
         for (phase in listOf(PlaybackPhase.Buffering, PlaybackPhase.Paused, PlaybackPhase.Ended, PlaybackPhase.Error)) {
             val h = held()
@@ -261,7 +280,7 @@ class OrphanGraceTest {
         val h = held()
         settle(20_000L)
 
-        h.session.onPhoneReturned(KEY)
+        h.session.onPhoneReturned(KEY, LEASE + 1L)
         settle(CastReattachPolicy.RETURNED_GRACE_MS - 1L)
         assertEquals(MediaStage.Active(CAST, LEASE), h.session.stage)
         settle(1L)
@@ -278,9 +297,81 @@ class OrphanGraceTest {
         val h = held()
         h.player.frame = frame(PlaybackPhase.Playing)
 
-        h.session.onPhoneReturned(KEY)
+        h.session.onPhoneReturned(KEY, LEASE + 1L)
         settle(CastReattachPolicy.RETURNED_GRACE_MS)
 
+        assertEquals(MediaStage.None, h.session.stage)
+    }
+
+    /**
+     * A recovery that is still shaky: the socket the phone came back on dies before its
+     * load is out. That proves nothing about the film, and the hold stands for the next dial.
+     */
+    @Test fun aReturnedSocketThatDiesLeavesTheHoldStanding() = runTest {
+        val h = held()
+        settle(20_000L)
+
+        h.session.onPhoneReturned(KEY, LEASE + 1L)
+        settle(5_000L)
+        h.session.onControlLost(LEASE + 1L, ControlLossReason.DROPPED, KEY)
+        settle(60_000L)
+
+        assertEquals(MediaStage.Active(CAST, LEASE), h.session.stage)
+        assertTrue(h.session.reconnecting)
+        assertEquals(0, h.player.stops)
+        h.session.onPhoneReturned(KEY, LEASE + 2L)
+        assertEquals(ControlCastResult.Ready(CAST, 0L, 0L), h.session.onReadoptMedia(LEASE + 2L, KEY, CAST, URL))
+    }
+
+    /** A socket replaced by the phone's next one is never reported lost; the new one's clock is its own. */
+    @Test fun eachSocketThePhoneComesBackOnHasItsOwnTime() = runTest {
+        val h = held()
+
+        h.session.onPhoneReturned(KEY, LEASE + 1L)
+        settle(10_000L)
+        h.session.onPhoneReturned(KEY, LEASE + 2L)
+        settle(10_000L)
+        assertEquals(MediaStage.Active(CAST, LEASE), h.session.stage)
+        settle(CastReattachPolicy.RETURNED_GRACE_MS - 10_000L)
+
+        assertEquals(MediaStage.None, h.session.stage)
+    }
+
+    /** Another phone's socket displaced the one this film's phone came back on. */
+    @Test fun anotherPhoneTakingTheSocketStopsTheReturnedPhonesClock() = runTest {
+        val h = held()
+
+        h.session.onPhoneReturned(KEY, LEASE + 1L)
+        settle(5_000L)
+        h.session.onPhoneReturned("other-key", LEASE + 2L)
+        settle(60_000L)
+
+        assertEquals(MediaStage.Active(CAST, LEASE), h.session.stage)
+        assertTrue(h.session.reconnecting)
+    }
+
+    /** The loss of some other lease is not the returned phone leaving. */
+    @Test fun aStrangersLossDoesNotStopTheReturnedPhonesClock() = runTest {
+        val h = held()
+
+        h.session.onPhoneReturned(KEY, LEASE + 1L)
+        h.session.onControlLost(LEASE + 7L, ControlLossReason.DROPPED, KEY)
+        settle(CastReattachPolicy.RETURNED_GRACE_MS)
+
+        assertEquals(MediaStage.None, h.session.stage)
+    }
+
+    /** A film still playing past its hold is ended the same way by a phone that is back and silent. */
+    @Test fun aReturnWhileThePlayingFilmOutlivesItsHoldStillEndsADroppedFilm() = runTest {
+        val h = held()
+        h.player.frame = frame(PlaybackPhase.Playing)
+        settle(HOLD_MS + 10_000L)
+
+        h.session.onPhoneReturned(KEY, LEASE + 1L)
+        settle(CastReattachPolicy.RETURNED_GRACE_MS)
+
+        assertEquals(MediaStage.None, h.session.stage)
+        settle(ANNOUNCE_DELAY_MS)
         assertEquals(MediaStage.None, h.session.stage)
     }
 
@@ -288,7 +379,7 @@ class OrphanGraceTest {
         val h = held()
         settle(20_000L)
 
-        h.session.onPhoneReturned(KEY)
+        h.session.onPhoneReturned(KEY, LEASE + 1L)
         settle(1_000L)
         val answer = h.session.onReadoptMedia(LEASE + 1L, KEY, CAST, URL)
         settle(HOLD_MS + ANNOUNCE_DELAY_MS)
@@ -301,20 +392,49 @@ class OrphanGraceTest {
     @Test fun anotherPhoneComingBackChangesNothing() = runTest {
         val h = held()
 
-        h.session.onPhoneReturned("other-key")
+        h.session.onPhoneReturned("other-key", LEASE + 1L)
         settle(CastReattachPolicy.RETURNED_GRACE_MS)
 
         assertEquals(MediaStage.Active(CAST, LEASE), h.session.stage)
         assertTrue(h.session.reconnecting)
     }
 
-    /** A return can only shorten a hold; one in its last seconds leaves the sentence owed. */
-    @Test fun aReturnInTheLastSecondsDoesNotLengthenTheHold() = runTest {
+    /** A phone that makes it back in the hold's last seconds is not cut off mid-reattach. */
+    @Test fun aReturnInTheLastSecondsStillHasItsFullTime() = runTest {
         val h = held()
         settle(HOLD_MS - 5_000L)
 
-        h.session.onPhoneReturned(KEY)
-        settle(5_000L)
+        h.session.onPhoneReturned(KEY, LEASE + 1L)
+        settle(CastReattachPolicy.RETURNED_GRACE_MS - 1_000L)
+
+        assertEquals(MediaStage.Active(CAST, LEASE), h.session.stage)
+        assertEquals(ControlCastResult.Ready(CAST, 0L, 0L), h.session.onReadoptMedia(LEASE + 1L, KEY, CAST, URL))
+        settle(HOLD_MS)
+        assertEquals(MediaStage.Active(CAST, LEASE + 1L), h.session.stage)
+    }
+
+    /** Back in the last seconds and silent: it ends as a film its phone dropped, with no sentence. */
+    @Test fun aSilentReturnInTheLastSecondsEndsTheFilmQuietly() = runTest {
+        val h = held()
+        settle(HOLD_MS - 5_000L)
+
+        h.session.onPhoneReturned(KEY, LEASE + 1L)
+        settle(CastReattachPolicy.RETURNED_GRACE_MS)
+
+        assertEquals(MediaStage.None, h.session.stage)
+        settle(ANNOUNCE_DELAY_MS)
+        assertEquals(MediaStage.None, h.session.stage)
+    }
+
+    /** Back in the last seconds and gone again: the hold ends where it always did, sentence and all. */
+    @Test fun aReturnThatIsLostBeforeTheDeadlineLeavesTheSentenceOwed() = runTest {
+        val h = held()
+        settle(HOLD_MS - 5_000L)
+
+        h.session.onPhoneReturned(KEY, LEASE + 1L)
+        settle(3_000L)
+        h.session.onControlLost(LEASE + 1L, ControlLossReason.DROPPED, KEY)
+        settle(2_000L)
 
         assertEquals(MediaStage.None, h.session.stage)
         settle(ANNOUNCE_DELAY_MS)
@@ -324,7 +444,7 @@ class OrphanGraceTest {
     @Test fun aPhoneComingBackWithNothingHeldIsIgnored() = runTest {
         val h = active()
 
-        h.session.onPhoneReturned(KEY)
+        h.session.onPhoneReturned(KEY, LEASE + 1L)
         settle(CastReattachPolicy.RETURNED_GRACE_MS)
 
         assertEquals(MediaStage.Active(CAST, LEASE), h.session.stage)
