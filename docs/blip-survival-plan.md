@@ -2,6 +2,11 @@
 
 Status: in implementation. Branch `claude/project-thread-o6053o`.
 
+Later revision: the 45 s grace and the 40 s window below were lengthened to about ten minutes
+on both sides, and a re-cast now starts on the frame the TV stopped on. The values in this
+record are the original design's; the current ones are in `docs/implementation.md`, "A cast
+outlives a long outage, and comes back on the same frame".
+
 ## The fault
 
 Home Wi-Fi briefly disconnects stations (band steering, mesh hand-off, AP inactivity kick,
