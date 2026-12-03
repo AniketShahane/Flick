@@ -18,9 +18,10 @@ import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * One season's TMDB episode list, asked for only when the TV opens that season and kept for a
- * week. Same key, failure backoff and network rules as `FilmPosters` and `FilmDetailsStore`: a
- * failure is never written down and backs off within this process; a refused key stops asking.
+ * One season's TMDB episode list, asked for only when the TV opens that season or the phone
+ * opens one of its episodes, and kept for a week. Same key, failure backoff and network rules as
+ * `FilmPosters` and `FilmDetailsStore`: a failure is never written down and backs off within this
+ * process; a refused key stops asking.
  */
 internal object TvSeasons {
     private val tmdbKey = BuildConfig.TMDB_API_KEY.trim()
@@ -39,6 +40,13 @@ internal object TvSeasons {
 
     @Volatile private var prefs: SharedPreferences? = null
     @Volatile private var keyRejected = false
+
+    /** Whatever was stored for the season, however old, without asking: a stale list is still its episodes. */
+    suspend fun stored(context: Context, tvId: Long, season: Int): List<LibraryFrames.EpisodeInfo>? {
+        if (!available) return null
+        val appContext = context.applicationContext
+        return withContext(Dispatchers.IO) { read(appContext, TvSeasonPolicy.cacheKey(tvId, season)) }?.episodes
+    }
 
     /** The season's episodes, or null when there is nothing to tell (no key, a failure, no data). */
     suspend fun episodes(context: Context, tvId: Long, season: Int): List<LibraryFrames.EpisodeInfo>? {

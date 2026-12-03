@@ -11,7 +11,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import com.flick.sender.media.FilmDetails
+import com.flick.sender.media.Synopsis
 import com.flick.sender.ui.components.SynopsisReveal
 import com.flick.sender.ui.components.rememberSynopsisReveal
 import com.flick.sender.ui.screens.SynopsisIntertitle
@@ -29,7 +29,15 @@ class SynopsisGestureTest {
     @get:Rule
     val composeRule = createComposeRule()
 
-    private val details = FilmDetails(overview = "A hacker learns the truth.", tagline = "Believe.", year = 1999)
+    private val synopsis = Synopsis(
+        year = 1999,
+        episode = null,
+        title = "The Matrix",
+        episodeName = null,
+        overview = "A hacker learns the truth.",
+        tagline = "Believe.",
+        episodeOwn = false,
+    )
 
     private fun showStory(): SynopsisReveal {
         lateinit var reveal: SynopsisReveal
@@ -40,7 +48,7 @@ class SynopsisGestureTest {
                 reveal = r
                 SideEffect { r.widthPx = 1000f }
                 Box(Modifier.fillMaxSize().testTag("window")) {
-                    SynopsisIntertitle(r, IntertitleInks(), details, "The Matrix", reduceMotion = true)
+                    SynopsisIntertitle(r, IntertitleInks(), synopsis, reduceMotion = true)
                 }
             }
         }

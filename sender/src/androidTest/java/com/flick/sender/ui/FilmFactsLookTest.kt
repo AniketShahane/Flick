@@ -24,7 +24,8 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import com.flick.sender.media.FilmDetails
+import com.flick.sender.media.EpisodeMark
+import com.flick.sender.media.Synopsis
 import com.flick.sender.ui.components.RuntimeChip
 import com.flick.sender.ui.screens.IntertitleCard
 import com.flick.sender.ui.theme.CinemaDeep
@@ -44,11 +45,27 @@ class FilmFactsLookTest {
     @get:Rule
     val composeRule = createComposeRule()
 
-    private val details = FilmDetails(
+    private val details = Synopsis(
+        year = 1999,
+        episode = null,
+        title = "The Matrix",
+        episodeName = null,
         overview = "A computer hacker learns from mysterious rebels about the true nature of his " +
             "reality and his role in the war against its controllers.",
         tagline = "Believe the unbelievable.",
-        year = 1999,
+        episodeOwn = false,
+    )
+
+    /** An episode's card: seeded, invented copy in the shape TMDB gives it. */
+    private val episode = Synopsis(
+        year = null,
+        episode = EpisodeMark(season = 2, episode = 1),
+        title = "Example Show",
+        episodeName = "The Long Way Back to the Office",
+        overview = "A year after the incident, a returning employee finds the floor rebuilt, " +
+            "a new manager waiting, and a door that was never there before.",
+        tagline = null,
+        episodeOwn = true,
     )
 
     @Test
@@ -90,7 +107,7 @@ class FilmFactsLookTest {
         composeRule.setContent {
             FlickCinematicTheme {
                 Box(Modifier.size(width = 300.dp, height = 700.dp).background(inks.ground()).padding(30.dp)) {
-                    IntertitleCard(details = details, title = "The Matrix", inks = inks)
+                    IntertitleCard(synopsis = details, inks = inks)
                 }
             }
         }
@@ -98,6 +115,42 @@ class FilmFactsLookTest {
         composeRule.onNodeWithText("Believe the unbelievable.").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("1999").assertIsDisplayed()
         save("intertitle-card")
+    }
+
+    @Test
+    fun episodeCardReadsItsPlaceItsShowAndItsOwnName() {
+        val inks = IntertitleInks(posterArt())
+        composeRule.setContent {
+            FlickCinematicTheme {
+                // The card's column on a 384 dp phone: 134 dp in, 12 dp from the edge.
+                Box(Modifier.size(width = 238.dp, height = 700.dp).background(inks.ground()).testTag("seat")) {
+                    IntertitleCard(synopsis = episode, inks = inks, modifier = Modifier.testTag("card"))
+                }
+            }
+        }
+        val mark = composeRule.onNodeWithContentDescription("Season 2, episode 1").assertIsDisplayed().getBoundsInRoot()
+        // 14 sp on an 18 sp line: two lines would be 36 dp.
+        assertTrue("episode line on one line", mark.bottom - mark.top < 30.dp)
+        composeRule.onNodeWithText("Example Show").assertIsDisplayed()
+        composeRule.onNodeWithText("The Long Way Back to the Office").assertIsDisplayed()
+        composeRule.onNodeWithText("About the show").assertDoesNotExist()
+        save("intertitle-card-episode")
+    }
+
+    @Test
+    fun episodeCardOnItsShowsPremiseSaysWhoseItIs() {
+        val inks = IntertitleInks(posterArt())
+        val fallback = episode.copy(overview = details.overview, tagline = "Believe the unbelievable.", episodeOwn = false)
+        composeRule.setContent {
+            FlickCinematicTheme {
+                Box(Modifier.size(width = 238.dp, height = 700.dp).background(inks.ground())) {
+                    IntertitleCard(synopsis = fallback, inks = inks)
+                }
+            }
+        }
+        composeRule.onNodeWithText("About the show").assertIsDisplayed()
+        composeRule.onNodeWithText("Believe the unbelievable.").assertIsDisplayed()
+        save("intertitle-card-episode-fallback")
     }
 
     @Test
@@ -111,7 +164,7 @@ class FilmFactsLookTest {
                     Box(
                         Modifier.size(width = 300.dp, height = 600.dp).background(inks.ground()).padding(30.dp).testTag("seat"),
                     ) {
-                        IntertitleCard(details = long, title = "The Matrix", inks = inks, modifier = Modifier.testTag("card"))
+                        IntertitleCard(synopsis = long, inks = inks, modifier = Modifier.testTag("card"))
                     }
                 }
             }

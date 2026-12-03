@@ -142,6 +142,9 @@ internal object SynopsisPolicy {
     /** Title size, sp: a long title steps down so it keeps to two or three lines. */
     fun titleSp(title: String): Float = if (title.length > 14) 26f else 32f
 
+    /** An episode's name, sp: a long one steps down so it keeps to two lines under the title. */
+    fun episodeNameSp(name: String): Float = if (name.length > 28) 18f else 21f
+
     /** Overview size, sp: a long one steps down so more of it is in view before it scrolls. */
     fun overviewSp(overview: String): Float = if (overview.length > 240) 14.5f else 16f
 }

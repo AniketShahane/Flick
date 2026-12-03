@@ -77,7 +77,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.flick.sender.R
-import com.flick.sender.media.FilmDetails
+import com.flick.sender.media.Synopsis
 import com.flick.sender.ui.PosterImage
 import com.flick.sender.ui.IntertitleInks
 import com.flick.sender.ui.components.SynopsisPolicy
@@ -105,15 +105,13 @@ import kotlin.random.Random
  * motion it all crossfades in place, and the strip stands still.
  *
  * It is composed from the first pull on (the page holds it back until then) and, while away,
- * draws nothing and takes no touch or focus. [title] is the film's own name with no year: the
- * card's date line carries the year, from TMDB.
+ * draws nothing and takes no touch or focus.
  */
 @Composable
 internal fun SynopsisIntertitle(
     reveal: SynopsisReveal,
     inks: IntertitleInks,
-    details: FilmDetails,
-    title: String,
+    synopsis: Synopsis,
     reduceMotion: Boolean,
     modifier: Modifier = Modifier,
 ) {
@@ -204,8 +202,7 @@ internal fun SynopsisIntertitle(
         ) {
             CompositionLocalProvider(LocalLayoutDirection provides outerDirection) {
             IntertitleCard(
-                details = details,
-                title = title,
+                synopsis = synopsis,
                 inks = inks,
                 scroll = cardScroll,
                 interactive = catching,
@@ -250,11 +247,15 @@ internal fun SynopsisIntertitle(
  * home, which must take no touch but keeps showing where [scroll] had it; [brightness] is the
  * projector's flicker, read in the draw.
  * Separate from the reveal so it can be drawn and checked with any data.
+ *
+ * A film's card: its year as the date line, its name, the fleuron, its premise and tagline.
+ * An episode's: its season and episode in the date line's seat, its show's name — the poster's
+ * — then its own name beneath, the fleuron and its premise; or, when TMDB has none for it, the
+ * show's premise and tagline, said to be the show's.
  */
 @Composable
 internal fun IntertitleCard(
-    details: FilmDetails,
-    title: String,
+    synopsis: Synopsis,
     inks: IntertitleInks,
     modifier: Modifier = Modifier,
     scroll: ScrollState = rememberScrollState(),
@@ -263,7 +264,8 @@ internal fun IntertitleCard(
     brightness: () -> Float = { 1f },
 ) {
     val fleuron = rememberVectorPainter(FlickIcons.Fleuron)
-    val overview = details.overview.orEmpty()
+    val title = synopsis.title
+    val overview = synopsis.overview
     Box(modifier.drawBehind { drawCardLight(inks) }) {
         Box(Modifier.matchParentSize().drawWithCache { cardFace(inks) })
         // Inside the double rule, so copy carried up by the scroll passes under nothing. Only
@@ -279,14 +281,34 @@ internal fun IntertitleCard(
             verticalArrangement = Arrangement.spacedBy(LineGap),
         ) {
             var line = 0
-            details.year?.let { year ->
-                val spoken = year.toString()
+            val mark = synopsis.episode
+            if (mark != null) {
+                val shown = if (mark.season == 0) {
+                    stringResource(R.string.synopsis_special_episode, mark.episode)
+                } else {
+                    stringResource(R.string.synopsis_episode, mark.season, mark.episode)
+                }
+                val spoken = if (mark.season == 0) {
+                    stringResource(R.string.a11y_synopsis_special_episode, mark.episode)
+                } else {
+                    stringResource(R.string.a11y_synopsis_episode, mark.season, mark.episode)
+                }
                 BasicText(
-                    text = stringResource(R.string.synopsis_year, year),
-                    style = FlickText.intertitleYear,
+                    text = shown,
+                    style = FlickText.intertitleEpisode,
                     color = { inks.accent() },
                     modifier = lineIn(line++).semantics { contentDescription = spoken },
                 )
+            } else {
+                synopsis.year?.let { year ->
+                    val spoken = year.toString()
+                    BasicText(
+                        text = stringResource(R.string.synopsis_year, year),
+                        style = FlickText.intertitleYear,
+                        color = { inks.accent() },
+                        modifier = lineIn(line++).semantics { contentDescription = spoken },
+                    )
+                }
             }
             Text(
                 text = title,
@@ -296,6 +318,16 @@ internal fun IntertitleCard(
                 ),
                 modifier = lineIn(line++).semantics { heading() },
             )
+            synopsis.episodeName?.let { name ->
+                Text(
+                    text = name,
+                    style = FlickText.intertitleEpisodeName.copy(
+                        color = Color.White,
+                        fontSize = SynopsisPolicy.episodeNameSp(name).sp,
+                    ),
+                    modifier = lineIn(line++),
+                )
+            }
             Box(
                 lineIn(line++)
                     .size(OrnamentSize)
@@ -303,6 +335,15 @@ internal fun IntertitleCard(
                         with(fleuron) { draw(size, colorFilter = ColorFilter.tint(inks.accent())) }
                     },
             )
+            // Under an episode's own name, the show's premise would read as the episode's.
+            if (mark != null && !synopsis.episodeOwn) {
+                BasicText(
+                    text = stringResource(R.string.synopsis_show_premise),
+                    style = FlickText.intertitleEpisode,
+                    color = { inks.accent() },
+                    modifier = lineIn(line++),
+                )
+            }
             Text(
                 text = overview,
                 style = FlickText.intertitleBody.copy(
@@ -311,7 +352,7 @@ internal fun IntertitleCard(
                 ),
                 modifier = lineIn(line++),
             )
-            details.tagline?.let { tagline ->
+            synopsis.tagline?.let { tagline ->
                 BasicText(
                     text = tagline,
                     style = FlickText.intertitleTagline,

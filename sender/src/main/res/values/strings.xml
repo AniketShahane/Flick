@@ -191,6 +191,13 @@
     <!-- The synopsis as a silent-film intertitle, drawn in by pushing the poster left. The year
          is TMDB's, set between dashes as a title card's date line; TalkBack reads the bare year. -->
     <string name="synopsis_year">— %1$d —</string>
+    <!-- An episode's card has its place in the show where a film's has its year: the season and
+         episode from the file's name. Season 0 is what TMDB files specials under. -->
+    <!-- No-break spaces: a narrow card or a large font may wrap only at the dot. -->
+    <string name="synopsis_episode">Season\u00A0%1$d · Episode\u00A0%2$d</string>
+    <string name="synopsis_special_episode">Specials · Episode\u00A0%1$d</string>
+    <!-- Over the show's premise on an episode's card, when TMDB has none of the episode's own. -->
+    <string name="synopsis_show_premise">About the show</string>
 
     <!-- S5 · Connecting. -->
     <string name="connecting_hyperspace_title">On its way</string>
@@ -322,7 +329,7 @@
     <!-- Says what leaves the phone, because this is the one setting that sends anything about
          the user's files off it. The notice is TMDB's required wording, verbatim. -->
     <string name="settings_film_posters_title">Film posters</string>
-    <string name="settings_film_posters_summary">Show each film\'s real poster and synopsis. Only the title and year from its name are sent to TMDB — never the file.</string>
+    <string name="settings_film_posters_summary">Show each film\'s real poster and synopsis. Only the title, year and season number from its name are sent to TMDB — never the file.</string>
     <string name="settings_film_posters_tmdb">TMDB</string>
     <string name="settings_film_posters_notice">This product uses the TMDB API but is not endorsed or certified by TMDB.</string>
     <string name="settings_tv_library_title">Show my library on my TV</string>
@@ -397,6 +404,9 @@
     <string name="a11y_flick_pad_unavailable">Not ready to send yet</string>
     <string name="a11y_synopsis_close">Close the synopsis</string>
     <string name="a11y_synopsis_pane">Synopsis</string>
+    <!-- The episode line as TalkBack reads it: the separator it is drawn with is not a word. -->
+    <string name="a11y_synopsis_episode">Season %1$d, episode %2$d</string>
+    <string name="a11y_synopsis_special_episode">Specials, episode %1$d</string>
     <string name="a11y_back_to_library">Back to your videos</string>
     <string name="a11y_minimize_now_playing">Back to your videos; casting continues</string>
     <string name="a11y_restore_now_playing">Open Now Playing controls for %1$s</string>

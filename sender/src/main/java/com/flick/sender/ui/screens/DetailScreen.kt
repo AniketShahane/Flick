@@ -125,6 +125,7 @@ import com.flick.sender.ui.components.rememberVideoImageLoader
 import com.flick.sender.ui.displayName
 import com.flick.sender.ui.rememberFilmArt
 import com.flick.sender.ui.rememberFilmDetails
+import com.flick.sender.ui.rememberSynopsis
 import com.flick.sender.ui.simplifiedName
 import com.flick.sender.ui.titleWithoutYear
 import com.flick.sender.ui.softBackdropHeightPx
@@ -201,11 +202,11 @@ fun DetailScreen(
     val posterPath = art?.poster
     val details = item.rememberFilmDetails(art)
     val heading = item.simplifiedName()
-    val synopsisTitle = item.titleWithoutYear()
+    // An episode's card is headed by its show, as the poster is; its own name sits beneath.
+    val synopsis = item.rememberSynopsis(art, details, item.titleWithoutYear())
     // The card is still flying to its seat until this turns true; nothing new is composed under
     // it before then, and nothing pulls the synopsis over a card in flight.
     val landed = sharedScope?.isTransitionActive != true
-    val synopsis = details?.takeIf { it.hasSynopsis }
     val reveal = rememberSynopsisReveal(item.id, reduceMotion)
     val revealable = synopsis != null && landed
     val caption = connectedTv?.let { stringResource(R.string.flick_pad_title_tv, it.name) }
@@ -584,8 +585,7 @@ fun DetailScreen(
                 SynopsisIntertitle(
                     reveal = reveal,
                     inks = inks,
-                    details = synopsis,
-                    title = synopsisTitle,
+                    synopsis = synopsis,
                     reduceMotion = reduceMotion,
                 )
             }

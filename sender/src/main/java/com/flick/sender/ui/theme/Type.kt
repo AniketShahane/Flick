@@ -193,6 +193,27 @@ object FlickText {
         textDirection = TextDirection.Content,
     )
 
+    /**
+     * "Season 2 · Episode 1": an episode's date line, and "About the show" over a show's premise
+     * on an episode's card. Spaced less than the year, so at the default font size it keeps to one
+     * line in the card's narrowest column (about 180 dp of copy on a 360 dp phone).
+     */
+    val intertitleEpisode = intertitleYear.copy(letterSpacing = 0.12.em)
+
+    /**
+     * An episode's own name, under its show's, in the italic; set at 18 sp instead when it runs
+     * long. Balanced like the title it answers.
+     */
+    val intertitleEpisodeName = TextStyle(
+        fontFamily = InstrumentSerif,
+        fontStyle = FontStyle.Italic,
+        fontSize = 21.sp,
+        lineHeight = 1.15.em,
+        textAlign = TextAlign.Center,
+        textDirection = TextDirection.Content,
+        lineBreak = LineBreak.Heading,
+    )
+
     /** The film's name; set at 26 sp instead when it runs long. Balanced, so no lone last word. */
     val intertitleTitle = TextStyle(
         fontFamily = InstrumentSerif,
