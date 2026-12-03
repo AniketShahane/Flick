@@ -194,8 +194,9 @@ object FlickText {
     )
 
     /**
-     * "Season 2 · Episode 1": an episode's date line. Spaced less than the year, so it keeps to
-     * one line in the card's narrowest column (about 200 dp of copy on a 384 dp phone).
+     * "Season 2 · Episode 1": an episode's date line, and "About the show" over a show's premise
+     * on an episode's card. Spaced less than the year, so at the default font size it keeps to one
+     * line in the card's narrowest column (about 180 dp of copy on a 360 dp phone).
      */
     val intertitleEpisode = intertitleYear.copy(letterSpacing = 0.12.em)
 

@@ -128,13 +128,29 @@ class FilmFactsLookTest {
                 }
             }
         }
-        composeRule.onNodeWithContentDescription("Season 2, episode 1").assertIsDisplayed()
+        val mark = composeRule.onNodeWithContentDescription("Season 2, episode 1").assertIsDisplayed().getBoundsInRoot()
+        // 14 sp on an 18 sp line: two lines would be 36 dp.
+        assertTrue("episode line on one line", mark.bottom - mark.top < 30.dp)
         composeRule.onNodeWithText("Example Show").assertIsDisplayed()
         composeRule.onNodeWithText("The Long Way Back to the Office").assertIsDisplayed()
-        val seat = composeRule.onNodeWithTag("seat").getBoundsInRoot()
-        val card = composeRule.onNodeWithTag("card").getBoundsInRoot()
-        assertTrue("card inside its column", card.left >= seat.left && card.right <= seat.right)
+        composeRule.onNodeWithText("About the show").assertDoesNotExist()
         save("intertitle-card-episode")
+    }
+
+    @Test
+    fun episodeCardOnItsShowsPremiseSaysWhoseItIs() {
+        val inks = IntertitleInks(posterArt())
+        val fallback = episode.copy(overview = details.overview, tagline = "Believe the unbelievable.", episodeOwn = false)
+        composeRule.setContent {
+            FlickCinematicTheme {
+                Box(Modifier.size(width = 238.dp, height = 700.dp).background(inks.ground())) {
+                    IntertitleCard(synopsis = fallback, inks = inks)
+                }
+            }
+        }
+        composeRule.onNodeWithText("About the show").assertIsDisplayed()
+        composeRule.onNodeWithText("Believe the unbelievable.").assertIsDisplayed()
+        save("intertitle-card-episode-fallback")
     }
 
     @Test

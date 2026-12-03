@@ -76,5 +76,6 @@ object SynopsisContent {
     private fun String?.collapse(): String? = this?.trim()?.replace(Whitespace, " ")?.takeIf { it.isNotEmpty() }
 
     private val Whitespace = Regex("\\s+")
-    private val Placeholder = Regex("(?i)(?:episode|ep\\.?)\\s*#?\\s*\\d+|tba|tbd|to be announced")
+    // "Episode 4", and the "Episode #1.4" / "Episode 1x04" stand-ins shows imported from other catalogues carry.
+    private val Placeholder = Regex("(?i)(?:episode|ep\\.?)\\s*#?\\s*\\d+(?:[.x]\\d+)?|tba|tbd|to be announced")
 }

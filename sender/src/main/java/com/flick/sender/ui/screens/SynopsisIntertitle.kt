@@ -250,7 +250,8 @@ internal fun SynopsisIntertitle(
  *
  * A film's card: its year as the date line, its name, the fleuron, its premise and tagline.
  * An episode's: its season and episode in the date line's seat, its show's name — the poster's
- * — then its own name beneath, the fleuron and its premise.
+ * — then its own name beneath, the fleuron and its premise; or, when TMDB has none for it, the
+ * show's premise and tagline, said to be the show's.
  */
 @Composable
 internal fun IntertitleCard(
@@ -334,6 +335,15 @@ internal fun IntertitleCard(
                         with(fleuron) { draw(size, colorFilter = ColorFilter.tint(inks.accent())) }
                     },
             )
+            // Under an episode's own name, the show's premise would read as the episode's.
+            if (mark != null && !synopsis.episodeOwn) {
+                BasicText(
+                    text = stringResource(R.string.synopsis_show_premise),
+                    style = FlickText.intertitleEpisode,
+                    color = { inks.accent() },
+                    modifier = lineIn(line++),
+                )
+            }
             Text(
                 text = overview,
                 style = FlickText.intertitleBody.copy(

@@ -104,10 +104,14 @@ class SynopsisPolicyTest {
     }
 
     @Test fun linesArriveInOrderAndAllLandBeforeTheStoryDoes() {
-        for (index in 0..4) {
-            assertEquals(0f, SynopsisPolicy.lineIn(SynopsisPolicy.LINES_START + SynopsisPolicy.LINES_STEP * index, index), 0f)
+        // An episode card on its show's premise is the longest: mark, title, name, fleuron, "About the show", overview, tagline.
+        for (index in 0..6) {
+            val start = SynopsisPolicy.LINES_START + SynopsisPolicy.LINES_STEP * index
+            assertEquals(0f, SynopsisPolicy.lineIn(start, index), 0f)
             assertEquals("line $index whole at rest", 1f, SynopsisPolicy.lineIn(1f, index), 0f)
-            if (index > 0) assertTrue(SynopsisPolicy.lineIn(0.85f, index) < SynopsisPolicy.lineIn(0.85f, index - 1))
+            if (index in 1..4) assertTrue(SynopsisPolicy.lineIn(0.85f, index) < SynopsisPolicy.lineIn(0.85f, index - 1))
+            // Just past its own start, every line is behind the one before it.
+            if (index > 0) assertTrue("line $index after ${index - 1}", SynopsisPolicy.lineIn(start + 0.01f, index) < SynopsisPolicy.lineIn(start + 0.01f, index - 1))
         }
     }
 

@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
+import com.flick.sender.library.LibraryFrames
 import com.flick.sender.library.TvSeasons
 import com.flick.sender.media.FilmArt
 import com.flick.sender.media.FilmDetails
@@ -16,6 +17,8 @@ import com.flick.sender.media.SynopsisContent
 import com.flick.sender.media.VideoNames
 import com.flick.sender.model.MediaItem
 import com.flick.sender.net.FilmDetailsStore
+import kotlinx.coroutines.async
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * This file's TMDB synopsis, or null while there are none — the film-art setting
@@ -67,6 +70,9 @@ sealed interface EpisodeLookup {
  *
  * [EpisodeLookup.Pending] only until this page's first answer: a lookup that starts again
  * (the art arriving with its id) keeps what was known, so a story already up never empties.
+ * A season stored before, however old, answers at once while it is asked again. With nothing
+ * stored, the page waits at most [SEASON_WAIT_MS] for TMDB before settling on nothing (the
+ * show's premise); an answer that comes later still takes its place.
  */
 @Composable
 fun MediaItem.rememberEpisodeLookup(art: FilmArt?): EpisodeLookup {
@@ -84,10 +90,25 @@ fun MediaItem.rememberEpisodeLookup(art: FilmArt?): EpisodeLookup {
             lookup.value = EpisodeLookup.None
             return@LaunchedEffect
         }
-        val info = TvSeasons.episodes(context, tvId, season)?.firstOrNull { it.episode == episode }
-        lookup.value = EpisodeLookup.Known(info?.name, info?.overview)
+        val stored = TvSeasons.stored(context, tvId, season)
+        if (stored != null) lookup.value = known(stored, episode)
+        val asked = async { TvSeasons.episodes(context, tvId, season) }
+        // One request is bounded only by its 8 s connect and 8 s read timeouts.
+        if (withTimeoutOrNull(SEASON_WAIT_MS) { asked.await() } == null && lookup.value == EpisodeLookup.Pending) {
+            lookup.value = EpisodeLookup.None
+        }
+        // Never a stale answer traded for nothing: a failure, or a key refused since, answers null.
+        lookup.value = known(asked.await() ?: stored, episode)
     }
     return lookup.value
+}
+
+/** Long enough for an ordinary answer, short of a weak link's timeouts keeping the story away. */
+private const val SEASON_WAIT_MS = 2_500L
+
+private fun known(episodes: List<LibraryFrames.EpisodeInfo>?, episode: Int): EpisodeLookup.Known {
+    val info = episodes?.firstOrNull { it.episode == episode }
+    return EpisodeLookup.Known(info?.name, info?.overview)
 }
 
 /**

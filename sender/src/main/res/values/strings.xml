@@ -193,8 +193,11 @@
     <string name="synopsis_year">— %1$d —</string>
     <!-- An episode's card has its place in the show where a film's has its year: the season and
          episode from the file's name. Season 0 is what TMDB files specials under. -->
-    <string name="synopsis_episode">Season %1$d · Episode %2$d</string>
-    <string name="synopsis_special_episode">Specials · Episode %1$d</string>
+    <!-- No-break spaces: a narrow card or a large font may wrap only at the dot. -->
+    <string name="synopsis_episode">Season\u00A0%1$d · Episode\u00A0%2$d</string>
+    <string name="synopsis_special_episode">Specials · Episode\u00A0%1$d</string>
+    <!-- Over the show's premise on an episode's card, when TMDB has none of the episode's own. -->
+    <string name="synopsis_show_premise">About the show</string>
 
     <!-- S5 · Connecting. -->
     <string name="connecting_hyperspace_title">On its way</string>

@@ -60,7 +60,7 @@ class SynopsisContentTest {
     }
 
     @Test fun placeholderNamesAreDropped() {
-        listOf("Episode 4", "episode 12", "Episode #3", "Ep. 7", "EP 2", "TBA", "tbd", "To Be Announced").forEach {
+        listOf("Episode 4", "episode 12", "Episode #3", "Ep. 7", "EP 2", "Episode #1.4", "Episode 1.4", "Episode 1x04", "TBA", "tbd", "To Be Announced").forEach {
             assertTrue(it, SynopsisContent.isPlaceholderName(it))
         }
         listOf("Chapter One: The Vanishing of Will Byers", "Episode 4: A New Hope", "Pilot", "4", "Episodes").forEach {
