@@ -1,13 +1,18 @@
 package com.flick.sender.ui
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
+import com.flick.sender.library.TvSeasons
 import com.flick.sender.media.FilmArt
 import com.flick.sender.media.FilmDetails
 import com.flick.sender.media.FilmPosterPolicy
+import com.flick.sender.media.Synopsis
+import com.flick.sender.media.SynopsisContent
 import com.flick.sender.media.VideoNames
 import com.flick.sender.model.MediaItem
 import com.flick.sender.net.FilmDetailsStore
@@ -41,3 +46,62 @@ fun MediaItem.rememberFilmDetails(art: FilmArt?): FilmDetails? {
     return details?.takeIf { enabled }
 }
 
+/** An episode's own name and premise, as far as this page knows them. */
+sealed interface EpisodeLookup {
+    /** Its season is still being read or asked for, the first time on this page. */
+    data object Pending : EpisodeLookup
+
+    /** Settled: either may be null — not an episode, nothing to ask, or TMDB has no such episode. */
+    data class Known(val name: String?, val overview: String?) : EpisodeLookup
+
+    companion object {
+        val None = Known(null, null)
+    }
+}
+
+/**
+ * The episode this file's name points at — its season and episode — as TMDB tells it, from
+ * the show its art was matched to, by id: the same show the page is drawn from, with no second
+ * search. The whole season is asked for and kept (`TvSeasons`, shared with the TV's library),
+ * so the next episode's page is already known, offline too.
+ *
+ * [EpisodeLookup.Pending] only until this page's first answer: a lookup that starts again
+ * (the art arriving with its id) keeps what was known, so a story already up never empties.
+ */
+@Composable
+fun MediaItem.rememberEpisodeLookup(art: FilmArt?): EpisodeLookup {
+    val enabled = LocalFilmPosters.current && TvSeasons.available
+    val context = LocalContext.current.applicationContext
+    val parsed = remember(name) { VideoNames.parse(name) }
+    val season = parsed.season
+    val episode = parsed.episode
+    // A show null is an art entry written before the catalogue was recorded: the query's own kind, a show.
+    val tvId = art?.takeIf { it.show != false }?.tmdbId
+    val asking = enabled && season != null && episode != null && tvId != null
+    val lookup = remember(name) { mutableStateOf<EpisodeLookup>(if (asking) EpisodeLookup.Pending else EpisodeLookup.None) }
+    LaunchedEffect(name, asking, tvId, season, episode) {
+        if (!asking || tvId == null || season == null || episode == null) {
+            lookup.value = EpisodeLookup.None
+            return@LaunchedEffect
+        }
+        val info = TvSeasons.episodes(context, tvId, season)?.firstOrNull { it.episode == episode }
+        lookup.value = EpisodeLookup.Known(info?.name, info?.overview)
+    }
+    return lookup.value
+}
+
+/**
+ * What the story card reads for this file, or null while there is nothing to read. [details]
+ * is the film's or show's; [title] its own name. For an episode it waits for the episode's
+ * season to be read or asked, so the card does not open on the show's premise and then turn
+ * into the episode's under the reader.
+ */
+@Composable
+fun MediaItem.rememberSynopsis(art: FilmArt?, details: FilmDetails?, title: String): Synopsis? {
+    val lookup = rememberEpisodeLookup(art)
+    val parsed = remember(name) { VideoNames.parse(name) }
+    return remember(details, lookup, title, parsed) {
+        val known = lookup as? EpisodeLookup.Known ?: return@remember null
+        SynopsisContent.of(title, details, parsed.season, parsed.episode, known.name, known.overview)
+    }
+}

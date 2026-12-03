@@ -124,6 +124,8 @@ class SynopsisPolicyTest {
         assertEquals(26f, SynopsisPolicy.titleSp("Blade Runner 2049"), 0f)
         assertEquals(16f, SynopsisPolicy.overviewSp("x".repeat(240)), 0f)
         assertEquals(14.5f, SynopsisPolicy.overviewSp("x".repeat(241)), 0f)
+        assertEquals(21f, SynopsisPolicy.episodeNameSp("x".repeat(28)), 0f)
+        assertEquals(18f, SynopsisPolicy.episodeNameSp("x".repeat(29)), 0f)
     }
 
     @Test fun predictiveBackOnlyLeansTheWayHome() {
