@@ -1,5 +1,6 @@
 package com.flick.sender.library
 
+import com.flick.sender.net.boundFrameQueues
 import com.flick.sender.util.FlickLog
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
@@ -305,6 +306,9 @@ internal class LibraryLink(
         fun newClient(): HttpClient = HttpClient(CIO) {
             install(WebSockets) {
                 maxFrameSize = LibraryProtocol.MAX_FRAME_BYTES.toLong()
+                // MAX_QUEUED counts what waits to be sent; it bounds nothing if the engine
+                // will take every frame off its hands.
+                boundFrameQueues()
             }
         }
     }

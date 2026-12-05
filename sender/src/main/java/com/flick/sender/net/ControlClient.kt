@@ -79,6 +79,7 @@ class ControlClient(private val scope: CoroutineScope) {
             pingIntervalMillis = PING_INTERVAL_MS
             // Enforce the frozen decoded-frame limit before readText allocates it.
             maxFrameSize = ControlProtocolV2.MAX_FRAME_BYTES.toLong()
+            boundFrameQueues()
         }
     }
     private val _connection = MutableStateFlow(ConnectionStatus.DISCONNECTED)
