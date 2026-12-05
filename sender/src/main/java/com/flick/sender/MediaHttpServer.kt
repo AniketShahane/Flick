@@ -176,7 +176,7 @@ class MediaHttpServer(context: Context) {
                 // Reap idle sockets so a client that opens a connection and
                 // then stalls can't hold an engine slot indefinitely.
                 connectionIdleTimeoutSeconds = IDLE_TIMEOUT_SECONDS
-                // Defaults to false in Ktor 3.1.3: a same-port rebind (relisten, or a
+                // Defaults to false in Ktor: a same-port rebind (relisten, or a
                 // re-cast right after one) would throw EADDRINUSE while a connection this
                 // engine closed still lingers in TIME_WAIT.
                 reuseAddress = true
@@ -219,11 +219,13 @@ class MediaHttpServer(context: Context) {
 
     private fun stopEngine(engine: EmbeddedServer<*, *>) {
         try {
-            // Keep the grace/timeout small: stop() blocks the calling thread until
-            // the engine drains, and this is invoked from the service's main-thread
-            // teardown (onDestroy / ACTION_STOP). A short window is plenty to
-            // release the listening socket without janking the UI.
-            engine.stop(100, 300)
+            // stop() blocks the calling thread until the engine drains, and this is
+            // invoked from the service's main-thread teardown (onDestroy / ACTION_STOP).
+            // No grace period: since Ktor 3.2 the engine waits the whole of it for a
+            // transfer still in flight before cancelling it, and a film stopped
+            // mid-stream always has one — 100 ms of grace was 100 ms of frozen UI. A
+            // transfer to a TV that is being told to stop has nothing to finish.
+            engine.stop(0, 300)
         } catch (e: Exception) {
             FlickLog.w("http", "server stop failed ${e.javaClass.simpleName}", e)
         }
