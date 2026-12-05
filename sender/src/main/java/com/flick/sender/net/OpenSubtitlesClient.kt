@@ -10,18 +10,24 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
 import io.ktor.client.request.accept
 import io.ktor.client.request.HttpRequestBuilder
+import io.ktor.client.request.get
 import io.ktor.client.request.header
-import io.ktor.client.request.prepareGet
-import io.ktor.client.request.preparePost
+import io.ktor.client.request.post
 import io.ktor.client.request.setBody
-import io.ktor.client.statement.HttpStatement
+import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.contentType
 import io.ktor.http.encodeURLParameter
+import io.ktor.utils.io.ByteReadChannel
+import io.ktor.utils.io.readAvailable
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 
 /**
@@ -246,22 +252,22 @@ class OpenSubtitlesClient private constructor(
      */
     suspend fun download(subtitle: OnlineSubtitle): SubtitleFetchOutcome = withContext(Dispatchers.IO) {
         val key = keys.resolved() ?: return@withContext SubtitleFetchOutcome.NoKey
-        val response = exchange(MAX_JSON_BYTES) {
-            http.preparePost("$API/download") {
+        val response = attempt {
+            http.post("$API/download") {
                 apiHeaders(key.value)
                 contentType(ContentType.Application.Json)
                 setBody(JSONObject().put("file_id", subtitle.fileId).toString())
             }
         } ?: return@withContext SubtitleFetchOutcome.Offline
-        FlickLog.i("http", "opensubtitles download status=${response.status}")
-        when (response.status) {
+        FlickLog.i("http", "opensubtitles download status=${response.status.value}")
+        when (response.status.value) {
             200 -> Unit
             401, 403 -> return@withContext SubtitleFetchOutcome.BadKey
             406 -> return@withContext SubtitleFetchOutcome.QuotaSpent
             429 -> return@withContext SubtitleFetchOutcome.RateLimited
             else -> return@withContext SubtitleFetchOutcome.Unavailable
         }
-        val ticket = response.body ?: return@withContext SubtitleFetchOutcome.Offline
+        val ticket = response.readBody(MAX_JSON_BYTES) ?: return@withContext SubtitleFetchOutcome.Offline
         val answer = runCatching { JSONObject(ticket.bytes?.toString(Charsets.UTF_8) ?: "") }.getOrNull()
             ?: return@withContext SubtitleFetchOutcome.Unavailable
         val link = answer.optString("link")
@@ -304,12 +310,12 @@ class OpenSubtitlesClient private constructor(
         if (injected != null) {
             return injected.get(target, key)
         }
-        val response = exchange(MAX_JSON_BYTES) {
-            http.prepareGet(target) { apiHeaders(key) }
+        val response = attempt {
+            http.get(target) { apiHeaders(key) }
         } ?: return SubtitleSearchOutcome.Offline
-        FlickLog.i("http", "opensubtitles search status=${response.status}")
-        searchStatusFailure(response.status)?.let { return it }
-        val body = response.body ?: return SubtitleSearchOutcome.Offline
+        FlickLog.i("http", "opensubtitles search status=${response.status.value}")
+        searchStatusFailure(response.status.value)?.let { return it }
+        val body = response.readBody(MAX_JSON_BYTES) ?: return SubtitleSearchOutcome.Offline
         val text = body.bytes?.toString(Charsets.UTF_8) ?: return SubtitleSearchOutcome.Unavailable
         return runCatching { parseSearch(text) }
             .fold({ SubtitleSearchOutcome.Found(it) }, { SubtitleSearchOutcome.Unavailable })
@@ -329,20 +335,21 @@ class OpenSubtitlesClient private constructor(
      * the same allow-list the original link passed.
      */
     private suspend fun fetch(link: String, hopsLeft: Int): Fetched {
-        val response = exchange(SubtitleFiles.MaxSubtitleBytes) {
-            http.prepareGet(link) { header(HttpHeaders.UserAgent, USER_AGENT) }
+        val response = attempt {
+            http.get(link) { header(HttpHeaders.UserAgent, USER_AGENT) }
         } ?: return Fetched.Failed(SubtitleFetchOutcome.Offline)
-        FlickLog.i("http", "opensubtitles file status=${response.status}")
-        if (response.status in 300..399) {
-            val next = OpenSubtitlesWire.allowedRedirect(response.location)
+        FlickLog.i("http", "opensubtitles file status=${response.status.value}")
+        if (response.status.value in 300..399) {
+            val next = OpenSubtitlesWire.allowedRedirect(response.headers[HttpHeaders.Location])
             return if (hopsLeft > 0 && next != null) {
                 fetch(next, hopsLeft - 1)
             } else {
                 Fetched.Failed(SubtitleFetchOutcome.LinkRejected)
             }
         }
-        if (response.status != 200) return Fetched.Failed(SubtitleFetchOutcome.Unavailable)
-        val body = response.body ?: return Fetched.Failed(SubtitleFetchOutcome.Offline)
+        if (response.status.value != 200) return Fetched.Failed(SubtitleFetchOutcome.Unavailable)
+        val body = response.readBody(SubtitleFiles.MaxSubtitleBytes)
+            ?: return Fetched.Failed(SubtitleFetchOutcome.Offline)
         val bytes = body.bytes ?: return Fetched.Failed(SubtitleFetchOutcome.TooLarge)
         if (bytes.isEmpty()) return Fetched.Failed(SubtitleFetchOutcome.Unavailable)
         return Fetched.Bytes(bytes)
@@ -437,9 +444,42 @@ class OpenSubtitlesClient private constructor(
         files.drop(MAX_CACHED_FILES).forEach { runCatching { it.delete() } }
     }
 
-    /** One request; a 200's body is read as it arrives and no further than [limit]. */
-    private suspend fun exchange(limit: Long, prepare: suspend () -> HttpStatement): CappedAnswer? =
-        cappedExchange(limit, REQUEST_TIMEOUT_MS, prepare)
+    /**
+     * Null on every transport fault or timeout, so no raw exception text can ever reach
+     * the UI. Cancellation is re-thrown: it is the caller leaving, not a failure.
+     */
+    private suspend fun <T> attempt(block: suspend () -> T): T? = try {
+        withTimeoutOrNull(REQUEST_TIMEOUT_MS) { block() }
+    } catch (cancellation: CancellationException) {
+        throw cancellation
+    } catch (_: Exception) {
+        null
+    }
+
+    /**
+     * A body that was read. [bytes] is null when the response exceeded its cap — kept
+     * distinct from a null [Body], which means the transfer itself failed.
+     */
+    private class Body(val bytes: ByteArray?)
+
+    private suspend fun HttpResponse.readBody(limit: Long): Body? =
+        attempt { Body(bodyAsChannel().readCapped(limit)) }
+
+    /** Reads at most [limit] bytes; null once the body proves larger than that. */
+    private suspend fun ByteReadChannel.readCapped(limit: Long): ByteArray? {
+        val out = ByteArrayOutputStream()
+        val chunk = ByteArray(READ_CHUNK_BYTES)
+        while (true) {
+            val read = readAvailable(chunk, 0, chunk.size)
+            if (read < 0) break
+            if (read == 0) {
+                if (isClosedForRead) break else continue
+            }
+            if (out.size().toLong() + read > limit) return null
+            out.write(chunk, 0, read)
+        }
+        return out.toByteArray()
+    }
 
     private companion object {
         const val API = "https://api.opensubtitles.com/api/v1"
@@ -460,6 +500,7 @@ class OpenSubtitlesClient private constructor(
         /** A catalogue title is a title, not prose; a longer one is a mis-filed entry. */
         const val MAX_TITLE_CHARS = 160
         const val MAX_CACHED_FILES = 8
+        const val READ_CHUNK_BYTES = 16 * 1024
         const val CACHE_DIR = "subtitles"
 
         /** One hop, to an allow-listed host. A chain of redirects is a chain of hosts. */
