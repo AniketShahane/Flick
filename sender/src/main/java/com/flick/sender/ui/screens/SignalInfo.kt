@@ -111,10 +111,8 @@ fun rememberSignalState(polling: () -> Boolean = { true }): State<SignalInfo> {
             while (true) {
                 snapshotFlow { currentPolling() }.first { it }
                 // NOT the measurement — CastServerService owns a 1 Hz sampler for that, and
-                // it is the only fold alive while nothing is composed. This one is what
-                // brings the reading back DOWN: nothing resets the telemetry when a session
-                // ends, so with the service's sampler cancelled the last rate served would
-                // stand as the current one until the next cast called reset().
+                // zeroes the rate itself when its server stops; this fold holds in the
+                // background and could do neither. It only keeps a composed reading moving.
                 TransferTelemetry.refresh()
                 wifi.value = withContext(Dispatchers.IO) { NetworkUtils.getWifiLinkInfo(context) }
                 delay(2000L)

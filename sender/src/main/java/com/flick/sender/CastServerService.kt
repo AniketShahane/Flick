@@ -394,6 +394,7 @@ class CastServerService : Service() {
         if (release.server) {
             stopSampler()
             httpServer.stop()
+            TransferTelemetry.serverStopped()
             // Tearing down the socket is what revokes the subtitle token; drop the
             // published URL in the same step so nothing can advertise a dead capability.
             servedHost = null
@@ -408,6 +409,7 @@ class CastServerService : Service() {
             stopSampler()
             stopArtwork()
             httpServer.stop()
+            TransferTelemetry.serverStopped()
             servedHost = null
             SubtitleServingState.clear()
         }
