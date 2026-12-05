@@ -13,6 +13,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -58,6 +59,35 @@ class FrameQueuesTest {
                 assertEquals(due.toLong(), frame.readText().substringBefore(':').toLong())
             }
         }
+    }
+
+    /**
+     * The test above proves the bound on a client of its own. This reads the app's source for
+     * the clients it cannot reach, coarse on purpose: it fails when a WebSocket client is
+     * written, or left, without the bound.
+     */
+    @Test fun everyWebSocketClientInTheAppAsksForTheBound() {
+        val clients = File(moduleDir, SOURCES).walkTopDown()
+            .filter { it.isFile && it.extension == "kt" }
+            .map { it to it.readText() }
+            .filter { (_, text) -> INSTALL in text }
+            .toList()
+        assertTrue("found no WebSocket client under $SOURCES — this test is not reading the app", clients.isNotEmpty())
+        clients.forEach { (file, text) ->
+            assertEquals(
+                "${file.name} installs WebSockets without boundFrameQueues(): Ktor's frame queues are " +
+                    "unbounded unless asked, and a peer nobody is reading would be held in memory.",
+                Regex(Regex.escape(INSTALL)).findAll(text).count(),
+                Regex(Regex.escape(BOUND)).findAll(text).count(),
+            )
+        }
+    }
+
+    private val moduleDir: File by lazy {
+        generateSequence(File("").absoluteFile) { it.parentFile }
+            .flatMap { sequenceOf(it, File(it, MODULE)) }
+            .firstOrNull { File(it, SOURCES).isDirectory }
+            ?: throw AssertionError("cannot locate $MODULE/$SOURCES from ${File("").absolutePath}")
     }
 
     /** The count once it has stopped moving, or once the peer has sent everything it had. */
@@ -131,6 +161,10 @@ class FrameQueuesTest {
         const val WAIT_MS = 20_000L
         const val SAMPLE_MS = 250L
         const val STILL_SAMPLES = 4
+        const val MODULE = "sender"
+        const val SOURCES = "src/main/java/com/flick/sender"
+        const val INSTALL = "install(WebSockets)"
+        const val BOUND = "boundFrameQueues()"
         const val HANDSHAKE_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
         val KEY = Regex("(?i)sec-websocket-key: *(\\S+)")
         val FILLER = "x".repeat(1000)
