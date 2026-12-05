@@ -122,6 +122,9 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import coil.ImageLoader
 import com.flick.sender.NetworkUtils
 import com.flick.sender.R
@@ -863,18 +866,23 @@ private fun rememberWifiLinkUp(signal: State<SignalInfo>, polling: () -> Boolean
     val context = LocalContext.current
     val confirmed = remember(context) { mutableStateOf(NetworkUtils.getWifiLinkInfo(context) != null) }
     val currentPolling by rememberUpdatedState(polling)
-    LaunchedEffect(context, signal) {
-        // Collected off composition on purpose: reading the shared record at this
-        // function's scope would put the whole grid behind the pill on the 2 s poll.
-        snapshotFlow { signal.value.hasLink }.collectLatest { reported ->
-            if (reported) {
-                confirmed.value = true
-                return@collectLatest
-            }
-            while (true) {
-                snapshotFlow { currentPolling() }.first { it }
-                confirmed.value = withContext(Dispatchers.IO) { NetworkUtils.getWifiLinkInfo(context) != null }
-                delay(WifiLinkRecheckMs)
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(context, signal, lifecycle) {
+        // Held while the Activity is stopped, as the shared poll is: away from Wi-Fi the
+        // report stays false, and this would re-ask every two seconds until the app died.
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            // Collected off composition on purpose: reading the shared record at this
+            // function's scope would put the whole grid behind the pill on the 2 s poll.
+            snapshotFlow { signal.value.hasLink }.collectLatest { reported ->
+                if (reported) {
+                    confirmed.value = true
+                    return@collectLatest
+                }
+                while (true) {
+                    snapshotFlow { currentPolling() }.first { it }
+                    confirmed.value = withContext(Dispatchers.IO) { NetworkUtils.getWifiLinkInfo(context) != null }
+                    delay(WifiLinkRecheckMs)
+                }
             }
         }
     }
