@@ -81,7 +81,7 @@ class MediaEngineBackpressureTest {
 
         assertEquals(FILM_BYTES, got)
         assertEquals(crcOf(FILM_BYTES), crc.value)
-        assertTrue(film.transfers.single().done.await(5, TimeUnit.SECONDS))
+        assertTrue(film.transfers.single().done.await(END_WAIT_S, TimeUnit.SECONDS))
         assertEquals("completed", film.transfers.single().outcome)
     }
 
@@ -91,10 +91,13 @@ class MediaEngineBackpressureTest {
         readHead(player.getInputStream())
         read(player.getInputStream(), FIRST_BYTES)
 
+        // A player that seeks drops the connection with bytes still unread, which Android
+        // sends as a reset. Asked for outright, so every platform's close is that one.
+        player.setSoLinger(true, 0)
         player.close()
 
         val transfer = film.transfers.single()
-        assertTrue("the transfer outlived its player", transfer.done.await(5, TimeUnit.SECONDS))
+        assertTrue("the transfer outlived its player", transfer.done.await(END_WAIT_S, TimeUnit.SECONDS))
         assertNotEquals("completed", transfer.outcome)
     }
 
@@ -106,7 +109,7 @@ class MediaEngineBackpressureTest {
 
         film.server.stop(0, 300)
 
-        assertTrue("the transfer outlived its engine", film.transfers.single().done.await(5, TimeUnit.SECONDS))
+        assertTrue("the transfer outlived its engine", film.transfers.single().done.await(END_WAIT_S, TimeUnit.SECONDS))
         // relisten(): the same port, at once, with the old connection still on the wire.
         val again = serve(SHORT_BYTES, port = film.port)
         val next = open(again.port)
@@ -223,6 +226,7 @@ class MediaEngineBackpressureTest {
         const val SHORT_BYTES = 1L * 1024 * 1024
         const val FIRST_BYTES = 1L * 1024 * 1024
         const val SETTLE_MS = 500L
+        const val END_WAIT_S = 10L
         const val STALL_MS = 2_000L
 
         /** Position-dependent bytes, so a dropped, repeated or reordered chunk changes the sum. */

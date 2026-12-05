@@ -360,7 +360,9 @@ dependencies {
     // listener the platform had destroyed (KTOR-9992). The version NUMBER proves nothing:
     // 3.2.4 on Maven Central was published before the fix and still spins, and the 3.1.4
     // and 3.3.4 the changelog names were never published there. MediaEngineBackpressureTest
-    // measures the real artifact, so a move to a release without the fix fails the build.
+    // measures the real artifact, so a move to a release without the writer fix fails the
+    // build. Nothing tests the accept-loop fix: read it in the release's own sources.
+    // What else differs from 3.1.3, and what answers it: docs/implementation.md.
     implementation("io.ktor:ktor-server-core:3.4.4")
     implementation("io.ktor:ktor-server-cio:3.4.4")
     // Control channel: outbound WebSocket client to the paired TV (Ktor CIO).
