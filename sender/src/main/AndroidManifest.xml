@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- Required: the sender runs an embedded HTTP server on the LAN and must
          also be reachable over the network. -->
@@ -127,6 +128,15 @@
         <receiver
             android:name=".library.ConnectPromptReceiver"
             android:exported="false" />
+
+        <!-- ML Kit's own startup provider, merged in from com.google.mlkit:common, would
+             initialise ML Kit at every process start, including the ones a TV knock or a
+             reboot makes with no screen. The QR scanner initialises it itself, just before
+             it builds its client (QrScanner's MlKitStartup). -->
+        <provider
+            android:name="com.google.mlkit.common.internal.MlKitInitProvider"
+            android:authorities="${applicationId}.mlkitinitprovider"
+            tools:node="remove" />
 
         <!-- Starts ready mode after a reboot or an update, only when it holds. -->
         <receiver

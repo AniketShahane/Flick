@@ -153,9 +153,10 @@ internal class IntertitleSource(val key: String, val request: ImageRequest)
 @Composable
 internal fun rememberIntertitleSource(posterPath: String?, frameRequest: ImageRequest, seatPx: IntSize): IntertitleSource? {
     val context = LocalContext.current
-    return remember(posterPath, frameRequest, seatPx) {
+    val heroWidth = FilmPosterPolicy.heroPosterWidth(LocalDensity.current.density)
+    return remember(posterPath, frameRequest, seatPx, heroWidth) {
         if (posterPath != null) {
-            val url = FilmPosterPolicy.imageUrl(posterPath, FilmPosterPolicy.HERO_WIDTH) ?: return@remember null
+            val url = FilmPosterPolicy.imageUrl(posterPath, heroWidth) ?: return@remember null
             val request = ImageRequest.Builder(context)
                 .data(url)
                 .apply {

@@ -623,7 +623,7 @@ private val CaptionGapCompact = 8.dp
 private val SectionGap = 24.dp
 private val BackDiscSize = 44.dp
 private val BackTouchSize = 48.dp
-private val LogoMaxWidth = 200.dp
+private val LogoMaxWidth = FilmPosterPolicy.HERO_LOGO_MAX_WIDTH_DP.dp
 private val LogoMaxHeight = 64.dp
 
 /** Under this the gaps around the pad tighten, so the poster keeps the height instead. */
@@ -644,7 +644,7 @@ private object MeasuredSeat {
 /** Exactly 2:3 at every size; the corner is 8% of whatever width this gives. */
 private val PosterMinHeight = 140.dp
 private val PosterMinHeightWide = 120.dp
-private val PosterMaxHeight = 390.dp
+private val PosterMaxHeight = (FilmPosterPolicy.HERO_POSTER_MAX_WIDTH_DP * FlickPadMotion.PosterAspect).dp
 /** Rounding headroom: one pixel of overflow would make the page scrollable. */
 private val FitSlack = 2.dp
 

@@ -17,6 +17,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -70,10 +71,65 @@ object FilmPosters {
 
     private val watchingNetwork = AtomicBoolean(false)
 
+    private val pruned = AtomicBoolean(false)
+
+    // Set when a metered link held the image prefetch back, so only then does an unmetered
+    // arrival move [unmeteredArrivals].
+    private val imagesDeferred = AtomicBoolean(false)
+
+    private val _unmeteredArrivals = MutableStateFlow(0)
+
+    /** Moves when an unmetered link arrives after a metered one held the image prefetch back. */
+    val unmeteredArrivals: StateFlow<Int> = _unmeteredArrivals.asStateFlow()
+
     private val _arrivals = MutableStateFlow(0)
 
     /** Moves whenever a lookup writes art down, so a reader of [cached] knows to read again. */
     val arrivals: StateFlow<Int> = _arrivals.asStateFlow()
+
+    /**
+     * Starts the cache file loading on the platform's own loader thread, so the first tile's
+     * [cached] read in composition finds it parsed instead of blocking the main thread on the
+     * XML; then, once per process and off the main thread, drops the entries older art rules
+     * wrote. Nothing reads those again, and every write rewrites the whole file with them in it.
+     */
+    fun warm(context: Context) {
+        if (!available) return
+        val appContext = context.applicationContext
+        prefs(appContext)
+        if (!pruned.compareAndSet(false, true)) return
+        scope.launch {
+            runCatching {
+                val prefs = prefs(appContext)
+                val retired = FilmPosterPolicy.retiredCacheKeys(prefs.all.keys)
+                if (retired.isNotEmpty()) {
+                    val editor = prefs.edit()
+                    retired.forEach { editor.remove(it) }
+                    editor.apply()
+                    FlickLog.d("posters", "pruned retired=${retired.size}")
+                }
+            }.onFailure { FlickLog.d("posters", "prune failed ${it.javaClass.simpleName}") }
+        }
+    }
+
+    /**
+     * Whether the image prefetch should hold back for now: the default network is one the
+     * user pays for by the byte. When it does, the watch is armed so an unmetered arrival
+     * moves [unmeteredArrivals]. Lookups and on-screen loads are not asked this — a few
+     * kilobytes of JSON, and images the user is looking at.
+     */
+    fun deferImagePrefetch(context: Context): Boolean {
+        val manager = context.getSystemService(ConnectivityManager::class.java) ?: return false
+        // The same reading the watch makes, so the two never disagree about one network. No
+        // network at all is not metered: nothing will be fetched, and the failure path watches.
+        val metered = runCatching {
+            manager.getNetworkCapabilities(manager.activeNetwork)?.let { !it.unmetered() } == true
+        }.getOrDefault(false)
+        if (!metered) return false
+        imagesDeferred.set(true)
+        watchNetwork(context)
+        return true
+    }
 
     /**
      * What is already known, without touching the network: a tile that has its art from
@@ -146,9 +202,10 @@ object FilmPosters {
         watchNetwork(context)
     }
 
-    // Registered on the first failure and kept for the process: a phone that started offline
-    // would otherwise draw frames until the next launch. Validated, not merely available: a
-    // retry before DNS answers fails again and backs off for the full window.
+    // Registered on the first failure, or the first prefetch a metered link held back, and kept
+    // for the process: a phone that started offline would otherwise draw frames until the next
+    // launch. Validated, not merely available: a retry before DNS answers fails again and backs
+    // off for the full window.
     private fun watchNetwork(context: Context) {
         if (!watchingNetwork.compareAndSet(false, true)) return
         val manager = context.getSystemService(ConnectivityManager::class.java) ?: return
@@ -157,10 +214,18 @@ object FilmPosters {
                 manager.getNetworkCapabilities(manager.activeNetwork)?.validated() == true
             }.getOrDefault(false)
 
+            @Volatile private var unmetered = runCatching {
+                manager.getNetworkCapabilities(manager.activeNetwork)?.let { it.validated() && it.unmetered() } == true
+            }.getOrDefault(false)
+
             override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
                 val now = capabilities.validated()
                 val arrived = now && !online
                 online = now
+                val nowUnmetered = capabilities.unmetered()
+                val cheap = FilmPosterPolicy.unmeteredArrived(unmetered, now, nowUnmetered)
+                unmetered = now && nowUnmetered
+                if (cheap && imagesDeferred.compareAndSet(true, false)) _unmeteredArrivals.update { it + 1 }
                 if (!arrived || failedUntil.isEmpty()) return
                 failedUntil.clear()
                 _retries.update { it + 1 }
@@ -168,6 +233,7 @@ object FilmPosters {
 
             override fun onLost(network: Network) {
                 online = false
+                unmetered = false
             }
         }
         runCatching { manager.registerDefaultNetworkCallback(callback) }
@@ -176,6 +242,15 @@ object FilmPosters {
 
     private fun NetworkCapabilities.validated(): Boolean =
         hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+
+    // The temporary form is a carrier's unmetered plan (API 30+); NOT_METERED alone is false
+    // on those networks even though the user is not paying by the byte.
+    private fun NetworkCapabilities.unmetered(): Boolean =
+        hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) ||
+            (
+                android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R &&
+                    hasCapability(NetworkCapabilities.NET_CAPABILITY_TEMPORARILY_NOT_METERED)
+                )
 
     private class Entry(val art: FilmArt?, val atMs: Long)
 

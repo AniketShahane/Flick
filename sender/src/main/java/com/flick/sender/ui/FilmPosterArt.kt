@@ -27,6 +27,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import coil.ImageLoader
@@ -386,7 +387,8 @@ fun FilmPosterBackdrop(
     alignment: Alignment = Alignment.Center,
 ) {
     val context = LocalContext.current
-    val request = rememberPosterRequest(posterPath, FilmPosterPolicy.HERO_WIDTH) ?: return
+    val heroWidth = FilmPosterPolicy.heroPosterWidth(LocalDensity.current.density)
+    val request = rememberPosterRequest(posterPath, heroWidth) ?: return
     val base = remember(posterPath) {
         FilmPosterPolicy.imageUrl(posterPath, FilmPosterPolicy.TILE_WIDTH)?.let { warmPosterRequest(context, it) }
     }
@@ -453,8 +455,9 @@ fun FilmTitleLogo(
     alignment: Alignment = Alignment.Center,
 ) {
     val context = LocalContext.current
-    val request = remember(logoPath) {
-        FilmPosterPolicy.imageUrl(logoPath, FilmPosterPolicy.HERO_LOGO_WIDTH)?.let { url ->
+    val logoWidth = FilmPosterPolicy.heroLogoWidth(LocalDensity.current.density)
+    val request = remember(logoPath, logoWidth) {
+        FilmPosterPolicy.imageUrl(logoPath, logoWidth)?.let { url ->
             ImageRequest.Builder(context)
                 .data(url)
                 .crossfade(true)
@@ -571,7 +574,9 @@ fun warmFilmPoster(context: Context, imageLoader: ImageLoader, posterPath: Strin
     FilmPosterPolicy.imageUrl(posterPath, FilmPosterPolicy.TILE_WIDTH)?.let { url ->
         imageLoader.enqueue(warmPosterRequest(appContext, url))
     }
-    val heroUrl = FilmPosterPolicy.imageUrl(posterPath, FilmPosterPolicy.HERO_WIDTH) ?: return
+    // The seat's own width for this display, or the warm fetches a file the seat never asks for.
+    val heroWidth = FilmPosterPolicy.heroPosterWidth(context.resources.displayMetrics.density)
+    val heroUrl = FilmPosterPolicy.imageUrl(posterPath, heroWidth) ?: return
     imageLoader.enqueue(
         ImageRequest.Builder(appContext)
             .data(heroUrl)
@@ -605,6 +610,13 @@ private const val PlaceholderPosterHeightPx = 171
  * A few at a time, and inside the caller's job: every resume reloads the library, and a whole
  * library enqueued at once is hundreds of fetches queued on the disk cache's one lock — which it
  * holds for its journal writes — ahead of the grid's own, and left running by a cancel.
+ *
+ * On a metered link only the lookups run: they are a few kilobytes of JSON each, while the
+ * images are three per film for a library the user may never scroll. An unmetered arrival
+ * runs this again ([FilmPosters.unmeteredArrivals]).
+ *
+ * Callable from any thread; the caller runs it off the main one, since the lookups read the
+ * poster cache's preferences and every name is parsed.
  */
 suspend fun prefetchFilmArt(context: Context, items: List<MediaItem>) {
     if (!FilmPosters.available) return
@@ -613,12 +625,14 @@ suspend fun prefetchFilmArt(context: Context, items: List<MediaItem>) {
     val queries = withContext(Dispatchers.Default) {
         items.mapNotNull { FilmPosterPolicy.queryFor(VideoNames.parse(it.name)) }.distinctBy { it.cacheKey }
     }
+    val imagesHeld = FilmPosters.deferImagePrefetch(appContext)
     val gate = Semaphore(PrefetchParallelism)
     // Two films can share an image, and a url in flight is not yet in [PrefetchedArt].
     val seen = HashSet<String>()
     coroutineScope {
         for (query in queries) {
             val art = FilmPosters.art(appContext, query) ?: continue
+            if (imagesHeld) continue
             listOfNotNull(
                 art.backdrop?.let { FilmPosterPolicy.imageUrl(it, FilmPosterPolicy.BACKDROP_WIDTH) },
                 art.logo?.let { FilmPosterPolicy.imageUrl(it, FilmPosterPolicy.LOGO_WIDTH) },

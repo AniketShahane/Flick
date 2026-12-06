@@ -159,6 +159,15 @@ fun videoImageLoader(context: Context): ImageLoader {
     }
 }
 
+/**
+ * Drops the loader's decoded bitmaps, for a UI that has been hidden a while. Coil trims on its
+ * own only from TRIM_MEMORY_BACKGROUND, which a process kept alive by a foreground service
+ * (a cast, the TV library's ready mode) may never be sent. Nothing if no loader was built.
+ */
+fun trimVideoImageMemory() {
+    sharedVideoImageLoader?.memoryCache?.clear()
+}
+
 private val ArtDecodeDispatcher = Dispatchers.IO.limitedParallelism(2)
 private val ArtTransformDispatcher = Dispatchers.Default.limitedParallelism(1)
 

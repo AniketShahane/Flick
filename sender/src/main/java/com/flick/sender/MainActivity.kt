@@ -339,7 +339,7 @@ private fun FlickRoot(
                 notificationsGranted = hasNotificationPermission(context)
                 // Selected Photos Access can change while Flick is backgrounded.
                 // Re-query MediaStore even when access remains granted.
-                controller.onMediaAccess(currentVideoAccess(context))
+                controller.onResumeMediaAccess(currentVideoAccess(context))
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
