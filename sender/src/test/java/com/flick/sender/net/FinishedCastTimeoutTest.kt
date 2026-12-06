@@ -5,89 +5,134 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
-/** A film the TV has shown finished for ten unbroken minutes ends its cast, once. */
+/** A film the TV keeps confirming finished for ten unbroken minutes ends its cast, once. */
 class FinishedCastTimeoutTest {
-    private val minute = 60L * 1000L
+    private val second = 1000L
+    private val minute = 60L * second
     private val timeout = FinishedCastTimeout.TIMEOUT_MS
-    private val endedAt = 1_000_000L
+    private val gap = FinishedCastTimeout.GAP_MS
+    private val t0 = 1_000_000L
+    private val notEnded = PlaybackPhase.entries.filter { it != PlaybackPhase.ENDED }
 
-    private fun endedOn(castId: String = "a", atMs: Long = endedAt) =
-        FinishedCastTimeout().apply { onConfirmed(castId, PlaybackPhase.ENDED, atMs) }
+    /** Confirms ENDED every [stepMs] from [fromMs] through [toMs], both included. */
+    private fun FinishedCastTimeout.endedFrom(fromMs: Long, toMs: Long, castId: String = "a", stepMs: Long = second) {
+        var atMs = fromMs
+        while (atMs < toMs) {
+            onConfirmed(castId, PlaybackPhase.ENDED, atMs)
+            atMs += stepMs
+        }
+        onConfirmed(castId, PlaybackPhase.ENDED, toMs)
+    }
 
     @Test fun theTuningIsTenMinutes() {
         assertEquals(10 * minute, timeout)
     }
 
-    @Test fun aFilmThatHasNotFinishedHasNoDeadline() {
+    @Test fun noPhaseButEndedEverExpires() {
         val policy = FinishedCastTimeout()
-        for (phase in PlaybackPhase.entries.filter { it != PlaybackPhase.ENDED }) {
-            policy.onConfirmed("a", phase, endedAt)
-            assertNull(policy.deadlineMs("a"))
-            assertNull(policy.takeExpiry("a", endedAt + 2 * timeout))
+        var atMs = t0
+        while (atMs <= t0 + 2 * timeout) {
+            for (phase in notEnded) policy.onConfirmed("a", phase, atMs)
+            assertNull(policy.takeExpiry("a", atMs))
+            atMs += second
         }
     }
 
-    @Test fun aFinishedFilmStartsTheCountdown() {
-        assertEquals(endedAt + timeout, endedOn().deadlineMs("a"))
+    @Test fun itExpiresAtExactlyTenMinutesAndNotOneMillisecondBefore() {
+        val policy = FinishedCastTimeout()
+        policy.endedFrom(t0, t0 + timeout - second)
+        assertNull(policy.takeExpiry("a", t0 + timeout - 1))
+        policy.onConfirmed("a", PlaybackPhase.ENDED, t0 + timeout)
+        assertEquals(timeout, policy.takeExpiry("a", t0 + timeout))
     }
 
-    @Test fun moreFinishedFramesDoNotMoveTheDeadline() {
-        val policy = endedOn()
-        policy.onConfirmed("a", PlaybackPhase.ENDED, endedAt + 5 * minute)
-        assertEquals(endedAt + timeout, policy.deadlineMs("a"))
+    @Test fun aLateLookReportsHowLongTheFilmSatEnded() {
+        val policy = FinishedCastTimeout()
+        policy.endedFrom(t0, t0 + timeout + 7 * minute)
+        assertEquals(timeout + 7 * minute, policy.takeExpiry("a", t0 + timeout + 7 * minute))
     }
 
-    @Test fun itExpiresAtExactlyTenMinutesAndNotBefore() {
-        val policy = endedOn()
-        assertNull(policy.takeExpiry("a", endedAt + timeout - 1))
-        assertEquals(timeout, policy.takeExpiry("a", endedAt + timeout))
+    @Test fun everyOtherPhaseAfterEndedStartsTheCountAfresh() {
+        for (phase in notEnded) {
+            val policy = FinishedCastTimeout()
+            policy.endedFrom(t0, t0 + 9 * minute)
+            policy.onConfirmed("a", phase, t0 + 9 * minute + second)
+            val againAt = t0 + 9 * minute + 2 * second
+            policy.endedFrom(againAt, t0 + timeout)
+            assertNull(phase.name, policy.takeExpiry("a", t0 + timeout))
+            policy.endedFrom(t0 + timeout + second, againAt + timeout)
+            assertEquals(phase.name, timeout, policy.takeExpiry("a", againAt + timeout))
+        }
     }
 
-    @Test fun aLateLookReportsHowLongTheFilmSatFinished() {
-        assertEquals(timeout + 7 * minute, endedOn().takeExpiry("a", endedAt + timeout + 7 * minute))
-    }
-
-    @Test fun aReplayOrASeekBackResetsTheCountdown() {
-        val policy = endedOn()
-        policy.onConfirmed("a", PlaybackPhase.PLAYING, endedAt + 9 * minute)
-        assertNull(policy.deadlineMs("a"))
-        assertNull(policy.takeExpiry("a", endedAt + timeout))
-    }
-
-    @Test fun aSecondFinishStartsAFreshTenMinutes() {
-        val policy = endedOn()
-        policy.onConfirmed("a", PlaybackPhase.BUFFERING, endedAt + 9 * minute)
-        val againAt = endedAt + 9 * minute + 30_000L
-        policy.onConfirmed("a", PlaybackPhase.ENDED, againAt)
-        assertEquals(againAt + timeout, policy.deadlineMs("a"))
-        assertNull(policy.takeExpiry("a", endedAt + timeout))
+    @Test fun aSilenceLongerThanTheGapStartsTheCountAfresh() {
+        val policy = FinishedCastTimeout()
+        policy.endedFrom(t0, t0 + 5 * minute)
+        val againAt = t0 + 5 * minute + gap + 1
+        policy.endedFrom(againAt, t0 + timeout)
+        assertNull(policy.takeExpiry("a", t0 + timeout))
+        policy.endedFrom(t0 + timeout + second, againAt + timeout)
         assertEquals(timeout, policy.takeExpiry("a", againAt + timeout))
     }
 
-    @Test fun anotherCastDoesNotInheritTheCount() {
-        val policy = endedOn("a")
-        assertNull(policy.deadlineMs("b"))
-        assertNull(policy.takeExpiry("b", endedAt + timeout))
-        policy.onConfirmed("b", PlaybackPhase.ENDED, endedAt + 9 * minute)
-        assertNull(policy.deadlineMs("a"))
-        assertNull(policy.takeExpiry("b", endedAt + timeout))
-        assertEquals(endedAt + 9 * minute + timeout, policy.deadlineMs("b"))
+    @Test fun aSilenceOfExactlyTheGapDoesNot() {
+        val policy = FinishedCastTimeout()
+        policy.endedFrom(t0, t0 + 5 * minute)
+        policy.endedFrom(t0 + 5 * minute + gap, t0 + timeout)
+        assertEquals(timeout, policy.takeExpiry("a", t0 + timeout))
     }
 
-    @Test fun clearingForgetsTheCount() {
-        val policy = endedOn()
-        policy.clear()
-        assertNull(policy.deadlineMs("a"))
-        assertNull(policy.takeExpiry("a", endedAt + timeout))
+    @Test fun aStaleAskAnswersNothingAndDoesNotUseUpTheExpiry() {
+        val policy = FinishedCastTimeout()
+        policy.endedFrom(t0, t0 + timeout - second)
+        val staleAt = t0 + timeout - second + gap + 1
+        assertNull(policy.takeExpiry("a", staleAt))
+        policy.endedFrom(staleAt, staleAt + timeout)
+        assertEquals(timeout, policy.takeExpiry("a", staleAt + timeout))
+    }
+
+    @Test fun anotherCastDoesNotInheritTheCountNorUseUpItsExpiry() {
+        val policy = FinishedCastTimeout()
+        policy.endedFrom(t0, t0 + timeout)
+        assertNull(policy.takeExpiry("b", t0 + timeout))
+        assertEquals(timeout, policy.takeExpiry("a", t0 + timeout))
+
+        val other = FinishedCastTimeout()
+        other.endedFrom(t0, t0 + 9 * minute, castId = "a")
+        other.endedFrom(t0 + 9 * minute + second, t0 + timeout, castId = "b")
+        assertNull(other.takeExpiry("b", t0 + timeout))
+        assertNull(other.takeExpiry("a", t0 + timeout))
+        other.endedFrom(t0 + timeout + second, t0 + 9 * minute + second + timeout, castId = "b")
+        assertEquals(timeout, other.takeExpiry("b", t0 + 9 * minute + second + timeout))
     }
 
     @Test fun itReportsExpiryOnce() {
-        val policy = endedOn()
-        assertEquals(timeout, policy.takeExpiry("a", endedAt + timeout))
-        assertNull(policy.takeExpiry("a", endedAt + timeout + 1))
-        assertNull(policy.deadlineMs("a"))
-        policy.onConfirmed("a", PlaybackPhase.PLAYING, endedAt + timeout + minute)
-        policy.onConfirmed("a", PlaybackPhase.ENDED, endedAt + timeout + 2 * minute)
-        assertNull(policy.takeExpiry("a", endedAt + 3 * timeout))
+        val policy = FinishedCastTimeout()
+        policy.endedFrom(t0, t0 + timeout)
+        assertEquals(timeout, policy.takeExpiry("a", t0 + timeout))
+        policy.onConfirmed("a", PlaybackPhase.ENDED, t0 + timeout + second)
+        assertNull(policy.takeExpiry("a", t0 + timeout + second))
+        policy.onConfirmed("a", PlaybackPhase.PLAYING, t0 + timeout + 2 * second)
+        policy.endedFrom(t0 + timeout + 3 * second, t0 + 3 * timeout)
+        assertNull(policy.takeExpiry("a", t0 + 3 * timeout))
+    }
+
+    @Test fun afterAnExpiryClearingLetsTheSameCastExpireAgain() {
+        val policy = FinishedCastTimeout()
+        policy.endedFrom(t0, t0 + timeout)
+        assertEquals(timeout, policy.takeExpiry("a", t0 + timeout))
+        policy.clear()
+        val againAt = t0 + timeout + second
+        policy.endedFrom(againAt, againAt + timeout)
+        assertEquals(timeout, policy.takeExpiry("a", againAt + timeout))
+    }
+
+    @Test fun afterAnExpiryANewCastCanExpire() {
+        val policy = FinishedCastTimeout()
+        policy.endedFrom(t0, t0 + timeout)
+        assertEquals(timeout, policy.takeExpiry("a", t0 + timeout))
+        val nextAt = t0 + timeout + second
+        policy.endedFrom(nextAt, nextAt + timeout, castId = "b")
+        assertEquals(timeout, policy.takeExpiry("b", nextAt + timeout))
     }
 }
