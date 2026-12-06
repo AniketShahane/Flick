@@ -44,6 +44,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -155,6 +156,7 @@ import com.flick.receiver.ui.components.rememberDisplayCadence
 import com.flick.receiver.ui.components.standbySurfaceInteractive
 import com.flick.receiver.ui.library.LibraryScreen
 import com.flick.receiver.ui.library.UpNextCard
+import com.flick.receiver.ui.library.trimLibraryArt
 import com.flick.receiver.ui.screens.ErrorScreen
 import com.flick.receiver.ui.screens.IdleScreen
 import com.flick.receiver.ui.screens.MetricsOverlay
@@ -412,6 +414,7 @@ private val SUBTITLE_SIZES = SubtitleSize.values()
  * The whole TV app: fixed cinematic dark, D-pad driven. It advertises the control
  * server over NSD, gates pairing, drives the player from control-channel commands,
  * and streams the confirmed position back (~10 Hz around a change, ~1 Hz when steady,
+ * every 10 s once a pause or a finished film has sat untouched for a minute,
  * see [com.flick.receiver.net.StateFeedCadence]) — while preserving the
  * hardened media path (pre-flight probe, terminal-stop, hardware-only decode).
  */
@@ -639,7 +642,7 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
     var pictureUpEpoch by remember { mutableIntStateOf(0) }
     var pictureSettledCastId by remember { mutableStateOf<String?>(null) }
 
-    // Player lifecycle (preserved): create on ON_START, release decoder on ON_STOP,
+    // Player lifecycle: restore a backgrounded film on ON_START, release decoder on ON_STOP,
     // terminal release + control server + NSD teardown on dispose (no leaks).
     DisposableEffect(lifecycleOwner) {
         lanMonitor.start()
@@ -951,14 +954,29 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
         }
     }
 
-    val frame by playbackFlow.collectAsState()
+    // The feed is rewritten ten times a second and the snapshot twice. The root reads only
+    // the fields that change on an event; the clocks, the buffer and the diagnostics travel
+    // as providers, read by the composables that draw them, so a film with its chrome down
+    // recomposes nothing here between events.
+    val frameState = playbackFlow.collectAsState()
+    val filmPhase by remember { derivedStateOf { frameState.value.phase } }
+    val filmPlaying by remember { derivedStateOf { frameState.value.playing } }
+    val filmVolume by remember { derivedStateOf { frameState.value.volume } }
+    val filmDurationMs by remember { derivedStateOf { frameState.value.durationMs } }
+    val filmPositionMs = remember { { frameState.value.posMs } }
+    val filmBufferedMs = remember { { frameState.value.bufferedMs } }
+    val seekTargetMs = remember { { session.seekTargetMs } }
+    val diagnosticsNow = remember { { snapshot } }
+    val throughputNow = remember { { throughput } }
+    val contentFrameRate by remember { derivedStateOf { snapshot.frameRate } }
+    val filmHdr by remember { derivedStateOf { snapshot.hdrType } }
     val stage = session.stage
     val surfaceMode = playerSurfaceMode(stage)
     // Drawn over the film at full size, in its credits or ended; the video surface is never resized for it.
     val upNextShowing = upNextOffer != null && stage is MediaStage.Active
     // Offered at the credits while the film still runs: Left/Right stay seeks and OK is Play now,
     // so the card takes no key the film would have had, and offers no way to stop it by accident.
-    val creditsCard = upNextShowing && frame.phase != PlaybackPhase.Ended
+    val creditsCard = upNextShowing && filmPhase != PlaybackPhase.Ended
     // The chrome is hidden under the card; a side panel left open beside it would hold focus nobody can see used.
     LaunchedEffect(upNextShowing) {
         if (upNextShowing) openPanel = PlaybackPanel.None
@@ -1005,7 +1023,7 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
     LaunchedEffect(stageCastId) {
         if (stageCastId != null) library.onCastStarted(stageCastId) else library.onCastStopped(session.lastStoppedCastId)
     }
-    val endedCastId = activeCastId?.takeIf { frame.phase == PlaybackPhase.Ended }
+    val endedCastId = activeCastId?.takeIf { filmPhase == PlaybackPhase.Ended }
     LaunchedEffect(endedCastId) {
         if (endedCastId != null) library.onCastEnded(endedCastId) else library.onCastNotEnded()
     }
@@ -1040,6 +1058,12 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
         // Each event notice is once per cast too, and they are spent independently:
         // a film can lose its subtitle and refuse a turn, and both are worth saying.
         bandNoticesShown = emptySet()
+    }
+
+    // The library's decoded art is idle for the whole film; the decoder and the sample
+    // buffer want that memory, and the disk cache gives the art back on the way out.
+    LaunchedEffect(activeCastId) {
+        if (activeCastId != null) trimLibraryArt()
     }
 
     // The silent-audio notice. Same split as the hint below: the reading is the
@@ -1247,7 +1271,7 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
     // chrome — see the key handler — and while the two lived in one effect the
     // seek flag flipping true summoned it anyway, one frame later, on the app's
     // behalf.
-    LaunchedEffect(session.chromePoke, frame.phase) { chromeVisible = true }
+    LaunchedEffect(session.chromePoke, filmPhase) { chromeVisible = true }
 
     // Auto-hide (chromeFade), re-armed on every poke and state change.
     //
@@ -1264,9 +1288,9 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
     // Re-armed once more when the picture comes up and again when it settles, so a
     // countdown begun in the tunnel or the resync blank does not take the chrome away
     // as the film lands.
-    LaunchedEffect(session.chromePoke, frame.phase, session.seeking, openPanel, chromeVisible, pictureUpEpoch, pictureSettled) {
+    LaunchedEffect(session.chromePoke, filmPhase, session.seeking, openPanel, chromeVisible, pictureUpEpoch, pictureSettled) {
         if (!chromeVisible) return@LaunchedEffect
-        val resting = frame.phase == PlaybackPhase.Playing || frame.phase == PlaybackPhase.Paused
+        val resting = filmPhase == PlaybackPhase.Playing || filmPhase == PlaybackPhase.Paused
         if (!resting || session.seeking || openPanel != PlaybackPanel.None) return@LaunchedEffect
         delay(4000L)
         chromeVisible = false
@@ -1280,7 +1304,7 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
     // reveal is worse than chrome animating at the film's own cadence.
     val requestedRefreshRate = preferredWindowRefreshRate(
         presentingVideo = surfaceMode == PlayerSurfaceMode.VisiblePlayback,
-        contentFrameRate = snapshot.frameRate,
+        contentFrameRate = contentFrameRate,
     )
     // Same argument applied to the gap BETWEEN two films: a cast arriving over a
     // running one passes through the handshake, and a release committed there is
@@ -1479,7 +1503,7 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
             TvRemoteCommand.RevealChrome -> Unit // pokeChrome above is the reveal signal.
             TvRemoteCommand.TogglePlayPause -> when {
                 creditsCard -> library.playUpNext()
-                frame.playing -> session.onPause()
+                frameState.value.playing -> session.onPause()
                 else -> session.onPlay()
             }
             is TvRemoteCommand.SeekBy -> {
@@ -1565,17 +1589,17 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
                 },
             ) {
                 PlaybackScreen(
-                    playing = frame.playing,
-                    phase = frame.phase,
-                    positionMs = frame.posMs,
-                    durationMs = frame.durationMs,
-                    bufferedMs = frame.bufferedMs,
-                    targetMs = session.seekTargetMs,
+                    playing = filmPlaying,
+                    phase = filmPhase,
+                    positionMs = filmPositionMs,
+                    durationMs = filmDurationMs,
+                    bufferedMs = filmBufferedMs,
+                    targetMs = seekTargetMs,
                     seeking = session.seeking,
-                    volume = frame.volume,
+                    volume = filmVolume,
                     title = session.title,
                     deviceLabel = castDeviceLabel,
-                    hdr = snapshot.hdrType,
+                    hdr = filmHdr,
                     // The house lights are still staging the film: it plays in the
                     // tunnel's window, and nothing of this screen but the film may
                     // draw over the tunnel around it.
@@ -1587,7 +1611,7 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
                     remoteSeekHeld = remoteSeekHeld,
                     remoteSeekVisible = remoteSeekVisible,
                     onBack10 = { session.onSkip(-10_000L) },
-                    onPlayPause = { if (frame.playing) session.onPause() else session.onPlay() },
+                    onPlayPause = { if (frameState.value.playing) session.onPause() else session.onPlay() },
                     onForward10 = { session.onSkip(10_000L) },
                     // Passing this is what lets the Ended state offer "Watch again" at
                     // all: without it the screen deliberately leaves the primary key
@@ -1595,8 +1619,8 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
                     onReplay = { session.onSeek(0L); session.onPlay() },
                     onSetVolume = { session.onSetVolume(it) },
                     playFocusRequester = playFocus,
-                    diagnostics = snapshot,
-                    throughput = throughput,
+                    diagnostics = diagnosticsNow,
+                    throughput = throughputNow,
                     subtitleTracks = subtitleTracks,
                     subtitleSize = subtitleSize,
                     // Owned by the controller rather than mirrored here: it
@@ -1647,7 +1671,7 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
                         .align(Alignment.TopStart)
                         .padding(safeArea),
                 ) {
-                    MetricsOverlay(snapshot = snapshot)
+                    MetricsOverlay(snapshot = diagnosticsNow())
                 }
                 upNextOffer?.takeIf { upNextShowing }?.let { offer ->
                     UpNextCard(

@@ -16,9 +16,9 @@ package com.flick.receiver.session
  * The grant is bounded and at most once per cast, because a link that genuinely
  * cannot carry the file still has to fail. [ROTATION_EXTENSION_MS] is sized on
  * what the re-prepare actually has to buy back: `bufferForPlaybackMs` of media,
- * which `BufferBudgetPolicy` caps at 2.5 s on every device tier, plus a codec
+ * which `BufferBudgetPolicy` caps at 1 s on every device tier, plus a codec
  * teardown and configure and one byte-range round trip. Six seconds covers that
- * re-fetch down to about half the file's bitrate — and a link delivering less
+ * re-fetch down to well under half the file's bitrate — and a link delivering less
  * than half cannot direct-play the file at all, so failing it is the right
  * answer rather than a missed rescue. Against the 18 s budget it is a third
  * more waiting in the worst case, not a doubling.

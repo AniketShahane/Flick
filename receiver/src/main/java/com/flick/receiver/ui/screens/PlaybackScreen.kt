@@ -40,6 +40,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -303,10 +304,13 @@ internal fun primaryTransportLive(phase: PlaybackPhase, onReplay: (() -> Unit)?)
 fun PlaybackScreen(
     playing: Boolean,
     phase: PlaybackPhase,
-    positionMs: Long,
+    // The clocks, the buffer and the diagnostics are providers, not values: they change
+    // up to ten times a second, and only the composables that draw them may read them,
+    // or the whole screen recomposes behind the film with its chrome down.
+    positionMs: () -> Long,
     durationMs: Long,
-    bufferedMs: Long,
-    targetMs: Long,
+    bufferedMs: () -> Long,
+    targetMs: () -> Long,
     seeking: Boolean,
     volume: Float,
     title: String?,
@@ -324,8 +328,8 @@ fun PlaybackScreen(
     onSetVolume: (Float) -> Unit,
     playFocusRequester: FocusRequester,
     modifier: Modifier = Modifier,
-    diagnostics: DiagnosticsSnapshot = DiagnosticsSnapshot.EMPTY,
-    throughput: ThroughputSnapshot = ThroughputSnapshot.EMPTY,
+    diagnostics: () -> DiagnosticsSnapshot = { DiagnosticsSnapshot.EMPTY },
+    throughput: () -> ThroughputSnapshot = { ThroughputSnapshot.EMPTY },
     subtitleTracks: List<SubtitleTrackInfo> = emptyList(),
     subtitleSize: SubtitleSize = SubtitleSize.Medium,
     videoRotation: VideoRotation = VideoRotation.Auto,
@@ -508,8 +512,9 @@ fun PlaybackScreen(
 
         // T7 buffering. The last plate shown is what fades out, so a STALLED plate
         // never reads TOPPING UP on its way off the film.
+        val bufferingPlate by remember(diagnostics) { derivedStateOf { diagnostics().bufferingPlate } }
         FlickPresence(
-            value = diagnostics.bufferingPlate.takeIf { phase == PlaybackPhase.Buffering && !staged },
+            value = bufferingPlate.takeIf { phase == PlaybackPhase.Buffering && !staged },
             overFilm = true,
             modifier = Modifier.align(Alignment.Center),
             label = "bufferingPlate",
@@ -960,7 +965,7 @@ private fun RestingPauseKey(
 @Composable
 private fun AnimatedVisibilityScope.TopChrome(
     deviceLabel: String?,
-    diagnostics: DiagnosticsSnapshot,
+    diagnostics: () -> DiagnosticsSnapshot,
     safeArea: PaddingValues,
     interactive: Boolean,
     transportVisible: Boolean,
@@ -968,6 +973,8 @@ private fun AnimatedVisibilityScope.TopChrome(
     endSessionFocusRequester: FocusRequester,
     scrubFocusRequester: FocusRequester,
 ) {
+    val wifiBand by remember(diagnostics) { derivedStateOf { diagnostics().wifiBand } }
+    val wifiRssiDbm by remember(diagnostics) { derivedStateOf { diagnostics().wifiRssiDbm } }
     // The top chrome arrives from beyond the panel edge and leaves on a short
     // sink toward it. The travel is parent-owned so enter and exit are one
     // vocabulary, and it is a graphicsLayer transform so nothing over the decoder
@@ -1086,17 +1093,17 @@ private fun AnimatedVisibilityScope.TopChrome(
             // inside it then SNAPS between values, because a tweened measurement is
             // a fabricated measurement. A band change dissolves inside the pill
             // rather than disposing it.
-            val band = diagnostics.wifiBand
+            val band = wifiBand
             if (band != null) {
                 TelemetryReveal(initiallyVisible = remember { chromeEntering() }) {
                     FlickSwap(target = band, label = "netPill") { b ->
                         GlassPill(
-                            text = if (diagnostics.wifiRssiDbm != 0) {
-                                stringResource(R.string.net_pill, b, diagnostics.wifiRssiDbm)
+                            text = if (wifiRssiDbm != 0) {
+                                stringResource(R.string.net_pill, b, wifiRssiDbm)
                             } else {
                                 stringResource(R.string.net_pill_band_only, b)
                             },
-                            dotColor = netHealthColor(b, diagnostics.wifiRssiDbm),
+                            dotColor = netHealthColor(b, wifiRssiDbm),
                         )
                     }
                 }
@@ -1136,15 +1143,15 @@ private fun netHealthColor(band: String?, rssiDbm: Int): Color {
 private fun AnimatedVisibilityScope.BottomChrome(
     playing: Boolean,
     phase: PlaybackPhase,
-    positionMs: Long,
+    positionMs: () -> Long,
     durationMs: Long,
-    bufferedMs: Long,
-    targetMs: Long,
+    bufferedMs: () -> Long,
+    targetMs: () -> Long,
     seeking: Boolean,
     volume: Float,
     title: String?,
     hdr: HdrType,
-    diagnostics: DiagnosticsSnapshot,
+    diagnostics: () -> DiagnosticsSnapshot,
     openPanel: PlaybackPanel,
     subtitlesOn: Boolean,
     rotationLabel: String,
@@ -1172,6 +1179,9 @@ private fun AnimatedVisibilityScope.BottomChrome(
     interactive: Boolean,
 ) {
     val primaryLive = primaryTransportLive(phase, onReplay)
+    val metricsMbps by remember(diagnostics) {
+        derivedStateOf { diagnostics().bitrateEstimateBps.takeIf { it > 0L }?.let(::formatMbps) }
+    }
     // The bar is composed by the same state change that takes away whatever held
     // focus before it — a reveal takes it off the root catcher, a panel close
     // takes it off the panel — so the entry request is retried across frames
@@ -1262,11 +1272,8 @@ private fun AnimatedVisibilityScope.BottomChrome(
                 rotationLabel = rotationLabel,
                 rotationIsAuto = rotationIsAuto,
                 rotationTurnDegrees = rotationTurnDegrees,
-                metricsSubLabel = if (diagnostics.bitrateEstimateBps > 0L) {
-                    stringResource(R.string.metrics_value_mbps, formatMbps(diagnostics.bitrateEstimateBps))
-                } else {
-                    stringResource(R.string.metrics_unavailable)
-                },
+                metricsSubLabel = metricsMbps?.let { stringResource(R.string.metrics_value_mbps, it) }
+                    ?: stringResource(R.string.metrics_unavailable),
                 onOpenPanel = onOpenPanel,
                 onBack10 = onBack10,
                 onPlayPause = onPlayPause,
@@ -1315,8 +1322,8 @@ private fun AnimatedVisibilityScope.BottomChrome(
 private fun PlaybackSidePanel(
     openPanel: PlaybackPanel,
     renderedPanel: PlaybackPanel,
-    diagnostics: DiagnosticsSnapshot,
-    throughput: ThroughputSnapshot,
+    diagnostics: () -> DiagnosticsSnapshot,
+    throughput: () -> ThroughputSnapshot,
     subtitleTracks: List<SubtitleTrackInfo>,
     subtitleSize: SubtitleSize,
     videoRotation: VideoRotation,
@@ -1413,8 +1420,8 @@ private fun PlaybackSidePanel(
                     )
 
                     PlaybackPanel.Metrics -> StreamMetricsPanel(
-                        diagnostics = diagnostics,
-                        throughput = throughput,
+                        diagnostics = diagnostics(),
+                        throughput = throughput(),
                         onDismiss = { onOpenPanel(PlaybackPanel.None) },
                         entryKey = entryKey,
                     )
@@ -1432,9 +1439,22 @@ private fun TransportHeaderRow(
     phase: PlaybackPhase,
     seeking: Boolean,
     hdr: HdrType,
-    diagnostics: DiagnosticsSnapshot,
+    diagnostics: () -> DiagnosticsSnapshot,
     chromeEntering: () -> Boolean,
 ) {
+    // Only the fields the chips are made of, so a new sample of anything else is no change.
+    val specSource by remember(diagnostics) {
+        derivedStateOf {
+            val d = diagnostics()
+            DiagnosticsSnapshot.EMPTY.copy(
+                width = d.width,
+                height = d.height,
+                videoMimeType = d.videoMimeType,
+                audioMimeType = d.audioMimeType,
+                audioChannelCount = d.audioChannelCount,
+            )
+        }
+    }
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.Bottom,
@@ -1470,7 +1490,7 @@ private fun TransportHeaderRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        val chips = specChips(diagnostics, hdr)
+        val chips = specChips(specSource, hdr)
         if (chips.isNotEmpty()) {
             // Design `flex:none` on the chip group against `min-width:0` on the
             // title: the chips measure to their own content and the weighted
@@ -1516,10 +1536,10 @@ private fun TransportHeaderRow(
  */
 @Composable
 private fun TransportScrubRow(
-    positionMs: Long,
+    positionMs: () -> Long,
     durationMs: Long,
-    bufferedMs: Long,
-    targetMs: Long,
+    bufferedMs: () -> Long,
+    targetMs: () -> Long,
     seeking: Boolean,
     playing: Boolean,
     interactive: Boolean,
@@ -1528,9 +1548,11 @@ private fun TransportScrubRow(
     upFocusRequester: FocusRequester?,
     downFocusRequester: FocusRequester,
 ) {
+    val confirmedMs = positionMs()
+    val steeredMs = targetMs()
     // While seeking the flanking timecodes read the target the user is steering
     // to; the bar itself keeps drawing the confirmed ghost behind it.
-    val shownMs = if (seeking) targetMs else positionMs
+    val shownMs = if (seeking) steeredMs else confirmedMs
     val remainingMs = (durationMs - shownMs).coerceAtLeast(0L)
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -1548,9 +1570,9 @@ private fun TransportScrubRow(
         )
         TvScrubBar(
             durationMs = durationMs,
-            confirmedMs = positionMs,
-            bufferedMs = bufferedMs,
-            targetMs = targetMs,
+            confirmedMs = confirmedMs,
+            bufferedMs = bufferedMs(),
+            targetMs = steeredMs,
             seeking = seeking,
             // Without this the bar's only gate is its 600 ms clock-stall detector,
             // which counts a seek landing while paused as the film running — so the

@@ -42,10 +42,10 @@ class PlaybackStagedTest {
                 PlaybackScreen(
                     playing = true,
                     phase = phase,
-                    positionMs = 0L,
+                    positionMs = { 0L },
                     durationMs = 120_000L,
-                    bufferedMs = 0L,
-                    targetMs = 0L,
+                    bufferedMs = { 0L },
+                    targetMs = { 0L },
                     seeking = false,
                     volume = 0.5f,
                     title = "A Film",

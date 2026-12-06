@@ -1,9 +1,11 @@
 package com.flick.receiver.ui.screens
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.FiniteAnimationSpec
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.TargetBasedAnimation
+import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.withInfiniteAnimationFrameNanos
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,12 +19,14 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
@@ -102,6 +106,59 @@ private fun Modifier.idleStage(
 /** [doorbell] is QUIET unless the line speaks for a knock (WAKING or ASKING). */
 private data class IdleLine(val label: String?, val doorbell: DoorbellFace)
 
+/**
+ * How often the idle wash's phase advances. The fastest pixel of the drift moves at most
+ * 0.59 of an 8-bit step per second — at most 224 steps between brand blue and the canvas,
+ * times the wash's 0.10 alpha, times a falloff that moves 0.26 per unit of phase, times
+ * the 34 s eased curve's peak 0.101 phase per second — so a 12 Hz step is at most 0.05 of
+ * one step, and every frame at 60 Hz redrew the full-screen shader for a fifth of that.
+ */
+internal const val IDLE_DRIFT_STEP_MS = 83L
+
+/** A longer gap between steps is a pause, which the drift resumes from rather than skips. */
+private const val IDLE_DRIFT_MAX_GAP_NANOS = 250_000_000L
+
+/**
+ * The drift's play time after a frame [frameGapNanos] past the last step, on an animator
+ * [durationScale] like the one an infinite transition honours. A gap past
+ * [IDLE_DRIFT_MAX_GAP_NANOS] counts as one step, so the bed never jumps across a pause.
+ */
+internal fun idleDriftPlayNanos(playNanos: Long, frameGapNanos: Long, durationScale: Float): Long {
+    val gap = frameGapNanos.coerceIn(0L, IDLE_DRIFT_MAX_GAP_NANOS)
+    return playNanos + if (durationScale > 0f) (gap / durationScale).toLong() else gap
+}
+
+/** [FlickMotion.idleDrift]'s phase curve, −1..1, sampled by play time. */
+internal fun idleDriftCurve(): TargetBasedAnimation<Float, AnimationVector1D> =
+    TargetBasedAnimation(FlickMotion.idleDrift(), Float.VectorConverter, -1f, 1f)
+
+/**
+ * The wash's phase on the same curve the infinite transition drew, written every
+ * [IDLE_DRIFT_STEP_MS] instead of every frame. Read only in the draw phase, so each step
+ * is one redraw of the bed and no recomposition.
+ */
+@Composable
+private fun rememberIdleDriftPhase(): State<Float> {
+    val phase = remember { mutableFloatStateOf(-1f) }
+    LaunchedEffect(Unit) {
+        val curve = idleDriftCurve()
+        var playNanos = 0L
+        // The infinite-animation frame is what lets UI tests treat this loop as the
+        // infinite transition it replaces, and it waits out a stopped window.
+        var lastFrame = withInfiniteAnimationFrameNanos { it }
+        phase.floatValue = curve.getValueFromNanos(playNanos)
+        while (true) {
+            delay(IDLE_DRIFT_STEP_MS)
+            val frame = withInfiniteAnimationFrameNanos { it }
+            val scale = coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
+            playNanos = idleDriftPlayNanos(playNanos, frame - lastFrame, scale)
+            lastFrame = frame
+            phase.floatValue = curve.getValueFromNanos(playNanos)
+        }
+    }
+    return phase
+}
+
 private val IdleDotSize = 7.dp
 private val IdleDotGap = 12.dp
 
@@ -128,16 +185,7 @@ fun IdleScreen(
     // its loop is disposed.
     val frozenPhase = remember { floatArrayOf(0f) }
     // The screen's ONE loop. Everything else here is a finite entrance.
-    val driftPhase: State<Float>? = if (reducedMotion || retained) {
-        null
-    } else {
-        rememberInfiniteTransition(label = "idleDrift").animateFloat(
-            initialValue = -1f,
-            targetValue = 1f,
-            animationSpec = FlickMotion.idleDrift(),
-            label = "idleWashPhase",
-        )
-    }
+    val driftPhase: State<Float>? = if (reducedMotion || retained) null else rememberIdleDriftPhase()
 
     val entranceSpec: FiniteAnimationSpec<Float> = FlickMotion.panelSpatial()
     val entrance = remember { Animatable(0f) }

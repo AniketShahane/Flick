@@ -27,3 +27,12 @@ HSPLcom/flick/receiver/ui/components/GlassPanelKt$*;->**(**)**
 HSPLcom/flick/receiver/ui/components/InkKt$*;->**(**)**
 # The display-mode listener is its own top-level class, not nested under DisplayCadenceKt.
 HSPLcom/flick/receiver/ui/components/DisplayModeCadence;->**(**)**
+# The snapshot zoom. FilmSnapshotsKt is the top-level PixelCopy lambda's holder.
+HSPLcom/flick/receiver/ui/components/FilmSnapshots;->**(**)**
+HSPLcom/flick/receiver/ui/components/FilmSnapshots$*;->**(**)**
+HSPLcom/flick/receiver/ui/components/FilmSnapshotsKt;->**(**)**
+HSPLcom/flick/receiver/ui/components/FilmSnapshotsKt$*;->**(**)**
+# The TV library only appears while a paired phone is reachable, which a generator run
+# cannot arrange either. `**` crosses `/` and `$`, so each line covers a whole package.
+HSPLcom/flick/receiver/ui/library/**;->**(**)**
+HSPLcom/flick/receiver/library/**;->**(**)**

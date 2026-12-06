@@ -263,8 +263,16 @@ private val loaderLock = Any()
 /** Bounded so a library of thousands of posters cannot fill a TV's small flash. */
 private const val ART_DISK_CACHE_BYTES = 64L * 1024L * 1024L
 
-/** A share of the app's memory class, below the phone's because the TV's heap is smaller. */
-private const val ART_MEMORY_SHARE = 0.15
+/**
+ * A fixed size, not a share of the memory class: under `largeHeap` Coil takes the share of
+ * `largeMemoryClass`, about 77 MB at 15 % of 512 MB, and nothing trims it while a film plays.
+ *
+ * Decoded at drawn size (density 2, ARGB_8888, never upscaled past TMDB's file): a w1280
+ * hero backdrop is 3.5 MiB, a 6-column grid poster 0.35 MiB, a Home row tile 0.33 MiB. Two
+ * screens of the densest page, 42 posters, are 15 MiB, and five heroes for the focus moving
+ * along a Home row are 17.6 MiB more.
+ */
+private const val ART_MEMORY_CACHE_BYTES = 36 * 1024 * 1024
 
 /**
  * One process-wide loader, so the memory cache survives moving between pages and a
@@ -275,7 +283,7 @@ internal fun libraryImageLoader(context: Context): ImageLoader {
     val app = context.applicationContext
     return sharedLoader ?: synchronized(loaderLock) {
         sharedLoader ?: ImageLoader.Builder(app)
-            .memoryCache { MemoryCache.Builder(app).maxSizePercent(ART_MEMORY_SHARE).build() }
+            .memoryCache { MemoryCache.Builder(app).maxSizeBytes(ART_MEMORY_CACHE_BYTES).build() }
             .diskCache {
                 DiskCache.Builder()
                     .directory(app.cacheDir.resolve("library_art"))
@@ -288,6 +296,14 @@ internal fun libraryImageLoader(context: Context): ImageLoader {
             .build()
             .also { sharedLoader = it }
     }
+}
+
+/**
+ * Drops the decoded art when a film takes the screen, whose decoder and sample buffer want
+ * the memory more. The disk cache refills it in a frame or two when the library returns.
+ */
+internal fun trimLibraryArt() {
+    sharedLoader?.memoryCache?.clear()
 }
 
 /**

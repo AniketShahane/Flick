@@ -308,10 +308,10 @@ class TvSafeAreaContainmentTest {
                 PlaybackScreen(
                     playing = true,
                     phase = PlaybackPhase.Playing,
-                    positionMs = 4_312_000L,
+                    positionMs = { 4_312_000L },
                     durationMs = 8_076_000L,
-                    bufferedMs = 4_932_000L,
-                    targetMs = 4_312_000L,
+                    bufferedMs = { 4_932_000L },
+                    targetMs = { 4_312_000L },
                     seeking = false,
                     volume = 0.6f,
                     title = "A Long Enough Film Title To Exercise Ellipsis",
@@ -324,7 +324,7 @@ class TvSafeAreaContainmentTest {
                     onForward10 = {},
                     onSetVolume = {},
                     playFocusRequester = remember { FocusRequester() },
-                    diagnostics = DiagnosticsSnapshot.EMPTY,
+                    diagnostics = { DiagnosticsSnapshot.EMPTY },
                     onEndSession = {},
                 ) { Box(Modifier.fillMaxSize()) }
             }
@@ -351,10 +351,10 @@ class TvSafeAreaContainmentTest {
                 PlaybackScreen(
                     playing = true,
                     phase = PlaybackPhase.Playing,
-                    positionMs = 4_312_000L,
+                    positionMs = { 4_312_000L },
                     durationMs = 8_076_000L,
-                    bufferedMs = 4_932_000L,
-                    targetMs = 4_312_000L,
+                    bufferedMs = { 4_932_000L },
+                    targetMs = { 4_312_000L },
                     seeking = false,
                     volume = 0.6f,
                     title = "A Long Enough Film Title To Exercise Ellipsis",
@@ -372,7 +372,7 @@ class TvSafeAreaContainmentTest {
                     onForward10 = {},
                     onSetVolume = {},
                     playFocusRequester = remember { FocusRequester() },
-                    diagnostics = DiagnosticsSnapshot.EMPTY,
+                    diagnostics = { DiagnosticsSnapshot.EMPTY },
                     onEndSession = {},
                 ) { Box(Modifier.fillMaxSize()) }
             }
