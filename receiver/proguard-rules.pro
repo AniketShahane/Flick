@@ -24,12 +24,15 @@
 -dontwarn androidx.media3.**
 -dontwarn com.google.common.**
 
-# Ktor 3 (CIO server + websockets) for the control channel. Ktor resolves
-# engines, plugin attribute keys and coroutine internals through type tokens and
-# service lookups that R8 cannot follow.
--keep class io.ktor.** { *; }
--keep class kotlinx.coroutines.** { *; }
--keepclassmembers class kotlinx.coroutines.** { volatile <fields>; }
+# Ktor 3 (CIO server + websockets) for the control channel, coroutines and
+# kotlin-reflect each ship their own R8 rules in their jars, and those cover what
+# the server reaches by name: AtomicFU field updaters (Ktor's META-INF/proguard/
+# ktor.pro, coroutines.pro) and KType tokens behind plugin attribute keys
+# (kotlin-reflect.pro). Its remaining lookups need nothing kept here: config
+# loading and module discovery run only from a config file or development mode,
+# both unused; ServiceLoader finds no ModuleParametersInjector and falls back; and
+# BlockingBridge's lookup of PollersKt falls back to Dispatchers.IO. slf4j's is
+# below.
 -dontwarn io.ktor.**
 -dontwarn kotlinx.coroutines.**
 -dontwarn kotlinx.io.**
@@ -39,19 +42,10 @@
 -keep class org.slf4j.** { *; }
 -dontwarn org.slf4j.**
 
-# ZXing renders the pairing QR. Only the core encoder is on the classpath, so its
-# j2se/AWT-facing siblings are absent by design.
--keep class com.google.zxing.** { *; }
+# ZXing renders the pairing QR through QRCodeWriter, by direct reference. Only the
+# core encoder is on the classpath, so its j2se/AWT-facing siblings are absent by
+# design.
 -dontwarn com.google.zxing.**
-
-# kotlinx-serialization. The control protocol is hand-rolled on org.json today, so
-# these rules are inert; they exist so that annotating a wire type @Serializable
-# cannot quietly produce a release build that fails to deserialize.
--keepattributes RuntimeVisibleAnnotations,AnnotationDefault
--keepclassmembers class com.flick.** { *** Companion; }
--keepclasseswithmembers class com.flick.** { kotlinx.serialization.KSerializer serializer(...); }
--keep,includedescriptorclasses class com.flick.**$$serializer { *; }
--dontwarn kotlinx.serialization.**
 
 # Annotation-only and JVM-only classpath references pulled in transitively by
 # Guava (via Media3) and Ktor. None exist on Android, and R8 fails the build on

@@ -10,15 +10,9 @@ import com.flick.receiver.util.FlickLog
 import com.flick.receiver.util.IncidentJournal
 import io.ktor.http.HttpHeaders
 import io.ktor.http.RequestConnectionPoint
-import io.ktor.server.application.install
-import io.ktor.server.cio.CIO
 import io.ktor.server.engine.EmbeddedServer
-import io.ktor.server.engine.EngineConnectorBuilder
-import io.ktor.server.engine.applicationEnvironment
-import io.ktor.server.engine.embeddedServer
 import io.ktor.server.routing.routing
 import io.ktor.server.websocket.DefaultWebSocketServerSession
-import io.ktor.server.websocket.WebSockets
 import io.ktor.server.websocket.webSocket
 import io.ktor.websocket.CloseReason
 import io.ktor.websocket.Frame
@@ -27,6 +21,7 @@ import io.ktor.websocket.readText
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.coroutineScope
@@ -231,32 +226,18 @@ class ControlServer(
      * and never as this server's own CLOSED.
      */
     suspend fun relisten(host: String, port: Int): Int = lifecycleLock.withLock {
-        revokeActive(ControlLossReason.DROPPED)
-        startLocked(host, listOf(port))
+        val closing = revokeActive(ControlLossReason.DROPPED)
+        startLocked(host, listOf(port), closing)
     }
 
-    private suspend fun startLocked(host: String, ports: List<Int>): Int {
-        stopLocked()
+    private suspend fun startLocked(host: String, ports: List<Int>, closing: Job? = null): Int {
+        stopLocked(closing)
         for (candidate in ports) {
             // Published only after startSuspend returns, but created first so the
             // routing lambda can hand a connection accepted in that window a
             // consistent host+port instead of rejecting it.
             val bound = CompletableDeferred<Pair<String, Int>>()
-            val connector = EngineConnectorBuilder()
-            connector.host = host
-            connector.port = candidate
-            val server = embeddedServer(
-                CIO,
-                environment = applicationEnvironment { },
-                configure = {
-                    connectors.add(connector)
-                    // Defaults to false in Ktor 3.1.3, so a same-port rebind throws
-                    // EADDRINUSE while a prior peer socket lingers in TIME_WAIT —
-                    // which is exactly what a durable fixed port does on every restart.
-                    reuseAddress = true
-                },
-            ) {
-                install(WebSockets) { maxFrameSize = MAX_FRAME.toLong() }
+            val server = controlEngine(host, candidate) {
                 routing {
                     webSocket("/control") { session(bound) }
                     if (library != null) webSocket("/library") { librarySession(library, bound) }
@@ -272,7 +253,7 @@ class ControlServer(
                 }
             }.getOrElse { error ->
                 FlickLog.w("bind", "start failed host=$host port=$candidate", error)
-                runCatching { withContext(NonCancellable + Dispatchers.IO) { server.stopSuspend(0, 100) } }
+                runCatching { withContext(NonCancellable + Dispatchers.IO) { server.stopControlEngine() } }
                 null
             } ?: continue
             binding = Binding(server, host, resolved)
@@ -287,19 +268,24 @@ class ControlServer(
 
     /** Non-suspending teardown for onDispose; revokes the lease now, stops the engine off-thread. */
     fun stopDetached() {
-        revokeActive(ControlLossReason.CLOSED)
-        lifecycleScope.launch { stop() }
+        val closing = revokeActive(ControlLossReason.CLOSED)
+        lifecycleScope.launch { lifecycleLock.withLock { stopLocked(closing) } }
     }
 
-    private suspend fun stopLocked() {
-        revokeActive(ControlLossReason.CLOSED)
+    /** [closing] is the close of a lease revoked just before, which the engine stop would otherwise cut off. */
+    private suspend fun stopLocked(closing: Job? = null) {
+        val close = revokeActive(ControlLossReason.CLOSED) ?: closing
         val prior = binding ?: return
         binding = null
-        withContext(NonCancellable + Dispatchers.IO) { runCatching { prior.engine.stopSuspend(300, 800) } }
+        withContext(NonCancellable + Dispatchers.IO) {
+            if (close != null) withTimeoutOrNull(CLOSE_HANDOFF_MS) { close.join() }
+            runCatching { prior.engine.stopControlEngine() }
+        }
         FlickLog.i("bind", "stopped host=${prior.host} port=${prior.port}")
     }
 
-    private fun revokeActive(reason: ControlLossReason) {
+    /** Returns the close sent to the revoked lease's socket, or null when no socket held it. */
+    private fun revokeActive(reason: ControlLossReason): Job? {
         val lost = synchronized(serverLock) {
             val prior = active
             active = null
@@ -307,7 +293,7 @@ class ControlServer(
             ownership.invalidate()?.also { notifyControlLost(it, reason, prior?.keyId) }
             prior
         }
-        lost?.let { connection ->
+        return lost?.let { connection ->
             connection.session.launch {
                 runCatching { connection.session.close(CloseReason(CloseReason.Codes.GOING_AWAY, reason.wire)) }
             }
@@ -645,7 +631,7 @@ class ControlServer(
                     lastRxMs.set(rxAtMs)
                     if (frame !is Frame.Text || !frame.fin) { closeUnsupported(); return }
                     val text = frame.readText()
-                    if (text.toByteArray(Charsets.UTF_8).size > MAX_FRAME) { closeTooBig(); return }
+                    if (text.toByteArray(Charsets.UTF_8).size > CONTROL_MAX_FRAME_BYTES) { closeTooBig(); return }
                     val objectValue = StrictJson.objectOnly(text)
                     if (objectValue == null) { rejectMalformed(connection, null, null); return }
                     val type = objectValue.string("t")?.value
@@ -725,7 +711,7 @@ class ControlServer(
         for (frame in incoming) {
             if (frame !is Frame.Text || !frame.fin) { closeUnsupported(); return null }
             val text = frame.readText()
-            if (text.toByteArray(Charsets.UTF_8).size > MAX_FRAME) { closeTooBig(); return null }
+            if (text.toByteArray(Charsets.UTF_8).size > CONTROL_MAX_FRAME_BYTES) { closeTooBig(); return null }
             val obj = StrictJson.objectOnly(text)
             if (obj == null) {
                 if (challenge != null) { emit(deniedFrame(DENIED_UNKNOWN)); return null }
@@ -1176,22 +1162,29 @@ class ControlServer(
 
     private fun DefaultWebSocketServerSession.stateFeed(connection: Connection) = launch {
         val cadence = StateFeedCadence()
-        while (isActive && generation == connection.generation) {
-            val cast = ownership.currentCast(connection.token, connection.generation)
-            if (cast != null && speaksUnprompted(connection.inheritedCast.get())) {
-                val nowMs = SystemClock.elapsedRealtime()
-                val frame = stateProvider()
-                val phase = frame.phase.wire.takeIf { it in PHASES } ?: "buffering"
-                val posMs = frame.posMs.coerceIn(0, MAX_MS)
-                val durationMs = frame.durationMs.coerceIn(0, MAX_MS)
-                val volume = frame.volume.toDouble().coerceIn(0.0, 1.0)
-                if (cadence.onTick(nowMs, cast, posMs, durationMs, frame.playing, phase, volume, connection.lastCommandAtMs.get())) {
-                    emit(connection, json(linkedMapOf("t" to "state", "v" to 2, "castId" to cast, "posMs" to posMs, "durationMs" to durationMs, "playing" to frame.playing, "bufferedMs" to frame.bufferedMs.coerceIn(0, MAX_MS), "phase" to phase, "volume" to volume, "seq" to sequence.incrementAndGet())))
+        // Each `state` frame restates the whole playback state, so a frame still waiting
+        // when a newer one is ready is worth nothing; see [LatestFrameSender].
+        val outbox = LatestFrameSender(this) { payload -> if (holdsLease(connection)) connection.emit(payload) }
+        try {
+            while (isActive && generation == connection.generation) {
+                val cast = ownership.currentCast(connection.token, connection.generation)
+                if (cast != null && speaksUnprompted(connection.inheritedCast.get())) {
+                    val nowMs = SystemClock.elapsedRealtime()
+                    val frame = stateProvider()
+                    val phase = frame.phase.wire.takeIf { it in PHASES } ?: "buffering"
+                    val posMs = frame.posMs.coerceIn(0, MAX_MS)
+                    val durationMs = frame.durationMs.coerceIn(0, MAX_MS)
+                    val volume = frame.volume.toDouble().coerceIn(0.0, 1.0)
+                    if (cadence.onTick(nowMs, cast, posMs, durationMs, frame.playing, phase, volume, connection.lastCommandAtMs.get())) {
+                        outbox.offer(json(linkedMapOf("t" to "state", "v" to 2, "castId" to cast, "posMs" to posMs, "durationMs" to durationMs, "playing" to frame.playing, "bufferedMs" to frame.bufferedMs.coerceIn(0, MAX_MS), "phase" to phase, "volume" to volume, "seq" to sequence.incrementAndGet())))
+                    }
+                } else {
+                    cadence.reset()
                 }
-            } else {
-                cadence.reset()
+                delay(STATE_TICK_MS)
             }
-            delay(STATE_TICK_MS)
+        } finally {
+            outbox.close()
         }
     }
 
@@ -1319,7 +1312,6 @@ class ControlServer(
     private fun randomId() = android.util.Base64.encodeToString(ByteArray(16).also(SecureRandom()::nextBytes), android.util.Base64.URL_SAFE or android.util.Base64.NO_PADDING or android.util.Base64.NO_WRAP)
 
     companion object {
-        private const val MAX_FRAME = 16 * 1024
         private const val MAX_MS = 604_800_000L
         private const val MAX_PREAUTH_CONNECTIONS = 4
 
