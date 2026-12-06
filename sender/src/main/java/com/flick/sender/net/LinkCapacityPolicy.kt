@@ -89,6 +89,13 @@ object LinkCapacityPolicy {
     /** Below this span a window is a moment, not a trend, and can never read Starved. */
     const val MIN_WINDOW_MS = 6_000L
 
+    /**
+     * The longest a 1 s reading may span and still be one. The sampler's ticks stop while the
+     * CPU sleeps — a cast resting through a long pause lets its wake lock go — so the first
+     * reading after waking spans the whole sleep, and its average would read as starvation.
+     */
+    const val MAX_SAMPLE_SPAN_MS = 5_000L
+
     /** TCP slow start plus the TV's opening range probes; these seconds measure neither link nor film. */
     const val WARMUP_MS = 2_000L
 
@@ -102,8 +109,8 @@ object LinkCapacityPolicy {
      * Media held ahead of the playhead below which the receiver is loading flat out, so a
      * shortfall measured against it is the link's and not the buffer's.
      *
-     * `DefaultLoadControl` loads unconditionally below its `minBufferMs` — 14.3 s on the
-     * verified TV, as low as 1 s on a small heap — and above that until the byte target is
+     * `DefaultLoadControl` loads below its `minBufferMs` — the receiver's 30 s load floor —
+     * whenever the byte target allows, and above that until the byte target is
      * reached, which `BufferBudget.protectionSecondsAt` puts at 39.5 s of media at 40 Mbps
      * and still 10.6 s at UHD Blu-ray's 128 Mbps ceiling. Five seconds is under every one
      * of those, so a buffer at its ceiling can never be read as hunger, and just above the

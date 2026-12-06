@@ -117,6 +117,11 @@ class LinkCapacityMonitor(private val clockMs: () -> Long) {
      */
     fun onSample(sample: LinkSample) {
         if (!collecting || sample.elapsedMs <= 0L) return
+        if (sample.elapsedMs > LinkCapacityPolicy.MAX_SAMPLE_SPAN_MS) {
+            // Measured across a sleep, and the window before it is no longer now either.
+            recent.clear()
+            return
+        }
         val now = clockMs()
         if (firstByteAtMs == 0L) {
             if (sample.bytes <= 0L) return

@@ -52,6 +52,28 @@ class DirectLinkEchoPolicyTest {
         assertEquals(Decision.Release(toRelease, 1), miss())
     }
 
+    /** No probe runs through a rest, so a streak on either side of one is not one outage. */
+    @Test fun aRestForgetsTheStreak() {
+        misses(toRelease - 1)
+        policy.onRestEnded()
+        assertEquals(List(toRelease - 1) { Decision.Wait }, misses(toRelease - 1))
+        assertEquals(Decision.Release(toRelease, 1), miss())
+    }
+
+    /**
+     * A verification under way when the cast rested would find its window spent by the sleep
+     * on the first probe after it; forgotten instead, a second release still needs a whole
+     * fresh streak of misses.
+     */
+    @Test fun aRestEndsAVerificationWithoutASecondRelease() {
+        misses(toRelease)
+        nowMs += 60L * 60L * 1000L
+        policy.onRestEnded()
+        assertTrue(policy.quiet)
+        assertEquals(List(toRelease - 1) { Decision.Wait }, misses(toRelease - 1))
+        assertEquals(Decision.Release(toRelease, 2), miss())
+    }
+
     /** No information: neither a miss nor an answer, and the streak survives a short run of it. */
     @Test fun anUnknownOutcomeChangesNothing() {
         misses(toRelease - 1)

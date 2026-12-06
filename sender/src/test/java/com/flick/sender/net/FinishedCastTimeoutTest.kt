@@ -28,6 +28,15 @@ class FinishedCastTimeoutTest {
         assertEquals(10 * minute, timeout)
     }
 
+    /** A TV resting in ENDED repeats it every ten seconds; that rhythm is never an outage. */
+    @Test fun aRestingTvsEndedRhythmStillExpires() {
+        assertEquals(true, gap >= 3 * RestPolicy.TV_RESTING_INTERVAL_MS)
+        val policy = FinishedCastTimeout()
+        policy.endedFrom(t0, t0 + minute)
+        policy.endedFrom(t0 + minute, t0 + timeout, stepMs = RestPolicy.TV_RESTING_INTERVAL_MS)
+        assertEquals(timeout, policy.takeExpiry("a", t0 + timeout))
+    }
+
     @Test fun noPhaseButEndedEverExpires() {
         val policy = FinishedCastTimeout()
         var atMs = t0

@@ -106,6 +106,86 @@ class TvFrameRhythmTest {
         assertFalse(rhythm.provablyHot(t0 + 2_500L))
     }
 
+    /** The resting rhythm's grace covers its interval, late by a tick, then the trip. */
+    @Test fun theRestingGraceCoversTheReceiversRestingRhythm() {
+        assertTrue(
+            TvFrameRhythm.RESTING_SYNC_GRACE_MS >
+                RestPolicy.TV_RESTING_INTERVAL_MS + RECEIVER_TICK_MS + JITTER_ALLOWANCE_MS,
+        )
+    }
+
+    /** A scrub's first touch on a TV resting in pause: its last frame up to ten seconds old is no hiccup. */
+    @Test fun aRestingFeedIsNotSyncing() {
+        settleFor(RestPolicy.TV_RESTING_AFTER_MS)
+        val last = t0 + RestPolicy.TV_RESTING_AFTER_MS
+        assertFalse(rhythm.syncing(last + 10_000L, lastConfirmedAtMs = last))
+        assertFalse(rhythm.syncing(last + TvFrameRhythm.RESTING_SYNC_GRACE_MS, lastConfirmedAtMs = last))
+        assertTrue(rhythm.syncing(last + TvFrameRhythm.RESTING_SYNC_GRACE_MS + 1L, lastConfirmedAtMs = last))
+    }
+
+    @Test fun endedRestsLikePaused() {
+        rhythm.onStateFrame(settled = true, nowMs = t0)
+        rhythm.onStateFrame(settled = true, nowMs = t0 + RestPolicy.TV_RESTING_AFTER_MS)
+        val last = t0 + RestPolicy.TV_RESTING_AFTER_MS
+        assertFalse(rhythm.syncing(last + 9_000L, lastConfirmedAtMs = last))
+    }
+
+    /** Before the TV can have slowed, a quiet feed still lights at the 1 s rhythm's grace. */
+    @Test fun aShortPauseKeepsTheSlowGrace() {
+        settleFor(30_000L)
+        val last = t0 + 30_000L
+        assertTrue(rhythm.syncing(last + 1_501L, lastConfirmedAtMs = last))
+    }
+
+    /** The phone allows for the resting rhythm a little before the TV's own switch, never after. */
+    @Test fun theRestingAllowanceLeadsTheTvsSwitch() {
+        settleFor(RestPolicy.TV_RESTING_AFTER_MS - TvFrameRhythm.RESTING_LEAD_MS)
+        val last = t0 + RestPolicy.TV_RESTING_AFTER_MS - TvFrameRhythm.RESTING_LEAD_MS
+        assertFalse(rhythm.syncing(last + 5_000L, lastConfirmedAtMs = last))
+    }
+
+    /** A command restarts the TV's sixty seconds, so frames after it are judged at the 1 s rhythm. */
+    @Test fun aCommandWakesTheRhythm() {
+        rhythm.onStateFrame(settled = true, nowMs = t0)
+        rhythm.onCommandSent(t0 + 50_000L)
+        rhythm.onStateFrame(settled = true, nowMs = t0 + 70_000L)
+        val last = t0 + 70_000L
+        assertTrue(rhythm.syncing(last + 1_501L, lastConfirmedAtMs = last))
+    }
+
+    /**
+     * A scrub that begins on a resting TV: until the TV's fast answer is due, the gap before
+     * the drag is still the resting rhythm's, and after that the tight grace takes over.
+     */
+    @Test fun aDragOnARestingTvKeepsTheRestingGraceUntilTheFastAnswerIsDue() {
+        settleFor(5L * 60L * 1000L)
+        val last = t0 + 5L * 60L * 1000L
+        val touch = last + 8_000L
+        assertFalse(rhythm.syncing(touch, lastConfirmedAtMs = last))
+        rhythm.onCommandSent(touch)
+        rhythm.onCommandSent(touch + 50L)
+        assertFalse(rhythm.syncing(touch + 300L, lastConfirmedAtMs = last))
+        // No answer by the round trip plus the tight grace is a real stall.
+        assertTrue(rhythm.syncing(touch + 651L, lastConfirmedAtMs = last))
+    }
+
+    @Test fun playingEndsTheRest() {
+        settleFor(RestPolicy.TV_RESTING_AFTER_MS)
+        rhythm.onStateFrame(settled = false, nowMs = t0 + RestPolicy.TV_RESTING_AFTER_MS + 100L)
+        val last = t0 + RestPolicy.TV_RESTING_AFTER_MS + 100L
+        assertTrue(rhythm.syncing(last + 1_501L, lastConfirmedAtMs = last))
+    }
+
+    /** Settled frames once a second from [t0] for [forMs], with no command. */
+    private fun settleFor(forMs: Long) {
+        var now = t0
+        while (now <= t0 + forMs) {
+            rhythm.onStateFrame(settled = true, nowMs = now)
+            now += 1_000L
+        }
+        rhythm.onStateFrame(settled = true, nowMs = t0 + forMs)
+    }
+
     private companion object {
         /**
          * The receiver's `StateFeedCadence.HOT_WINDOW_MS` and `COLD_INTERVAL_MS`

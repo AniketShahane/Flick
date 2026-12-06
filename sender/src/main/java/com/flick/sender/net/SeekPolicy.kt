@@ -22,10 +22,15 @@ internal object SeekPolicy {
      * TV a decoder flush and a refill from a new byte offset — so one seek per tap makes
      * the user pay for three 4K buffer fills to move thirty seconds, which is the whole
      * complaint. This is the quiet period that ends a run: comfortably past the ~250 ms
-     * cadence of deliberate repeated tapping, so an ordinary burst is never split in two,
-     * and a small fraction of the 1–4 s a 4K remux seek costs on the verified hardware, so
-     * the wait a *single* tap pays is invisible next to the refill it triggers. Nothing
-     * about the wait is silent: the head and the timecode move on the tap itself.
+     * cadence of deliberate repeated tapping, so an ordinary burst is never split in two.
+     *
+     * Only a run that opens BACKWARD waits it out before its first seek: −10 s falls
+     * outside the TV's few seconds of back buffer and refills, so the 350 ms is a small
+     * fraction of the 1–4 s that refill costs, and coalescing saves whole refills. A run
+     * that opens FORWARD lands inside the forward buffer, where there is no refill to hide
+     * the wait behind, so its first tap seeks at once and only the taps after it wait
+     * ([SkipRun]). Nothing about the wait is silent: the head and the timecode move on
+     * the tap itself.
      */
     const val QUIET_WINDOW_MS = 350L
 

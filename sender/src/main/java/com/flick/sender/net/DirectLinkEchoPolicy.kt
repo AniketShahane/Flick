@@ -151,6 +151,21 @@ internal class DirectLinkEchoPolicy {
         return Decision.Unrepaired(misses)
     }
 
+    /**
+     * The cast's locks were let go for a settled pause and are back ([CastRestBridge]). No
+     * probe ran between, so the streak and any verification on either side of the rest are
+     * not one outage — and a verification judged on the monotonic clock would find its
+     * [VERIFY_MS] spent by the sleep rather than by unanswered probes. Forgotten exactly as
+     * [UNKNOWN_RUN_TO_FORGET] forgets them; the episode's releases, the per-cast budget and
+     * the halt are kept.
+     */
+    fun onRestEnded() {
+        misses = 0
+        firstMissAtMs = 0L
+        verifying = false
+        unknownRun = 0
+    }
+
     private fun release(nowMs: Long, lastReleaseAtMs: Long): Decision {
         if (!releaseAllowed(lastReleaseAtMs, nowMs)) {
             // Mid-episode, another path's recent release is waited out, not adopted.
@@ -226,6 +241,16 @@ internal class DirectLinkEchoPolicy {
  *
  * A slow echo is usually older than that proof allows; [DirectLinkWatchPolicy.echoProofSparse]
  * is how the ping watch knows to ask for fresh ones instead.
+ *
+ * Once the cast RESTS ([CastRestBridge]: fifteen minutes paused, nothing served, nothing
+ * asked) the watch probes not at all until it wakes. The watch exists to free a one-sided
+ * link before the TV's buffer runs out or a command is lost into it; a settled pause drains
+ * no buffer, and every way out of the rest — a command, a phase other than `paused`, bytes,
+ * a lost socket — wakes the locks first, so the watch is back at the fast cadence for the
+ * moment the link matters again. Probing on through the rest would not even keep its
+ * cadence: its timers stop with the CPU. The cadence reads as slow throughout, so the ping
+ * watch holds for density rather than weighing echoes the rest never took, and the echo
+ * policy forgets its streak on the way out ([DirectLinkEchoPolicy.onRestEnded]).
  */
 internal object DirectLinkEchoCadence {
     const val IDLE_PROBE_PERIOD_MS = 5_000L

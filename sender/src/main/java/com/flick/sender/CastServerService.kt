@@ -22,7 +22,9 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaSession
 import com.flick.sender.media.CastArtwork
 import com.flick.sender.media.castArtwork
+import com.flick.sender.net.CastRestBridge
 import com.flick.sender.net.ControlProtocolV2
+import com.flick.sender.net.WakeReason
 import com.flick.sender.util.FlickLog
 import com.flick.sender.util.IncidentJournal
 import java.io.FileDescriptor
@@ -92,6 +94,11 @@ class CastServerService : Service() {
     private var lastServedAtMs = 0L
     private val resourceOwnership = GenerationResourceOwnership()
 
+    // Takes the locks back after a settled pause let them go ([CastRestBridge]). Called on
+    // the control socket's main thread, so the locks are re-taken off it: [lockGuard] can be
+    // held for seconds by a relisten draining the old engine.
+    private val onRestWake: (WakeReason) -> Unit = { reason -> serviceScope.launch { retakeLocks(reason) } }
+
     // The throughput sampler. It belongs to the service and not to a screen because the
     // only other caller of TransferTelemetry's fold is a LaunchedEffect inside the signal
     // sheet: with that sheet closed — which is nearly always — the byte counters keep
@@ -123,6 +130,7 @@ class CastServerService : Service() {
         notificationJob = mainScope.launch {
             CastTransportState.state.collect(::onTransportChanged)
         }
+        CastRestBridge.attach(onRestWake)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -284,6 +292,7 @@ class CastServerService : Service() {
             startGate.clear()
             closeAllResources()
         }
+        CastRestBridge.detach(onRestWake)
         // Released before the scope that drives it: a live platform session outliving the
         // cast is what leaves a dead transport card on the lock screen.
         notificationJob?.cancel()
@@ -427,7 +436,7 @@ class CastServerService : Service() {
         samplerJob = serviceScope.launch {
             while (isActive) {
                 delay(SAMPLE_INTERVAL_MS)
-                if (TransferTelemetry.sampleNow().bytes > 0L) onBytesServed()
+                if (TransferTelemetry.sampleNow().bytes > 0L) onBytesServed() else restIfSettled()
             }
         }
     }
@@ -500,6 +509,7 @@ class CastServerService : Service() {
             lastServedAtMs = SystemClock.elapsedRealtime()
             wakeLock?.acquire(WakeLockCeiling.TIMEOUT_MS)
             startWakeRenewal(session)
+            CastRestBridge.begin(lastServedAtMs)
         }
     }
 
@@ -538,6 +548,12 @@ class CastServerService : Service() {
         synchronized(lockGuard) {
             lastServedAtMs = SystemClock.elapsedRealtime()
             val owner = resourceOwnership.locksHolder()
+            if (owner != null) {
+                CastRestBridge.activityTaken(WakeReason.SERVING, lastServedAtMs)?.let {
+                    retakeLocksLocked(owner, it)
+                    return
+                }
+            }
             if (!WakeLockCeiling.reacquires(owned = owner != null, renewing = wakeRenewing) || owner == null) return
             if (wakeLock == null) wakeLock = newWakeLock()
             wakeLock?.acquire(WakeLockCeiling.TIMEOUT_MS)
@@ -549,12 +565,56 @@ class CastServerService : Service() {
     /** Release both locks. Safe to call when they were never acquired. */
     private fun releaseLocks() {
         synchronized(lockGuard) {
-            wakeRenewJob?.cancel()
-            wakeRenewJob = null
-            wakeRenewing = false
-            wifiLock?.let { if (it.isHeld) it.release() }
-            wakeLock?.let { if (it.isHeld) it.release() }
+            CastRestBridge.end()?.let(::journalWake)
+            releaseHeldLocksLocked()
         }
+    }
+
+    private fun releaseHeldLocksLocked() {
+        wakeRenewJob?.cancel()
+        wakeRenewJob = null
+        wakeRenewing = false
+        wifiLock?.let { if (it.isHeld) it.release() }
+        wakeLock?.let { if (it.isHeld) it.release() }
+    }
+
+    /**
+     * Let both locks go while the film sits in a settled pause ([com.flick.sender.net.RestPolicy]).
+     * The foreground service, the media server, the control and library sockets and the cast
+     * all stay exactly as they are; [CastRestBridge] takes the locks back on the first sign
+     * the phone is needed. Asked on every sampler tick that served nothing, under [lockGuard]
+     * so a wake racing it re-takes the locks only after this has let them go.
+     */
+    private fun restIfSettled() {
+        synchronized(lockGuard) {
+            if (resourceOwnership.locksHolder() == null) return
+            val pausedMs = CastRestBridge.enterIfDue(SystemClock.elapsedRealtime()) ?: return
+            releaseHeldLocksLocked()
+            FlickLog.i("cast", "locks rest pausedMs=$pausedMs")
+            IncidentJournal.record("locks_rest", "paused_ms" to pausedMs)
+        }
+    }
+
+    private fun retakeLocks(reason: WakeReason) {
+        synchronized(lockGuard) {
+            val owner = resourceOwnership.locksHolder() ?: return
+            retakeLocksLocked(owner, reason)
+        }
+    }
+
+    /** Both locks back for [owner], with the renewal a serving cast runs. Callers hold [lockGuard]. */
+    private fun retakeLocksLocked(owner: CastGeneration, reason: WakeReason) {
+        if (wifiLock == null) wifiLock = newWifiLock()
+        if (wakeLock == null) wakeLock = newWakeLock()
+        wifiLock?.let { if (!it.isHeld) it.acquire() }
+        wakeLock?.acquire(WakeLockCeiling.TIMEOUT_MS)
+        startWakeRenewal(owner)
+        journalWake(reason)
+    }
+
+    private fun journalWake(reason: WakeReason) {
+        FlickLog.i("cast", "locks wake reason=${reason.journalName}")
+        IncidentJournal.record("locks_wake", "reason" to reason.journalName)
     }
 
     // FULL_HIGH_PERF is requested, but from API 34 the platform silently treats it as

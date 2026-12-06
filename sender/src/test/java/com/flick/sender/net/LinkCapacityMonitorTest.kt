@@ -269,6 +269,37 @@ class LinkCapacityMonitorTest {
         assertEquals(LinkVerdict.Starved(STARVED_BPS, REQUIRED_BPS), monitor.verdict.value)
     }
 
+    /**
+     * A cast resting through a long pause lets its wake lock go, the sampler's ticks stop with
+     * the CPU, and the first reading after it spans the whole sleep at a trickle.
+     */
+    @Test fun aReadingThatSpansASleepNeverStarvesTheLink() {
+        monitor.beginCast(CAST_ID, REQUIRED_BPS)
+        warmUp()
+        monitor.onPlayback(frameWithReserve(PlaybackPhase.PLAYING, reserveMs = 0L))
+        repeat(7) { sample(REQUIRED_BPS) }
+
+        now += 3_600_000L
+        monitor.onSample(LinkSample(bytes = 4_000_000L, elapsedMs = 3_600_000L, inFlight = 1))
+        assertEquals(LinkVerdict.Marginal(REQUIRED_BPS, REQUIRED_BPS), monitor.verdict.value)
+
+        // The window before the sleep is gone with it: a fresh one has to fill again.
+        repeat(5) { sample(STARVED_BPS) }
+        assertEquals(LinkVerdict.Unknown, monitor.verdict.value)
+        sample(STARVED_BPS)
+        assertEquals(LinkVerdict.Starved(STARVED_BPS, REQUIRED_BPS), monitor.verdict.value)
+    }
+
+    @Test fun aReadingAtTheSpanCeilingStillCounts() {
+        monitor.beginCast(CAST_ID, REQUIRED_BPS)
+        warmUp()
+        now += LinkCapacityPolicy.MAX_SAMPLE_SPAN_MS
+        monitor.onSample(
+            LinkSample(bytes = 200_000_000L / 8L * 5L, elapsedMs = LinkCapacityPolicy.MAX_SAMPLE_SPAN_MS, inFlight = 1),
+        )
+        assertEquals(LinkVerdict.Proven(200_000_000L), monitor.verdict.value)
+    }
+
     // --- fixtures -----------------------------------------------------------
 
     /** One second of socket writes at [bps], with a transfer open across it. */

@@ -114,11 +114,13 @@ class PlaybackSession(
     // false while buffering, so a drag begun during a rebuffer would end by pausing.
     private var intendsPlaying = false
 
-    // A run of ±10s taps is one intent, so the head accumulates locally and exactly one
-    // absolute seek leaves when the tapping stops. One seek per tap made the TV flush its
-    // decoder and refill from a new byte offset for every tap — three fills to move thirty
-    // seconds, each of them the buffering face over the transport the user was reaching for.
+    // A run of ±10s taps is one intent, so the head accumulates locally and one absolute
+    // seek leaves when the tapping stops. One seek per tap made the TV flush its decoder
+    // and refill from a new byte offset for every tap — three fills to move thirty seconds,
+    // each of them the buffering face over the transport the user was reaching for. A run
+    // that opens forward also sends its first tap at once; [SkipRun] says why.
     private val skipBurst = SkipBurstTimer(scope) { commitSkipBurst() }
+    private val skipRun = SkipRun()
 
     // --- commands ----------------------------------------------------------
 
@@ -160,6 +162,7 @@ class PlaybackSession(
         // A queued seek belongs to the cast it was tapped on and must never land against
         // this one; the fresh state below drops the run's head with it.
         skipBurst.cancel()
+        skipRun.close()
         _frames.value = StateFrameStamp()
         _state.value = PlaybackUiState(
             title = safeTitle,
@@ -224,14 +227,21 @@ class PlaybackSession(
     }
 
     /**
-     * One ±10s tap. It moves the head and the timecode and nothing else — the wire waits
-     * for the tapping to stop ([SeekPolicy.QUIET_WINDOW_MS]), so the user can keep tapping
-     * to wherever they meant and pay for one refill instead of one per tap.
+     * One ±10s tap. It moves the head and the timecode at once. The tap that opens a
+     * forward run also seeks at once ([SkipRun]); every other tap waits for the tapping to
+     * stop ([SeekPolicy.QUIET_WINDOW_MS]), so the user can keep tapping to wherever they
+     * meant and pay for one refill instead of one per tap.
      */
     fun skip(deltaMs: Long) {
         val s = _state.value
         val next = SeekPolicy.skipTarget(s.targetMs, deltaMs, s.durationMs)
         _state.update { it.copy(targetMs = next, skipping = true) }
+        // With no cast to name the run waits as it always did: a seek with no castId is
+        // malformed, and the TV closes the socket on it.
+        if (castId != null) {
+            skipRun.tap(opensRun = !s.skipping, deltaMs = deltaMs, targetMs = next, scrubbing = s.scrubbing)
+                ?.let { beginSeek(it) }
+        }
         skipBurst.arm()
         haptics.tryEmit(HapticCue.CONFIRM)
     }
@@ -242,12 +252,17 @@ class PlaybackSession(
      * takes so no part of reconcile is special-cased for this path.
      *
      * The state is the authority on whether a seek is still owed: a window that elapses
-     * after a scrub, a new cast or a stop has nothing left to commit.
+     * after a scrub, a new cast or a stop has nothing left to commit. A run whose leading
+     * seek already carries the head's target sends nothing more: that seek is still the
+     * pending one (or has landed), and its reconcile is unchanged.
      */
     private fun commitSkipBurst() {
         if (!_state.value.skipping) return
         _state.update { it.copy(skipping = false) }
-        beginSeek(_state.value.targetMs)
+        val target = _state.value.targetMs
+        val owed = skipRun.owes(target)
+        skipRun.close()
+        if (owed) beginSeek(target)
     }
 
     /**
@@ -262,7 +277,8 @@ class PlaybackSession(
         // a seek for what the user experienced as one gesture. The run's seek is still owed
         // by the release, even one that never moves the head.
         skipBurst.cancel()
-        val owed = _state.value.skipping
+        val owed = _state.value.skipping && skipRun.owes(_state.value.targetMs)
+        skipRun.close()
         _state.update { it.copy(scrubbing = true, skipping = false) }
         val s = _state.value
         resetScrubGesture(s.targetMs)
@@ -340,6 +356,7 @@ class PlaybackSession(
      */
     fun seekTo(positionMs: Long) {
         skipBurst.cancel()
+        skipRun.close()
         val target = SeekPolicy.seekTarget(positionMs, _state.value.durationMs)
         _state.update { it.copy(scrubbing = false, skipping = false) }
         beginSeek(target)
@@ -491,6 +508,7 @@ class PlaybackSession(
         intendsPlaying = false
         resetScrubGesture(0L)
         skipBurst.cancel()
+        skipRun.close()
         audioDelayWalk?.cancel()
         audioDelayWalk = null
         lastSeq = -1L
@@ -553,13 +571,18 @@ class PlaybackSession(
                 // under a drag. Ahead of `seekPending` deliberately — a second run can start
                 // while an earlier seek is still outstanding, and that branch would adopt
                 // `pos` and drag the bar off the position the thumb is building. SYNCING
-                // stays down because nothing is in flight yet to be out of sync with; it
                 // reads staleness only (control-channel.md §4: healthy sync is invisible),
                 // and lastConfirmedAtMs was just stamped, so a fresh frame reads not-stale.
                 newTarget = prev.targetMs
                 newPlaying = prev.playing
                 newSyncing = control.frameRhythm.syncing(SystemClock.elapsedRealtime(), lastConfirmedAtMs)
-                reconcileNow = false
+                // A leading seek landing mid-run is settled here, because the TV plays on
+                // from it: judged only after the window, its position could have drifted
+                // past RECONCILE_MS and left the head waiting out SEEK_DEADLINE_MS. It is a
+                // reconcile only while no later tap has moved the head off it.
+                val landed = seekPending && skipRun.landedBy(pos)
+                if (landed) seekPending = false
+                reconcileNow = landed && prev.targetMs == skipRun.leadingTargetMs
             }
             seekPending -> {
                 val outstandingMs = SystemClock.elapsedRealtime() - seekPendingSinceMs

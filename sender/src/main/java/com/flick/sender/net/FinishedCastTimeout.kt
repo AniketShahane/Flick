@@ -53,7 +53,11 @@ internal class FinishedCastTimeout {
     companion object {
         const val TIMEOUT_MS = 10L * 60L * 1000L
 
-        /** The TV repeats ENDED about once a second, so a longer silence is an outage during which the film may have been replayed. */
+        /**
+         * The TV repeats ENDED about once a second, and once every
+         * [RestPolicy.TV_RESTING_INTERVAL_MS] after a minute of it, so a longer silence is an
+         * outage during which the film may have been replayed.
+         */
         const val GAP_MS = 30_000L
     }
 }
