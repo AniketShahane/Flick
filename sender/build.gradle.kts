@@ -352,12 +352,23 @@ dependencies {
     implementation("androidx.media3:media3-session:1.10.1")
 
     // Embedded LAN HTTP media server (Ktor 3.x, CIO engine — no Netty).
-    implementation("io.ktor:ktor-server-core:3.1.3")
-    implementation("io.ktor:ktor-server-cio:3.1.3")
+    //
+    // 3.4.4 is a floor, not a preference. Before it the engine's socket writer re-called
+    // write() in a tight loop whenever the kernel's send buffer was full (KTOR-9959) — the
+    // resting state of a film whose TV has buffered enough — which cost this phone a whole
+    // CPU core for the length of every cast; and its accept loop spun, uncancellable, on a
+    // listener the platform had destroyed (KTOR-9992). The version NUMBER proves nothing:
+    // 3.2.4 on Maven Central was published before the fix and still spins, and the 3.1.4
+    // and 3.3.4 the changelog names were never published there. MediaEngineBackpressureTest
+    // measures the real artifact, so a move to a release without the writer fix fails the
+    // unit tests. Nothing tests the accept-loop fix: read it in the release's own sources.
+    // What else differs from 3.1.3, and what answers it: docs/implementation.md.
+    implementation("io.ktor:ktor-server-core:3.4.4")
+    implementation("io.ktor:ktor-server-cio:3.4.4")
     // Control channel: outbound WebSocket client to the paired TV (Ktor CIO).
-    implementation("io.ktor:ktor-client-core:3.1.3")
-    implementation("io.ktor:ktor-client-cio:3.1.3")
-    implementation("io.ktor:ktor-client-websockets:3.1.3")
+    implementation("io.ktor:ktor-client-core:3.4.4")
+    implementation("io.ktor:ktor-client-cio:3.4.4")
+    implementation("io.ktor:ktor-client-websockets:3.4.4")
     // In-app pairing scanner: CameraX preview + frame analysis, decoded by ML Kit. The
     // bundled artifact — not play-services-mlkit-barcode-scanning — because the model
     // then ships in the APK and the first scan works offline, with no module download.

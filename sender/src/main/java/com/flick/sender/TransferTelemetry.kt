@@ -94,6 +94,22 @@ object TransferTelemetry {
         _stats.value = TransferStats()
     }
 
+    /**
+     * The server has stopped, so the rate is nothing, whatever the average last said.
+     *
+     * Nothing else brings the reading down in the background: the service's sampler ends
+     * with its server and a screen's fold holds while the Activity is stopped, so the last
+     * rate served would greet whoever next opened the app. The totals and the peak stand —
+     * they describe the session, not the moment.
+     */
+    @Synchronized
+    fun serverStopped() {
+        lastSampleBytes = totalBytes.get()
+        lastSampleAtMs = SystemClock.elapsedRealtime()
+        emaBitsPerSec = 0.0
+        publish()
+    }
+
     /** Hot path: one atomic add per written chunk. Called from Ktor threads. */
     fun recordBytes(count: Int) {
         if (count > 0) totalBytes.addAndGet(count.toLong())

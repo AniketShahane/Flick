@@ -61,6 +61,9 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.flick.sender.NetworkUtils
 import com.flick.sender.PairLaunchEventIds
 import com.flick.sender.R
@@ -147,11 +150,16 @@ fun ConnectScreen(controller: FlickController, onOpenWifiSettings: () -> Unit) {
     // window is measured from when the user actually began waiting.
     var hasLanAddress by remember { mutableStateOf(NetworkUtils.getSiteLocalIpv4() != null) }
     var searchElapsedMs by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            hasLanAddress = NetworkUtils.getSiteLocalIpv4() != null
-            delay(DiscoveryPollMs)
-            searchElapsedMs += DiscoveryPollMs
+    // Only while the screen can be seen: a stopped Activity keeps its composition, and the
+    // wait being measured is the user's, which stops when they leave.
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                hasLanAddress = NetworkUtils.getSiteLocalIpv4() != null
+                delay(DiscoveryPollMs)
+                searchElapsedMs += DiscoveryPollMs
+            }
         }
     }
     val discovery = discoveryFace(

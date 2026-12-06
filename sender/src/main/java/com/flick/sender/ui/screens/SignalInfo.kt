@@ -13,6 +13,9 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.flick.sender.R
 import com.flick.sender.NetworkUtils
 import com.flick.sender.TransferTelemetry
@@ -99,17 +102,21 @@ fun rememberSignalState(polling: () -> Boolean = { true }): State<SignalInfo> {
     val stats = TransferTelemetry.stats.collectAsState()
     val wifi = remember { mutableStateOf<WifiLinkInfo?>(null) }
     val currentPolling by rememberUpdatedState(polling)
-    LaunchedEffect(Unit) {
-        while (true) {
-            snapshotFlow { currentPolling() }.first { it }
-            // NOT the measurement — CastServerService owns a 1 Hz sampler for that, and it
-            // is the only fold alive while nothing is composed. This one is what brings the
-            // reading back DOWN: nothing resets the telemetry when a session ends, so with
-            // the service's sampler cancelled the last rate served would stand as the
-            // current one until the next cast called reset().
-            TransferTelemetry.refresh()
-            wifi.value = withContext(Dispatchers.IO) { NetworkUtils.getWifiLinkInfo(context) }
-            delay(2000L)
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle) {
+        // A stopped Activity keeps its composition, and a delay needs no frame: ungated,
+        // this asked the Wi-Fi service for the link every two seconds the phone was awake,
+        // for the whole of a cast and for as long afterwards as the process lived.
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                snapshotFlow { currentPolling() }.first { it }
+                // NOT the measurement — CastServerService owns a 1 Hz sampler for that, and
+                // zeroes the rate itself when its server stops; this fold holds in the
+                // background and could do neither. It only keeps a composed reading moving.
+                TransferTelemetry.refresh()
+                wifi.value = withContext(Dispatchers.IO) { NetworkUtils.getWifiLinkInfo(context) }
+                delay(2000L)
+            }
         }
     }
     return remember(stats, wifi) {

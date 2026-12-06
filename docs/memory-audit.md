@@ -1,5 +1,7 @@
 # Flick — Memory Return-to-Baseline Report
 
+> A dated record: written against Ktor CIO 3.1.3 on both apps and `engine.stop(100, 300)`. The sender has since moved to Ktor 3.4.4 and stops its engine with no grace period (`docs/implementation.md`, "A parked transfer costs nothing"). The teardown chains traced below were not re-read in the newer bytecode.
+
 ## 1. The straight answer to your worry
 
 **No memory leaks were found on either device. Nothing retains large buffers, the codec, file descriptors, threads, or locks after Stop, and nothing grows monotonically across repeated cast sessions.** The sender and receiver teardown paths were audited against the app code *and* the actual dependency bytecode (Ktor CIO 3.1.3, Media3 1.10.1 from the Gradle cache), and every release chain is real.

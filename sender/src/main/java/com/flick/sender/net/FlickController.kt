@@ -71,6 +71,7 @@ import com.flick.sender.model.CastFailure
 import com.flick.sender.model.ConnectionStatus
 import com.flick.sender.model.DiscoveredTv
 import com.flick.sender.model.MediaItem
+import com.flick.sender.model.PlaybackPhase
 import com.flick.sender.ui.prefetchFilmArt
 import com.flick.sender.model.TerminalOrigin
 import com.flick.sender.model.TvAvailability
@@ -533,6 +534,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
     private var directLinkReleasedFor: ControlClient.OutstandingPing? = null
     private var echoWatch: Job? = null
     private val echoTrust = DirectLinkEchoTrust()
+    private val finishedCast = FinishedCastTimeout()
 
     // The running echo watch's cadence, for the ping watch to weigh its proof against.
     private var echoCadence: EchoCadenceState? = null
@@ -3627,11 +3629,13 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         _startupRetryItem.value = null
         if (CastStartupPolicy.orphanedStart(_castStart.value, currentCastId)) publishCastStart(CastStartState.Idle)
     }
-    fun stopCast() {
+    fun stopCast() = stopCast(unattended = false)
+
+    private fun stopCast(unattended: Boolean) {
         endBlockWait()
         currentCastId?.let { castId ->
             control.send(ControlProtocolV2.command("stop", castId))
-            completeCastToLibrary(castId)
+            completeCastToLibrary(castId, unattended)
             // A film queued behind a liveness check must not start after the viewer said
             // stop, for the same reason as the dial below.
             if (pendingCast != null) {
@@ -3650,7 +3654,10 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         // Stop, Cancel, a new film and every terminal reach here, and each of them ends the
         // reattach with the cast it was putting back.
         if (reattachCastId == castId) endReattach()
-        if (currentCastId == castId) { directLinkWatch?.cancel(); directLinkWatch = null; echoWatch?.cancel(); echoWatch = null }
+        if (currentCastId == castId) {
+            directLinkWatch?.cancel(); directLinkWatch = null; echoWatch?.cancel(); echoWatch = null
+            finishedCast.clear()
+        }
         if (stopRemoteIfLoaded && CastCleanupPolicy.shouldSendStop(castId, loadSentCastId)) requestRemoteStop(castId)
         castGate.invalidate(castId); accepted?.cancel(); ready?.cancel(); accepted = null; ready = null
         if (loadSentCastId == castId) loadSentCastId = null
@@ -3682,7 +3689,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         }
     }
     /** Normal terminals deliberately capture their Active ownership before [cleanup] clears it. */
-    private fun completeCastToLibrary(castId: String) {
+    private fun completeCastToLibrary(castId: String, unattended: Boolean = false) {
         if (currentCastId == castId) {
             IncidentJournal.record("cast_end", "active" to ((_castStart.value as? CastStartState.Active)?.castId == castId))
         }
@@ -3692,8 +3699,10 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
             state = _castStart.value,
         )
         cleanup(castId)
-        _route.value = Route.Library
-        if (eligibleForInvitation && SupportCatalog.configured() != null && supportPromptStore.consumeIfEligible()) {
+        // An unattended end leaves any other screen alone and does not spend the one-time
+        // invitation: nobody asked for it.
+        if (!unattended || _route.value == Route.NowPlaying) _route.value = Route.Library
+        if (!unattended && eligibleForInvitation && SupportCatalog.configured() != null && supportPromptStore.consumeIfEligible()) {
             _showSupportInvitation.value = true
         }
     }
@@ -3818,6 +3827,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
                 state.phase,
             )?.let(::enqueueProgress)
             tvLibrary.onConfirmed(id, state.confirmedMs, state.durationMs, state.phase)
+            if (endFinishedCast(id, state.phase)) return
         }
         when (frame.optString("t")) {
             "loadAccepted" -> accepted?.complete(frame)
@@ -3849,6 +3859,22 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
             }
             "stopped" -> completeCastToLibrary(id)
         }
+    }
+
+    /**
+     * Runs only on a `state` frame, so a cast is never ended on old news: a line gone quiet
+     * is the reattach's to settle, and the TV may have been told to replay meanwhile. Waits
+     * while a newly picked film is queued in [pendingCast], which Stop would drop, and while
+     * a reattach is in flight, when the `stop` would not reach the TV.
+     */
+    private fun endFinishedCast(castId: String, phase: PlaybackPhase): Boolean {
+        val nowMs = SystemClock.elapsedRealtime()
+        finishedCast.onConfirmed(castId, phase, nowMs)
+        if (pendingCast != null || reattachCastId != null) return false
+        val endedMs = finishedCast.takeExpiry(castId, nowMs) ?: return false
+        IncidentJournal.record("cast_finished_timeout", "ended_ms" to endedMs)
+        stopCast(unattended = true)
+        return true
     }
     /**
      * A receiver's startup failure that a direct link released during this startup may
