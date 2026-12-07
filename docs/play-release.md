@@ -600,8 +600,12 @@ not have.
 ## 8. Uploading
 
 ```sh
-JAVA_HOME=/opt/homebrew/opt/openjdk@21 ./gradlew :sender:bundleRelease :receiver:bundleRelease
+JAVA_HOME=/opt/homebrew/opt/openjdk@21 ./gradlew -Pflick.store=play :sender:bundleRelease :receiver:bundleRelease
 ```
+
+`-Pflick.store=play` is required: Play forbids an app that updates itself or carries another
+APK, and without it the phone bundle carries the TV build and both declare the install
+permissions of the in-app TV update (see [Updating the TV from the phone](implementation.md#updating-the-tv-from-the-phone)).
 
 ```
 sender/build/outputs/bundle/release/sender-release.aab      (20 MB)
@@ -624,7 +628,7 @@ The production-access questionnaire asks what feedback testers gave and what you
 changed because of it. Keep notes during the 14 days — a thin answer is a common
 reason to be sent back.
 
-Every later upload needs a higher `versionCode`. Bump it in both modules' `build.gradle.kts`.
+Every later upload needs a higher `versionCode`. Both modules take it from the commit count of `HEAD`, so a bundle built from a later commit of `main` is already higher; never upload from a branch or a shallow clone.
 
 ---
 
