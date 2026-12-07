@@ -44,7 +44,14 @@ internal object SeekPolicy {
 
     /** Whether a seek handed to the wire at [lastSeekAtMs] (0: none yet) is too recent at [nowMs] to lead. */
     fun seekedRecently(lastSeekAtMs: Long, nowMs: Long): Boolean =
-        lastSeekAtMs > 0L && nowMs - lastSeekAtMs < LEADING_SEEK_SPACING_MS
+        spacingLeftMs(lastSeekAtMs, nowMs) > 0L
+
+    /**
+     * How much longer a run's own seek must wait at [nowMs] to keep [LEADING_SEEK_SPACING_MS]
+     * behind the seek handed to the wire at [lastSeekAtMs] (0: none yet); 0 when it may go.
+     */
+    fun spacingLeftMs(lastSeekAtMs: Long, nowMs: Long): Long =
+        if (lastSeekAtMs <= 0L) 0L else (LEADING_SEEK_SPACING_MS - (nowMs - lastSeekAtMs)).coerceAtLeast(0L)
 
     /** How near the ghost has to get to the head to count as having arrived. */
     const val RECONCILE_MS = 400L

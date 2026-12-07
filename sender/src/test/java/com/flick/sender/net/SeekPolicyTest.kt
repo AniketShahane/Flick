@@ -51,6 +51,24 @@ class SeekPolicyTest {
         assertEquals(0L, SeekPolicy.skipTarget(5_000L, -10_000L, durationMs = 0L))
     }
 
+    // --- spacing behind the last seek ---------------------------------------
+
+    @Test fun withNoSeekYetNothingWaits() {
+        assertEquals(0L, SeekPolicy.spacingLeftMs(lastSeekAtMs = 0L, nowMs = 10_000L))
+    }
+
+    @Test fun aSeekJustSentHoldsTheNextForTheRestOfTheSpacing() {
+        assertEquals(500L, SeekPolicy.spacingLeftMs(lastSeekAtMs = 10_000L, nowMs = 10_000L))
+        assertEquals(150L, SeekPolicy.spacingLeftMs(lastSeekAtMs = 10_000L, nowMs = 10_350L))
+        assertEquals(true, SeekPolicy.seekedRecently(lastSeekAtMs = 10_000L, nowMs = 10_350L))
+    }
+
+    @Test fun onceTheSpacingHasPassedNothingWaits() {
+        assertEquals(0L, SeekPolicy.spacingLeftMs(lastSeekAtMs = 10_000L, nowMs = 10_500L))
+        assertEquals(0L, SeekPolicy.spacingLeftMs(lastSeekAtMs = 10_000L, nowMs = 60_000L))
+        assertEquals(false, SeekPolicy.seekedRecently(lastSeekAtMs = 10_000L, nowMs = 10_500L))
+    }
+
     // --- where a scrubber landing lands -------------------------------------
 
     @Test fun aScrubberLandingIsTakenAsGiven() {

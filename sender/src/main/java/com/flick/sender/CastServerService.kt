@@ -600,10 +600,12 @@ class CastServerService : Service() {
         synchronized(lockGuard) {
             if (resourceOwnership.locksHolder() == null) return
             val pausedMs = CastRestBridge.enterIfDue(SystemClock.elapsedRealtime()) ?: return
+            // Armed while the CPU lock is still held: once it goes, the phone may sleep
+            // before the alarm is set, and a TV gone quiet sends no frame to set it.
+            armRestWatchdog()
             releaseHeldLocksLocked()
             FlickLog.i("cast", "locks rest pausedMs=$pausedMs")
             IncidentJournal.record("locks_rest", "paused_ms" to pausedMs)
-            armRestWatchdog()
         }
     }
 

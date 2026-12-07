@@ -39,6 +39,57 @@ class SkipBurstTimerTest {
         assertFalse(burst.armed)
     }
 
+    /**
+     * A forward run's leading seek went out on its first tap; a second tap 80 ms later owes a
+     * trailing seek. Modelled as [PlaybackSession.commitSkipBurst] does it: a commit with the
+     * seek spacing not yet spent re-arms for what is left of it instead of sending.
+     */
+    @Test fun aTrailingSeekKeepsTheSpacingBehindTheLeadingOne() = runTest {
+        var lastSeekAtMs = 0L
+        val seeks = mutableListOf<Long>()
+        lateinit var burst: SkipBurstTimer
+        burst = SkipBurstTimer(backgroundScope) {
+            val leftMs = SeekPolicy.spacingLeftMs(lastSeekAtMs, testScheduler.currentTime)
+            if (leftMs > 0L) burst.arm(leftMs) else seeks += testScheduler.currentTime
+        }
+        advanceTimeBy(1_000L)
+        lastSeekAtMs = testScheduler.currentTime // the leading seek
+        burst.arm()
+        advanceTimeBy(80L)
+        burst.arm()
+
+        letTheWindowElapse()
+        assertEquals(emptyList<Long>(), seeks)
+        assertTrue(burst.armed)
+
+        advanceTimeBy(SeekPolicy.LEADING_SEEK_SPACING_MS)
+        runCurrent()
+        assertEquals(listOf(lastSeekAtMs + SeekPolicy.LEADING_SEEK_SPACING_MS), seeks)
+        assertFalse(burst.armed)
+    }
+
+    /** Leaving the screen spends the run at once, but not inside the spacing. */
+    @Test fun committingNowInsideTheSpacingWaitsOnlyForWhatIsLeft() = runTest {
+        var lastSeekAtMs = 0L
+        val seeks = mutableListOf<Long>()
+        lateinit var burst: SkipBurstTimer
+        burst = SkipBurstTimer(backgroundScope) {
+            val leftMs = SeekPolicy.spacingLeftMs(lastSeekAtMs, testScheduler.currentTime)
+            if (leftMs > 0L) burst.arm(leftMs) else seeks += testScheduler.currentTime
+        }
+        advanceTimeBy(1_000L)
+        lastSeekAtMs = testScheduler.currentTime
+        burst.arm()
+        advanceTimeBy(180L)
+        burst.commitNow()
+        runCurrent()
+        assertEquals(emptyList<Long>(), seeks)
+
+        advanceTimeBy(SeekPolicy.LEADING_SEEK_SPACING_MS - 180L)
+        runCurrent()
+        assertEquals(listOf(lastSeekAtMs + SeekPolicy.LEADING_SEEK_SPACING_MS), seeks)
+    }
+
     @Test fun aSingleTapStillSeeks() = runTest {
         val seeks = mutableListOf<Long>()
         val burst = SkipBurstTimer(backgroundScope) { seeks += 610_000L }

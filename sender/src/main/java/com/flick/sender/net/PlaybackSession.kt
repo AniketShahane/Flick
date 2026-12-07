@@ -267,6 +267,14 @@ class PlaybackSession(
      */
     private fun commitSkipBurst() {
         if (!_state.value.skipping) return
+        // The TV reads two seeks inside its drag window as a drag and freezes the picture to
+        // scrub, so the run's seek keeps the same spacing behind the last one a leading seek
+        // keeps. This also holds the commit a screen leaving spends, which the session outlives.
+        val spacingLeftMs = SeekPolicy.spacingLeftMs(lastWireSeekAtMs, SystemClock.elapsedRealtime())
+        if (spacingLeftMs > 0L && skipRun.owes(_state.value.targetMs)) {
+            skipBurst.arm(spacingLeftMs)
+            return
+        }
         _state.update { it.copy(skipping = false) }
         val target = _state.value.targetMs
         val owed = skipRun.owes(target)
@@ -278,6 +286,7 @@ class PlaybackSession(
      * Land a run that is still accumulating, now. The remote spends this when it leaves the
      * screen: those taps were already paid out on a head the user watched move, so the seek
      * is owed either way — this only keeps it from arriving after the screen it was made on.
+     * A seek that went out moments ago still holds it for the rest of the spacing.
      */
     fun commitPendingSkip() = skipBurst.commitNow()
 

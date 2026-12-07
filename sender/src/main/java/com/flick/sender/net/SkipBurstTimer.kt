@@ -27,11 +27,14 @@ internal class SkipBurstTimer(
     /** Whether a commit is still queued. */
     val armed: Boolean get() = job?.isActive == true
 
-    /** Register a tap: restart the window, discarding the one the previous tap armed. */
-    fun arm() {
+    /**
+     * Register a tap: restart the window, discarding the one the previous tap armed. A
+     * shorter [delayMs] holds a commit that is due back only until the seek spacing allows it.
+     */
+    fun arm(delayMs: Long = windowMs) {
         job?.cancel()
         job = scope.launch {
-            delay(windowMs)
+            delay(delayMs)
             onCommit()
         }
     }
