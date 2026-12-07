@@ -164,6 +164,37 @@ class CastRestTest {
         assertNull(rest.onActivity(WakeReason.COMMAND, at + 2L))
     }
 
+    @Test fun theWatchdogAllowsThreeMissedRestingFrames() {
+        assertEquals(30_000L, RestPolicy.TV_QUIET_AFTER_MS)
+        assertEquals("tv_quiet", WakeReason.TV_QUIET.journalName)
+    }
+
+    @Test fun aQuietTvWakesARest() {
+        val at = enterRest()
+        assertEquals(WakeReason.TV_QUIET, rest.onTvQuiet(at + RestPolicy.TV_QUIET_AFTER_MS))
+        assertFalse(rest.resting)
+        // The wake counts as activity: the fifteen minutes start again from it.
+        pausedFrames(from = at, untilMs = at + RestPolicy.TV_QUIET_AFTER_MS + 14L * minute)
+        assertNull(rest.enterIfDue(at + RestPolicy.TV_QUIET_AFTER_MS + 14L * minute))
+    }
+
+    /** An alarm that outlived its rest neither wakes nor pushes the next rest back. */
+    @Test fun aQuietTvIsNothingWhenNotResting() {
+        assertNull(rest.onTvQuiet(t0))
+        assertFalse(rest.active)
+
+        rest.begin(t0)
+        pausedFrames(from = t0, untilMs = t0 + 10L * minute)
+        assertNull(rest.onTvQuiet(t0 + 10L * minute))
+        assertFalse(rest.resting)
+        pausedFrames(from = t0 + 10L * minute, untilMs = t0 + 15L * minute)
+        assertEquals(15L * minute, rest.enterIfDue(t0 + 15L * minute))
+
+        assertEquals(WakeReason.COMMAND, rest.onActivity(WakeReason.COMMAND, t0 + 16L * minute))
+        assertNull(rest.onTvQuiet(t0 + 16L * minute + 1L))
+        assertFalse(rest.resting)
+    }
+
     @Test fun aNewCastStartsAwake() {
         enterRest()
         rest.begin(t0 + 90L * minute)

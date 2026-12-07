@@ -129,6 +129,12 @@
             android:name=".library.ConnectPromptReceiver"
             android:exported="false" />
 
+        <!-- The rest watchdog's alarm (RestWatchdogReceiver). Reached only through this
+             app's own immutable PendingIntent, by explicit component. -->
+        <receiver
+            android:name=".RestWatchdogReceiver"
+            android:exported="false" />
+
         <!-- ML Kit's own startup provider, merged in from com.google.mlkit:common, would
              initialise ML Kit at every process start, including the ones a TV knock or a
              reboot makes with no screen. The QR scanner initialises it itself, just before

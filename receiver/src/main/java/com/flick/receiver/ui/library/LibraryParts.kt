@@ -1,5 +1,6 @@
 package com.flick.receiver.ui.library
 
+import android.content.ComponentCallbacks2
 import android.content.Context
 import androidx.annotation.PluralsRes
 import androidx.compose.foundation.Image
@@ -299,11 +300,17 @@ internal fun libraryImageLoader(context: Context): ImageLoader {
 }
 
 /**
- * Drops the decoded art when a film takes the screen, whose decoder and sample buffer want
- * the memory more. The disk cache refills it in a frame or two when the library returns.
+ * Halves the decoded art when a film takes the screen, whose decoder and sample buffer want
+ * the memory more. The most recently drawn half stays decoded, so the rail returns without
+ * re-decoding every visible picture; the rest refills from the disk cache.
+ *
+ * Coil 2.x trims the strong cache to half its current size only for levels from
+ * TRIM_MEMORY_RUNNING_LOW up to but not including TRIM_MEMORY_UI_HIDDEN; UI_HIDDEN leaves it
+ * untouched and BACKGROUND and above clear it.
  */
+@Suppress("DEPRECATION")
 internal fun trimLibraryArt() {
-    sharedLoader?.memoryCache?.clear()
+    sharedLoader?.memoryCache?.trimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
 }
 
 /**

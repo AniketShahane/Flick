@@ -40,6 +40,14 @@ internal object RestPolicy {
     const val PAUSED_REPORT_FRESH_MS = 3L * TV_RESTING_INTERVAL_MS
 
     /**
+     * How long a resting cast may go without a TV frame before the rest watchdog wakes the
+     * phone ([com.flick.sender.RestWatchdogReceiver]): three missed resting frames. The
+     * phone's own timers do not run while it sleeps, and the TV holds an orphaned paused
+     * cast only ten minutes, so a broken path must be noticed well inside that.
+     */
+    const val TV_QUIET_AFTER_MS = 3L * TV_RESTING_INTERVAL_MS
+
+    /**
      * Whether the locks may go at [nowMs]. [pausedSinceMs] is when the TV's reports entered
      * an unbroken run of `paused` (0: not paused), [lastPausedAtMs] the newest of them, and
      * [lastActivityAtMs] the newest phone command, served video byte, library request or
@@ -62,6 +70,9 @@ internal enum class WakeReason(val journalName: String) {
     LINK("link"),
     CONTROL_LOST("control_lost"),
     CAST_ENDED("cast_ended"),
+
+    /** The TV's resting feed went quiet while the phone slept. */
+    TV_QUIET("tv_quiet"),
 }
 
 /**
@@ -120,6 +131,16 @@ internal class CastRest {
     }
 
     /**
+     * The rest watchdog fired at [nowMs]: no TV frame re-armed it in time. A wake like
+     * [onActivity] while resting; nothing at all otherwise, since an alarm that outlived its
+     * rest says nothing about the cast and must not push the next rest back.
+     */
+    fun onTvQuiet(nowMs: Long): WakeReason? {
+        if (!active || !resting) return null
+        return onActivity(WakeReason.TV_QUIET, nowMs)
+    }
+
+    /**
      * Enter the rest if it is due at [nowMs], answering how long the TV has reported
      * `paused`; null when it is not due or is already entered.
      */
@@ -144,7 +165,9 @@ internal class CastRest {
  *
  * Inert until the service [begin]s a cast, so nothing seen before a cast holds its locks
  * can put one to rest. The wake listener is called outside this object's lock, on the
- * caller's thread, and only on the transition out of a rest.
+ * caller's thread, and only on the transition out of a rest. The resting-frame listener is
+ * called the same way for each TV frame that leaves the cast resting, so the service can
+ * push its rest watchdog back.
  */
 internal object CastRestBridge {
     private val rest = CastRest()
@@ -152,17 +175,24 @@ internal object CastRestBridge {
     @Volatile
     private var listener: ((WakeReason) -> Unit)? = null
 
+    @Volatile
+    private var restingFrameListener: (() -> Unit)? = null
+
     private val _resting = MutableStateFlow(false)
 
     /** True while the locks are let go; for anything that should rest with them. */
     val resting: StateFlow<Boolean> = _resting.asStateFlow()
 
-    fun attach(onWake: (WakeReason) -> Unit) {
+    fun attach(onWake: (WakeReason) -> Unit, onRestingFrame: (() -> Unit)? = null) {
+        restingFrameListener = onRestingFrame
         listener = onWake
     }
 
     fun detach(onWake: (WakeReason) -> Unit) {
-        if (listener === onWake) listener = null
+        if (listener === onWake) {
+            listener = null
+            restingFrameListener = null
+        }
     }
 
     fun begin(nowMs: Long) = synchronized(rest) {
@@ -176,8 +206,21 @@ internal object CastRestBridge {
     }
 
     /** One `state` frame's phase, as the wire spells it. */
-    fun tvPhase(phase: String, nowMs: Long) =
-        dispatch(synchronized(rest) { rest.onTvPhase(phase == PAUSED, nowMs).also(::published) })
+    fun tvPhase(phase: String, nowMs: Long) {
+        var stillResting = false
+        val woke = synchronized(rest) {
+            rest.onTvPhase(phase == PAUSED, nowMs).also {
+                published(it)
+                stillResting = rest.resting
+            }
+        }
+        dispatch(woke)
+        if (stillResting) restingFrameListener?.invoke()
+    }
+
+    /** The rest watchdog fired; see [CastRest.onTvQuiet]. */
+    fun tvQuiet(nowMs: Long) =
+        dispatch(synchronized(rest) { rest.onTvQuiet(nowMs).also(::published) })
 
     /** A command other than `ping` was handed to the control socket. */
     fun command(nowMs: Long) = activity(WakeReason.COMMAND, nowMs)

@@ -259,8 +259,8 @@ android {
             // ships it for four ABIs, stored uncompressed at minSdk 26: about 12 MB of x86 and
             // x86_64 no phone runs. Release only, so debug still installs on an x86_64
             // emulator; `benchmark` and the plugin's `nonMinifiedRelease` / `benchmarkRelease`
-            // copy this through `initWith`. A Play bundle is split per ABI by the store anyway,
-            // so this shrinks the sideloaded APK and changes nothing a store user downloads.
+            // copy this through `initWith`. The filter applies to a Play bundle too, so a
+            // bundle built from here would also leave out x86 and x86_64 devices.
             ndk {
                 abiFilters += listOf("arm64-v8a", "armeabi-v7a")
             }

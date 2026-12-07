@@ -34,6 +34,18 @@ internal object SeekPolicy {
      */
     const val QUIET_WINDOW_MS = 350L
 
+    /**
+     * How long after any seek this session put on the wire a forward run's leading seek
+     * waits instead of going out at once. The TV reads two phone seeks within its 250 ms
+     * drag window as a drag on the progress bar and freezes the picture to scrub; two of
+     * those windows keep Wi-Fi jitter from squeezing the pair into one.
+     */
+    const val LEADING_SEEK_SPACING_MS = 500L
+
+    /** Whether a seek handed to the wire at [lastSeekAtMs] (0: none yet) is too recent at [nowMs] to lead. */
+    fun seekedRecently(lastSeekAtMs: Long, nowMs: Long): Boolean =
+        lastSeekAtMs > 0L && nowMs - lastSeekAtMs < LEADING_SEEK_SPACING_MS
+
     /** How near the ghost has to get to the head to count as having arrived. */
     const val RECONCILE_MS = 400L
 

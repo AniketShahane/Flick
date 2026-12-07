@@ -126,10 +126,84 @@ class SkipRunTest {
 
         taps.tap(+10_000L)
         letTheWindowElapse()
+        letTheSpacingElapse()
         taps.tap(+10_000L)
         runCurrent()
 
         assertEquals(listOf(610_000L, 620_000L), taps.seeks.map { it.second })
+        assertEquals(taps.seeks[1].first, currentTime)
+    }
+
+    /** The TV reads two seeks inside its drag window as a drag, so a run never leads right after one. */
+    @Test fun aForwardTapRightAfterATrailingSeekWaitsTheWindowOut() = runTest {
+        val taps = Taps(backgroundScope) { currentTime }
+
+        taps.tap(-10_000L)
+        letTheWindowElapse()
+        val trailedAt = taps.seeks.single().first
+        advanceTimeBy(100L)
+        taps.tap(+10_000L)
+        runCurrent()
+        assertEquals(1, taps.seeks.size)
+
+        letTheWindowElapse()
+
+        assertEquals(listOf(590_000L, 600_000L), taps.seeks.map { it.second })
+        assertTrue(taps.seeks[1].first - trailedAt >= SeekPolicy.QUIET_WINDOW_MS)
+    }
+
+    @Test fun aForwardTapRightAfterAnotherSeekDoesNotLead() = runTest {
+        val taps = Taps(backgroundScope) { currentTime }
+
+        taps.otherSeek(300_000L)
+        advanceTimeBy(SeekPolicy.LEADING_SEEK_SPACING_MS - 2L)
+        taps.tap(+10_000L)
+        runCurrent()
+        assertEquals(listOf(300_000L), taps.seeks.map { it.second })
+
+        letTheWindowElapse()
+        assertEquals(listOf(300_000L, 310_000L), taps.seeks.map { it.second })
+    }
+
+    @Test fun aForwardTapOnceTheSpacingHasPassedLeads() = runTest {
+        val taps = Taps(backgroundScope) { currentTime }
+
+        taps.otherSeek(300_000L)
+        advanceTimeBy(SeekPolicy.LEADING_SEEK_SPACING_MS)
+        taps.tap(+10_000L)
+        runCurrent()
+
+        assertEquals(listOf(0L to 300_000L, SeekPolicy.LEADING_SEEK_SPACING_MS to 310_000L), taps.seeks)
+    }
+
+    @Test fun backTapsAfterASeekStillWaitTheWindowOut() = runTest {
+        val taps = Taps(backgroundScope) { currentTime }
+
+        taps.otherSeek(300_000L)
+        advanceTimeBy(100L)
+        taps.tap(-10_000L)
+        advanceTimeBy(SeekPolicy.QUIET_WINDOW_MS - 1L)
+        runCurrent()
+        assertEquals(1, taps.seeks.size)
+
+        advanceTimeBy(2L)
+        runCurrent()
+        assertEquals(listOf(300_000L, 290_000L), taps.seeks.map { it.second })
+    }
+
+    @Test fun theSpacingIsTwoOfTheTvsDragWindows() {
+        // receiver ScrubCadence.DRAG_WINDOW_MS, mirrored because the two apps share no code.
+        assertEquals(2L * 250L, SeekPolicy.LEADING_SEEK_SPACING_MS)
+        assertFalse(SeekPolicy.seekedRecently(lastSeekAtMs = 0L, nowMs = 100L))
+        assertTrue(SeekPolicy.seekedRecently(lastSeekAtMs = 1_000L, nowMs = 1_499L))
+        assertFalse(SeekPolicy.seekedRecently(lastSeekAtMs = 1_000L, nowMs = 1_500L))
+    }
+
+    @Test fun aRecentSeekKeepsTheRunFromLeadingButItStillOwesTheSeek() {
+        val run = SkipRun()
+        assertNull(run.tap(opensRun = true, deltaMs = 10_000L, targetMs = 610_000L, scrubbing = false, seekedRecently = true))
+        assertNull(run.leadingTargetMs)
+        assertTrue(run.owes(610_000L))
     }
 
     @Test fun aTapUnderADragNeverLeads() = runTest {
@@ -181,6 +255,7 @@ class SkipRunTest {
         taps.newCast(startMs = 0L)
         letTheWindowElapse()
         assertEquals(listOf(610_000L), taps.seeks.map { it.second })
+        letTheSpacingElapse()
 
         taps.tap(+10_000L)
         runCurrent()
@@ -190,7 +265,7 @@ class SkipRunTest {
 
     @Test fun theLeadingSeekLandsOnceWithinReconcileAndNotOnTheBufferingFromPosition() {
         val run = SkipRun()
-        run.tap(opensRun = true, deltaMs = 10_000L, targetMs = 610_000L, scrubbing = false)
+        run.tap(opensRun = true, deltaMs = 10_000L, targetMs = 610_000L, scrubbing = false, seekedRecently = false)
 
         // A BUFFERING frame still carries the position the TV is seeking FROM.
         assertFalse(run.landedBy(600_000L))
@@ -202,7 +277,7 @@ class SkipRunTest {
 
     @Test fun aBackRunHasNoLeadingSeekToLand() {
         val run = SkipRun()
-        assertNull(run.tap(opensRun = true, deltaMs = -10_000L, targetMs = 590_000L, scrubbing = false))
+        assertNull(run.tap(opensRun = true, deltaMs = -10_000L, targetMs = 590_000L, scrubbing = false, seekedRecently = false))
 
         assertFalse(run.landedBy(590_000L))
         assertTrue(run.owes(590_000L))
@@ -210,19 +285,24 @@ class SkipRunTest {
 
     @Test fun aTapThatDoesNotOpenARunNeverLeadsOrReplacesTheLeadingTarget() {
         val run = SkipRun()
-        run.tap(opensRun = true, deltaMs = 10_000L, targetMs = 610_000L, scrubbing = false)
+        run.tap(opensRun = true, deltaMs = 10_000L, targetMs = 610_000L, scrubbing = false, seekedRecently = false)
 
-        assertNull(run.tap(opensRun = false, deltaMs = 10_000L, targetMs = 620_000L, scrubbing = false))
+        assertNull(run.tap(opensRun = false, deltaMs = 10_000L, targetMs = 620_000L, scrubbing = false, seekedRecently = false))
         assertEquals(610_000L, run.leadingTargetMs)
     }
 
     @Test fun closingTheRunForgetsTheLeadingSeek() {
         val run = SkipRun()
-        run.tap(opensRun = true, deltaMs = 10_000L, targetMs = 610_000L, scrubbing = false)
+        run.tap(opensRun = true, deltaMs = 10_000L, targetMs = 610_000L, scrubbing = false, seekedRecently = false)
         run.close()
 
         assertNull(run.leadingTargetMs)
         assertFalse(run.landedBy(610_000L))
+    }
+
+    private fun TestScope.letTheSpacingElapse() {
+        advanceTimeBy(SeekPolicy.LEADING_SEEK_SPACING_MS + 1L)
+        runCurrent()
     }
 
     private fun TestScope.letTheWindowElapse() {
@@ -236,6 +316,7 @@ class SkipRunTest {
         var skipping = false
         var scrubbing = false
         val seeks = mutableListOf<Pair<Long, Long>>()
+        private var lastSeekAtMs = 0L
         private val run = SkipRun()
         private val burst = SkipBurstTimer(scope) { commit() }
 
@@ -243,8 +324,24 @@ class SkipRunTest {
             val opens = !skipping
             head = SeekPolicy.skipTarget(head, deltaMs, DURATION_MS)
             skipping = true
-            run.tap(opens, deltaMs, head, scrubbing)?.let { seeks += clock() to it }
+            val recent = SeekPolicy.seekedRecently(lastSeekAtMs, clock() + EPOCH_MS)
+            run.tap(opens, deltaMs, head, scrubbing, recent)?.let { send(it) }
             burst.arm()
+        }
+
+        /** A seek from another path: a drag's move or release, or a one-shot seek. */
+        fun otherSeek(targetMs: Long) {
+            burst.cancel()
+            run.close()
+            skipping = false
+            head = targetMs
+            send(targetMs)
+        }
+
+        private fun send(targetMs: Long) {
+            // The virtual clock starts at 0, which the policy reads as "no seek yet".
+            lastSeekAtMs = clock() + EPOCH_MS
+            seeks += clock() to targetMs
         }
 
         /** Returns whether the release owes the TV the run's seek. */
@@ -270,11 +367,12 @@ class SkipRunTest {
             skipping = false
             val owed = run.owes(head)
             run.close()
-            if (owed) seeks += clock() to head
+            if (owed) send(head)
         }
     }
 
     private companion object {
         const val DURATION_MS = 7_200_000L
+        const val EPOCH_MS = 1_000_000L
     }
 }

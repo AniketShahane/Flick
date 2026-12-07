@@ -14,6 +14,8 @@ class CastRestBridgeTest {
 
     private val woke = mutableListOf<WakeReason>()
     private val listener: (WakeReason) -> Unit = { woke += it }
+    private var restingFrames = 0
+    private val onRestingFrame: () -> Unit = { restingFrames++ }
     private val t0 = 50_000_000L
     private val minute = 60_000L
 
@@ -23,7 +25,7 @@ class CastRestBridgeTest {
 
     @Before fun attach() {
         CastRestBridge.end()
-        CastRestBridge.attach(listener)
+        CastRestBridge.attach(listener, onRestingFrame)
     }
 
     @After fun detach() {
@@ -69,8 +71,40 @@ class CastRestBridgeTest {
     @Test fun aDetachedListenerHearsNothing() {
         CastRestBridge.detach(listener)
         rest()
-        CastRestBridge.command(t0 + 16L * minute)
+        CastRestBridge.tvPhase("paused", t0 + 16L * minute)
+        CastRestBridge.command(t0 + 16L * minute + 1L)
         assertTrue(woke.isEmpty())
+        assertEquals(0, restingFrames)
+    }
+
+    @Test fun aQuietTvWakesOnlyARest() {
+        CastRestBridge.tvQuiet(t0)
+        rest()
+        CastRestBridge.tvQuiet(t0 + 16L * minute)
+        assertEquals(listOf(WakeReason.TV_QUIET), woke)
+        assertFalse(CastRestBridge.resting.value)
+        CastRestBridge.tvQuiet(t0 + 16L * minute + 1L)
+        assertEquals(listOf(WakeReason.TV_QUIET), woke)
+    }
+
+    /** Only frames that leave the cast resting re-arm the watchdog. */
+    @Test fun pausedFramesDuringARestAreReported() {
+        rest()
+        assertEquals(0, restingFrames)
+        CastRestBridge.tvPhase("paused", t0 + 15L * minute + 10_000L)
+        CastRestBridge.tvPhase("paused", t0 + 15L * minute + 20_000L)
+        assertEquals(2, restingFrames)
+
+        CastRestBridge.command(t0 + 16L * minute)
+        CastRestBridge.tvPhase("paused", t0 + 16L * minute + 10_000L)
+        assertEquals(2, restingFrames)
+    }
+
+    @Test fun aPlayingFrameDuringARestWakesWithoutReArming() {
+        rest()
+        CastRestBridge.tvPhase("playing", t0 + 15L * minute + 10_000L)
+        assertEquals(listOf(WakeReason.TV_PHASE), woke)
+        assertEquals(0, restingFrames)
     }
 
     @Test fun endingARestingCastAnswersCastEnded() {

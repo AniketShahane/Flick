@@ -98,6 +98,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
@@ -2045,6 +2046,12 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
 
     private var filmArtJob: Job? = null
 
+    // Whether the newest walk ran to its end; a cancelled or failed one leaves this false so
+    // an unchanged re-read can run it again. Main thread only. [filmArtWalk] numbers the walks,
+    // so an older one cannot vouch for the walk that replaced it.
+    private var filmArtWalked = false
+    private var filmArtWalk = 0
+
     /**
      * Every load that changed the library re-runs it, so a film added since last time gets its
      * art before it is seen. Off the main thread: [scope] is Main.immediate, and the walk parses
@@ -2053,16 +2060,34 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
     private fun warmFilmArt(items: List<MediaItem>) {
         filmArtJob?.cancel()
         if (!filmPosters.value) return
-        filmArtJob = scope.launch(Dispatchers.IO) { prefetchFilmArt(appContext, items) }
+        val walk = ++filmArtWalk
+        filmArtWalked = false
+        filmArtJob = scope.launch(Dispatchers.IO) {
+            prefetchFilmArt(appContext, items)
+            withContext(Dispatchers.Main.immediate) { if (isActive && filmArtWalk == walk) filmArtWalked = true }
+        }
+    }
+
+    // The read the activity's creation started, until the first resume after it has looked.
+    private var creationReadJob: Job? = null
+
+    /** The activity's creation-time read: the one read a resume right behind it may skip. */
+    fun onCreationMediaAccess(access: MediaAccess) {
+        onMediaAccess(access)
+        creationReadJob = libraryJob
     }
 
     /**
      * The resume re-read. The activity's creation already started a read for this access a
      * moment ago, and a cold start resumes before it lands: a second query would only cancel
-     * the first and repeat it.
+     * the first and repeat it. Any other read still in flight began for its own reason and
+     * may predate what this resume should see, so it never stands in for this one.
      */
     fun onResumeMediaAccess(access: MediaAccess) {
-        val inFlight = _mediaAccess.value.takeIf { libraryJob?.isActive == true }
+        val creationRead = creationReadJob
+        creationReadJob = null
+        val creationReading = creationRead != null && creationRead.isActive && libraryJob === creationRead
+        val inFlight = _mediaAccess.value.takeIf { creationReading }
         if (LibraryReloadPolicy.resumeReadRedundant(inFlight, access)) return
         onMediaAccess(access)
     }
@@ -2100,7 +2125,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
                 }
                 _libraryLoading.value = false
                 libraryJob = null
-                if (changed) warmFilmArt(read.items)
+                if (changed || (!filmArtWalked && filmArtJob?.isActive != true)) warmFilmArt(read.items)
             }
         }
     }

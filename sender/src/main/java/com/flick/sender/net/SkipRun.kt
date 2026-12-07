@@ -12,7 +12,9 @@ import kotlin.math.abs
  * follow still coalesce into one trailing seek when the window ends, sent only if they
  * moved the head off the leading target. A run that opens with a BACK tap waits the
  * window out exactly as before: the back buffer is a few seconds at most, so a −10 s seek
- * refills, and sending one per tap would pay that refill once per tap.
+ * refills, and sending one per tap would pay that refill once per tap. A forward run that
+ * opens within [SeekPolicy.LEADING_SEEK_SPACING_MS] of another seek waits too, so the TV
+ * never reads the pair as a drag.
  *
  * Plain state with no clock and no `org.json`, so the decisions are testable on the JVM;
  * [PlaybackSession] owns the wire and the head. Seeks are absolute and idempotent, so a
@@ -33,12 +35,13 @@ internal class SkipRun {
      * accumulating. Returns the position to seek to now, or null to wait for the window.
      *
      * A tap under a drag never leads: the drag owns the wire, and its release decides
-     * what is owed.
+     * what is owed. Nor does one while [seekedRecently]: a seek left too recently
+     * ([SeekPolicy.seekedRecently]).
      */
-    fun tap(opensRun: Boolean, deltaMs: Long, targetMs: Long, scrubbing: Boolean): Long? {
+    fun tap(opensRun: Boolean, deltaMs: Long, targetMs: Long, scrubbing: Boolean, seekedRecently: Boolean): Long? {
         if (!opensRun) return null
         leadingLanded = false
-        leadingTargetMs = if (deltaMs > 0L && !scrubbing) targetMs else null
+        leadingTargetMs = if (deltaMs > 0L && !scrubbing && !seekedRecently) targetMs else null
         return leadingTargetMs
     }
 

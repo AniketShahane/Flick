@@ -56,4 +56,47 @@ class HiddenUiTrimTimerTest {
         timer.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
         assertEquals(2, posted.size)
     }
+
+    /** A foreground service keeps UI_HIDDEN from ever arriving; the last stop arms it instead. */
+    @Test fun theLastActivityStoppingSchedulesTheTrim() {
+        timer.onUiStarted()
+        timer.onUiStarted()
+        timer.onUiStopped(changingConfigurations = false)
+        assertEquals(0, posted.size)
+        timer.onUiStopped(changingConfigurations = false)
+        assertEquals(1, posted.size)
+        assertEquals(60_000L, posted.single().second)
+    }
+
+    @Test fun aConfigurationChangeIsNotAHide() {
+        timer.onUiStarted()
+        timer.onUiStopped(changingConfigurations = true)
+        timer.onUiStarted()
+        assertEquals(0, posted.size)
+        assertEquals(0, cancelled.size)
+    }
+
+    @Test fun aStopAndTheTrimCallbackTogetherScheduleOnce() {
+        timer.onUiStarted()
+        timer.onUiStopped(changingConfigurations = false)
+        timer.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
+        assertEquals(1, posted.size)
+    }
+
+    @Test fun startingAgainAfterTheLastStopCancelsTheTrim() {
+        timer.onUiStarted()
+        timer.onUiStopped(changingConfigurations = false)
+        timer.onUiStarted()
+        assertEquals(listOf(posted.single().first), cancelled)
+        assertEquals(0, trims)
+    }
+
+    @Test fun aStrayStopNeverCountsBelowZero() {
+        timer.onUiStopped(changingConfigurations = false)
+        posted.single().first.run()
+        timer.onUiStarted()
+        timer.onUiStarted()
+        timer.onUiStopped(changingConfigurations = false)
+        assertEquals(1, posted.size)
+    }
 }

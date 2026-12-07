@@ -19,6 +19,7 @@ import io.ktor.websocket.Frame
 import io.ktor.websocket.close
 import io.ktor.websocket.readText
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -77,6 +78,8 @@ class ControlServer(
         val keyId: String,
         val peer: String,
         val emit: suspend (String) -> Unit,
+        /** The lock [emit] sends under, which the lease's close also takes. */
+        val emitLock: Mutex,
         /**
          * The cast this socket took over from the same phone's previous socket, until
          * its first `loadMedia`. Only that frame can be the phone reattaching; any
@@ -88,7 +91,15 @@ class ControlServer(
          * Written by the read loop, read by the state feed's coroutine.
          */
         val lastCommandAtMs: AtomicLong = AtomicLong(StateFeedCadence.NEVER),
-    )
+    ) {
+        /** A frame a later [closeGoingAway] must not overtake: a cast outcome the phone waits on. */
+        fun emitBeforeClose(payload: String): Job = session.launchInCallOrder { runCatching { emit(payload) } }
+
+        /** Callers bound their wait for the returned close; a peer that stopped reading never takes it. */
+        fun closeGoingAway(reason: ControlLossReason): Job = session.launchBehindEmits(emitLock) {
+            runCatching { session.close(CloseReason(CloseReason.Codes.GOING_AWAY, reason.wire)) }
+        }
+    }
 
     /** One immutable tuple so a reader can never see a host from one bind and a port from another. */
     private data class Binding(val engine: EmbeddedServer<*, *>, val host: String, val port: Int)
@@ -293,11 +304,7 @@ class ControlServer(
             ownership.invalidate()?.also { notifyControlLost(it, reason, prior?.keyId) }
             prior
         }
-        return lost?.let { connection ->
-            connection.session.launch {
-                runCatching { connection.session.close(CloseReason(CloseReason.Codes.GOING_AWAY, reason.wire)) }
-            }
-        }
+        return lost?.closeGoingAway(reason)
     }
 
     /**
@@ -320,9 +327,7 @@ class ControlServer(
             ownership.invalidate()?.also { notifyControlLost(it, reason, target.keyId) }
             target
         }
-        lost.session.launch {
-            runCatching { lost.session.close(CloseReason(CloseReason.Codes.GOING_AWAY, reason.wire)) }
-        }
+        lost.closeGoingAway(reason)
     }
 
     fun sendTerminal(castId: String, code: CastFailureCode, retryable: Boolean, status: Int? = null, beforeReady: Boolean = false) {
@@ -471,7 +476,7 @@ class ControlServer(
         // A terminal result authorizes an idle replacement immediately. Capture
         // this lease's sender before releasing ownership so that replacement does
         // not suppress the final result for the socket that owned the cast.
-        if (terminal) connection.session.launch { connection.emit(frame) } else emit(connection, frame)
+        if (terminal) connection.emitBeforeClose(frame) else emit(connection, frame)
         if (terminal) {
             synchronized(serverLock) { ownership.clearCast(connection.token, connection.generation, castId) }
             releaseDirectLink(connection.peer, "cast_failed")
@@ -550,7 +555,7 @@ class ControlServer(
                 )
                 if (decision == LeaseAdmission.INSTALL || decision == LeaseAdmission.TAKEOVER) {
                     val next = counter.incrementAndGet()
-                    connection = Connection(this, token, next, auth.record.keyId, peer, emit)
+                    connection = Connection(this, token, next, auth.record.keyId, peer, emit, emitLock)
                     displaced = if (decision == LeaseAdmission.TAKEOVER) {
                         ownership.takeOverController(token, next).displaced
                     } else {
@@ -1011,7 +1016,7 @@ class ControlServer(
                 if (!ownership.isCurrent(connection.token, connection.generation, cast)) {
                     val replay = if (type == "stop") onMainResult { commands.replayResult(cast) } else null
                     if (replay is ControlCastResult.Stopped) {
-                        connection.session.launch { connection.emit(resultFrame(replay)) }
+                        connection.emitBeforeClose(resultFrame(replay))
                         return true
                     }
                     stale(cast)
@@ -1108,7 +1113,7 @@ class ControlServer(
         if (!onMainBoolean { commands.onStop(castId) }) return false
         // Capture the owning lease before clearing so `stopped` remains correlated
         // even if an idle replacement authenticates immediately afterward.
-        connection.session.launch { connection.emit(resultFrame(ControlCastResult.Stopped(castId))) }
+        connection.emitBeforeClose(resultFrame(ControlCastResult.Stopped(castId)))
         synchronized(serverLock) { ownership.clearCast(connection.token, connection.generation, castId) }
         releaseDirectLink(connection.peer, "cast_stop")
         return true
@@ -1484,6 +1489,23 @@ internal fun heartbeatStalled(lateByMs: Long): Boolean = lateByMs >= CONTROL_HEA
  */
 internal fun heartbeatResolvesStall(heartbeatMs: Long, stallMs: Long): Boolean =
     heartbeatMs > 0 && heartbeatMs * 4 <= stallMs
+
+/**
+ * Starts [block] undispatched, so whatever lock it takes first is queued for before this
+ * returns. Two plain launches on a session are not ordered against each other: its
+ * dispatcher is a thread pool, and the later one can reach the lock first.
+ */
+internal fun CoroutineScope.launchInCallOrder(block: suspend CoroutineScope.() -> Unit): Job =
+    launch(start = CoroutineStart.UNDISPATCHED, block = block)
+
+/**
+ * Runs [close] once every frame already queued on [emitLock] has been handed to the socket,
+ * so a terminal frame sent just before a revoke reaches the phone ahead of the close. [Mutex]
+ * is fair: frames queued after this wait behind it. [close] must not take [emitLock] itself,
+ * which is not reentrant.
+ */
+internal fun CoroutineScope.launchBehindEmits(emitLock: Mutex, close: suspend () -> Unit): Job =
+    launchInCallOrder { emitLock.withLock { close() } }
 
 /**
  * Whether forgetting [forgottenKeyId] must end the live control session.

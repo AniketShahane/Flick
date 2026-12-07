@@ -86,6 +86,9 @@ class PlaybackSession(
 
     private var lastSeq = -1L
     private var lastSeekAtMs = 0L
+    // When any seek last went to the wire, for [SeekPolicy.seekedRecently]. Kept across
+    // casts: it only ever delays a leading seek, never drops one.
+    private var lastWireSeekAtMs = 0L
     private var lastConfirmedAtMs = 0L
     private val scrubFeel = ScrubFeel()
 
@@ -239,8 +242,14 @@ class PlaybackSession(
         // With no cast to name the run waits as it always did: a seek with no castId is
         // malformed, and the TV closes the socket on it.
         if (castId != null) {
-            skipRun.tap(opensRun = !s.skipping, deltaMs = deltaMs, targetMs = next, scrubbing = s.scrubbing)
-                ?.let { beginSeek(it) }
+            val seekedRecently = SeekPolicy.seekedRecently(lastWireSeekAtMs, SystemClock.elapsedRealtime())
+            skipRun.tap(
+                opensRun = !s.skipping,
+                deltaMs = deltaMs,
+                targetMs = next,
+                scrubbing = s.scrubbing,
+                seekedRecently = seekedRecently,
+            )?.let { beginSeek(it) }
         }
         skipBurst.arm()
         haptics.tryEmit(HapticCue.CONFIRM)
@@ -300,7 +309,7 @@ class PlaybackSession(
         // next real move is not held back by a seek that never left.
         if (next != scrubLastSentMs && now - lastSeekAtMs >= SEEK_THROTTLE_MS) {
             lastSeekAtMs = now
-            if (control.send(cmd("seek").put("posMs", next))) {
+            if (sendSeek(next)) {
                 scrubLastSentMs = next
                 scrubLastSentAtMs = now
             }
@@ -326,7 +335,7 @@ class PlaybackSession(
         )
         resetScrubGesture(target)
         if (!release.marker) return
-        if (release.seek) control.send(cmd("seek").put("posMs", target))
+        if (release.seek) sendSeek(target)
         // A seek armed before the drag would otherwise hold the head on this target while
         // the TV plays on from it.
         seekPending = release.awaitTv
@@ -651,7 +660,13 @@ class PlaybackSession(
         seekPending = true
         seekPendingSinceMs = SystemClock.elapsedRealtime()
         _state.update { it.copy(targetMs = target) }
-        control.send(cmd("seek").put("posMs", target))
+        sendSeek(target)
+    }
+
+    /** Every `seek` this session sends goes through here. */
+    private fun sendSeek(target: Long): Boolean {
+        lastWireSeekAtMs = SystemClock.elapsedRealtime()
+        return control.send(cmd("seek").put("posMs", target))
     }
 
     private fun cmd(t: String, overrideCastId: String? = castId): JSONObject =

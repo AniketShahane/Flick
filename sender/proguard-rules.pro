@@ -38,14 +38,16 @@
 -keep class org.slf4j.simple.SimpleServiceProvider { public <init>(); }
 -dontwarn org.slf4j.**
 
-# ML Kit barcode scanning, bundled-model variant: no rules here. Its AARs ship what
-# the runtime needs (all read in the 17.3.0 / 18.11.0 / firebase-components 16.1.0
-# artifacts): the component registrars it instantiates by name from manifest metadata
-# are kept by firebase-components' `-keep class * implements ComponentRegistrar`; the
-# fields the barhopper native library reads through JNI carry @UsedByNative, kept by
-# mlkit:common's rule; native method names and the bundled protobuf messages' fields
-# are kept by barcode-scanning's own. The only protobuf messages are in the bundled
-# package. The pairing QR scan is the release smoke test that proves it.
+# ML Kit barcode scanning, bundled-model variant. Its AARs ship most of what the
+# runtime needs (read in the 17.3.0 / 18.11.0 / firebase-components 16.1.0 artifacts):
+# the fields the barhopper native library reads through JNI carry @UsedByNative, kept
+# by mlkit:common's rule; native method names and the bundled protobuf messages' fields
+# are kept by barcode-scanning's own. The one gap is the component registrars, which
+# ML Kit instantiates by name from manifest metadata through their no-argument
+# constructor: firebase-components ships `-keep class * implements ComponentRegistrar`
+# with no member list, and in full mode that keeps the class but not its constructor.
+# The pairing QR scan is the release smoke test that proves it.
+-keep class * implements com.google.firebase.components.ComponentRegistrar { <init>(); }
 -dontwarn com.google.mlkit.**
 -dontwarn com.google.android.gms.**
 

@@ -99,6 +99,15 @@ class CastServerService : Service() {
     // held for seconds by a relisten draining the old engine.
     private val onRestWake: (WakeReason) -> Unit = { reason -> serviceScope.launch { retakeLocks(reason) } }
 
+    // The rest watchdog ([RestWatchdogReceiver]). Its own guard, never [lockGuard], so a TV
+    // frame pushing the alarm back never waits behind a relisten; taken inside [lockGuard]
+    // and never the other way round. A re-arm is made only while the bridge still rests, and
+    // every wake has left the rest before it cancels, so a frame racing a wake cannot leave
+    // an alarm armed behind the cancel.
+    private val watchdogGuard = Any()
+    private var watchdogArmed = false
+    private val onRestingFrame: () -> Unit = { armRestWatchdog() }
+
     // The throughput sampler. It belongs to the service and not to a screen because the
     // only other caller of TransferTelemetry's fold is a LaunchedEffect inside the signal
     // sheet: with that sheet closed — which is nearly always — the byte counters keep
@@ -130,7 +139,7 @@ class CastServerService : Service() {
         notificationJob = mainScope.launch {
             CastTransportState.state.collect(::onTransportChanged)
         }
-        CastRestBridge.attach(onRestWake)
+        CastRestBridge.attach(onRestWake, onRestingFrame)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -293,6 +302,7 @@ class CastServerService : Service() {
             closeAllResources()
         }
         CastRestBridge.detach(onRestWake)
+        cancelRestWatchdog()
         // Released before the scope that drives it: a live platform session outliving the
         // cast is what leaves a dead transport card on the lock screen.
         notificationJob?.cancel()
@@ -566,6 +576,7 @@ class CastServerService : Service() {
     private fun releaseLocks() {
         synchronized(lockGuard) {
             CastRestBridge.end()?.let(::journalWake)
+            cancelRestWatchdog()
             releaseHeldLocksLocked()
         }
     }
@@ -592,6 +603,7 @@ class CastServerService : Service() {
             releaseHeldLocksLocked()
             FlickLog.i("cast", "locks rest pausedMs=$pausedMs")
             IncidentJournal.record("locks_rest", "paused_ms" to pausedMs)
+            armRestWatchdog()
         }
     }
 
@@ -609,7 +621,28 @@ class CastServerService : Service() {
         wifiLock?.let { if (!it.isHeld) it.acquire() }
         wakeLock?.acquire(WakeLockCeiling.TIMEOUT_MS)
         startWakeRenewal(owner)
+        cancelRestWatchdog()
         journalWake(reason)
+    }
+
+    /** Arm the rest watchdog, or push it back; nothing once the rest is over. */
+    private fun armRestWatchdog() {
+        synchronized(watchdogGuard) {
+            if (!CastRestBridge.resting.value) return
+            if (!RestWatchdogReceiver.arm(this)) return
+            if (!watchdogArmed) {
+                watchdogArmed = true
+                FlickLog.i("cast", "rest watchdog armed")
+            }
+        }
+    }
+
+    private fun cancelRestWatchdog() {
+        synchronized(watchdogGuard) {
+            if (!watchdogArmed) return
+            watchdogArmed = false
+            RestWatchdogReceiver.cancel(this)
+        }
     }
 
     private fun journalWake(reason: WakeReason) {
