@@ -85,6 +85,13 @@ import com.flick.sender.update.TvUpdateController
 import com.flick.sender.update.TvUpdateLink
 import com.flick.sender.update.TvUpdatePhone
 import com.flick.sender.update.TvUpdateState
+import com.flick.sender.tvsetup.NsdAdbDiscovery
+import com.flick.sender.tvsetup.PlatformTvSetupBackend
+import com.flick.sender.tvsetup.DiscoveredAdbService
+import com.flick.sender.tvsetup.TvSetupController
+import com.flick.sender.tvsetup.TvSetupInputError
+import com.flick.sender.tvsetup.TvSetupPhone
+import com.flick.sender.tvsetup.TvSetupState
 import com.flick.sender.util.FlickLog
 import com.flick.sender.util.IncidentJournal
 import kotlin.random.Random
@@ -927,7 +934,8 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         override fun tvName() = _connectedTv.value?.name
         override fun visible() = foreground
         // A play during a TV update is answered busy (update contract §9).
-        override fun castStartInFlight() = this@CastCoordinator.castStartInFlight() || tvUpdate.holdsCasts()
+        override fun castStartInFlight() =
+            this@CastCoordinator.castStartInFlight() || tvUpdate.holdsCasts() || tvSetup.holdsCasts()
         override fun castLive() = currentCastId != null || castProbeRunning() || pendingCast != null
         override fun play(item: MediaItem, fromStart: Boolean) = if (fromStart) startOver(item) else flickToTv(item)
         override fun refreshLibrary() = refreshMediaLibrary()
@@ -4123,15 +4131,15 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
      * Flick on your TV (update contract §9). Declared last: it reads cast state that every
      * earlier initializer must have set, and it starts collecting as it is built.
      */
-    private val tvUpdate = TvUpdateController(
+    private val tvUpdate: TvUpdateController = TvUpdateController(
         scope = scope,
         phone = object : TvUpdatePhone {
             override fun verifiedEndpoint() = control.authenticatedEndpoint()
                 ?.takeIf { control.connection.value == ConnectionStatus.CONNECTED }
             override fun pairingKey(endpoint: ControlClient.AuthenticatedEndpoint) =
                 store.get(endpoint.tvId)?.takeIf { !it.needsRepair && it.keyId == endpoint.keyId }?.key
-            override fun castBusy() = currentCastId != null || pendingCast != null || castProbeRunning() ||
-                reattachCastId != null || reattachJob?.isActive == true || castStartInFlight()
+            override fun castBusy() = tvWorkBlockedByCast()
+            override fun setupBusy() = tvSetup.holdsCasts()
         },
         dialer = TvUpdateLink(),
         loadCarried = { withContext(Dispatchers.IO) { AssetCarriedTvBuild.load(appContext.assets) } },
@@ -4148,11 +4156,60 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
 
     fun cancelTvUpdate() = tvUpdate.cancel()
 
+    private fun tvWorkBlockedByCast(): Boolean = currentCastId != null || pendingCast != null || castProbeRunning() ||
+        reattachCastId != null || reattachJob?.isActive == true || castStartInFlight()
+
+    /** Setting up a TV over Wireless debugging. Hidden when this build carries no TV build. */
+    private val tvSetup: TvSetupController = TvSetupController(
+        scope = scope,
+        backend = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) PlatformTvSetupBackend() else null,
+        discovery = NsdAdbDiscovery(appContext),
+        phone = object : TvSetupPhone {
+            override fun castBusy() = tvWorkBlockedByCast()
+            override fun tvUpdateBusy() = tvUpdate.holdsCasts()
+            override fun onHoldChanged() = tvUpdate.onCastActivity()
+        },
+        loadCarried = { withContext(Dispatchers.IO) { AssetCarriedTvBuild.load(appContext.assets) } },
+        log = { FlickLog.i("tvsetup", it) },
+    )
+
+    val tvSetupState: StateFlow<TvSetupState> = tvSetup.state
+
+    fun openTvSetup() = tvSetup.screenOpened()
+
+    fun closeTvSetup() = tvSetup.screenClosed()
+
+    fun setTvSetupOpenWhenDone(on: Boolean) = tvSetup.setOpenWhenDone(on)
+
+    fun setTvSetupTurnOffWhenDone(on: Boolean) = tvSetup.setTurnOffWhenDone(on)
+
+    fun pairTvForSetup(service: DiscoveredAdbService, code: String): TvSetupInputError? = tvSetup.pairWith(service, code)
+
+    fun pairTvForSetupManually(host: String, port: String, code: String): TvSetupInputError? =
+        tvSetup.pairManually(host, port, code)
+
+    fun enterTvSetupConnectPort(port: String): TvSetupInputError? = tvSetup.enterConnectPort(port)
+
+    fun confirmTvSetupReinstall() = tvSetup.confirmReinstall()
+
+    fun declineTvSetupReinstall() = tvSetup.declineReinstall()
+
+    fun cancelTvSetup() = tvSetup.cancel()
+
+    fun resetTvSetup() = tvSetup.reset()
+
     /**
      * Update contract §9: while an update is sent or its outcome awaited this phone starts no
-     * cast. The tap lands on Settings, whose update panel says what the TV is doing.
+     * cast. The tap lands on Settings, whose update panel says what the TV is doing. TV setup
+     * holds casts the same way, from pairing until it ends.
      */
     private fun castHeldForTvUpdate(): Boolean {
+        if (tvSetup.holdsCasts()) {
+            FlickLog.i("cast", "start refused reason=tv_setup")
+            openSettings()
+            tvSetup.screenOpened()
+            return true
+        }
         if (!tvUpdate.holdsCasts()) return false
         FlickLog.i("cast", "start refused reason=tv_update")
         openSettings()

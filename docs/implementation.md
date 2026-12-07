@@ -2084,6 +2084,54 @@ on it, so later versions may only add frame types. This section says where thing
   `outcome=confirm` or `outcome=failed:install`; the new build writes
   `update replaced version=<vc> relaunch=<sent|blocked|skipped>`.
 
+## Setting up Flick on a new TV
+
+The phone can install Flick TV on a TV that has none (or an older one) over the TV's Wireless
+debugging, so a computer is never needed. Later updates then use the update channel above.
+Security notes are in SECURITY.md, "TV setup from the phone".
+
+- **Requirements.** Phone on Android 10 or later (RFC 5705 export, `SSLSockets`, is public API
+  from 29); TV on Android TV 13 or later, which has Wireless debugging. Both on the same Wi-Fi.
+  The entry is hidden when the build carries no TV build (`AssetCarriedTvBuild.load` returns
+  null: Play, benchmark and profile builds) or the phone is below Android 10.
+- **Where things live** (`sender/.../tvsetup/`). `TvSetupApi.kt` holds the interfaces.
+  `AdbIdentities.kt` (`newAdbIdentity`), `Spake2.kt` and `AdbPairing.kt` implement `adb pair`;
+  `AdbTransport.kt` (`AdbConnector`) the connect handshake and one-at-a-time `exec:` streams;
+  `TvSetupCommands.kt` the fixed commands, their parsers and `TvSetupSteps`. `AndroidAdbTls.kt`
+  holds `AndroidAdbTls` (platform TLS 1.3, client certificate from the setup's identity, any
+  server certificate) and `PlatformTvSetupBackend`. `NsdAdbDiscovery.kt` browses
+  `_adb-tls-pairing._tcp` and `_adb-tls-connect._tcp` (API 34+ `registerServiceInfoCallback`,
+  otherwise serialized `resolveService`), keeping private IPv4 hosts only, while the setup screen
+  is open or a setup runs. `TvSetupController.kt` is the state machine, owned by `FlickController`.
+  The UI is `ui/screens/TvSetupScreen.kt`, shown inside Settings from the **Set up Flick on a TV**
+  row under **Flick on your TV**.
+- **Flow.** The person turns on Developer options and Wireless debugging on the TV and chooses
+  **Pair device with pairing code**, picks the TV from the list (or types its IPv4 address and
+  port) and types the 6-digit code. The controller then: creates a fresh identity → pairs →
+  finds the connect service on the same host (up to 10 s) → connects → reads the installed
+  version → if the TV's is newer, stops (`TV_NEWER`); if equal, skips the install; otherwise
+  streams the carried APK into `cmd package install -r -S <size>` with progress → grants "Install
+  unknown apps" and "Display over other apps" with `appops` and reads both back → opens Flick TV
+  (option, on by default) → turns Wireless debugging off (option, on by default; always last,
+  since the connection drops) → closes the connection and drops the identity.
+- **Signed differently.** When Android refuses the install as `INSTALL_FAILED_UPDATE_INCOMPATIBLE`,
+  the screen asks before uninstalling (which clears Flick TV's pairing and settings); confirm
+  uninstalls and installs again, decline ends the setup with the TV untouched.
+- **Manual port.** If no connect service on the pairing host appears within 10 s, the screen asks
+  for the port shown under **IP address & Port** on the TV's Wireless debugging screen; a service
+  that turns up meanwhile is still used.
+- **Holds.** Setup refuses to start while a cast is live, queued, starting or reattaching
+  (`BUSY`) or while a TV update holds casts (`UPDATING`). From pairing until it ends,
+  `holdsCasts()` makes the phone refuse casts exactly as a TV update does (the tap lands on the
+  setup screen) and keeps **Update TV** from being offered. Cancel closes the connection, which
+  makes an install in progress fail on the TV with nothing installed.
+- **Failures.** Wrong code, pairing failed, not reachable, not paired, TV newer, no space, install
+  failed, kept the differently signed build, connection lost, cancelled: each one fixed sentence
+  and **Try again**, which pairs afresh. Steps are idempotent, so a retry after a lost connection
+  skips an install that already landed.
+- **Logging.** Area `tvsetup`: phases, byte counts, version codes, `INSTALL_*` tokens and timings
+  only — never the code, keys, addresses, service names or command output.
+
 ## Privacy and diagnostics
 
 Pairing preferences are excluded from legacy backup, cloud backup, and device transfer. The notification names the video the user is casting and the TV they are casting it to — it is a media notification and both are the point of it — and still omits URL, token, and private address. Diagnostics may show redacted probe/startup time, HTTP status, Wi-Fi band/link speed/RSSI, decoder, resolution/HDR class, and buffer/rebuffer/drop/recovery counters; export/log/committed evidence must not include pairing material, full URL/token, raw private address, SSID/BSSID, serial, or title.

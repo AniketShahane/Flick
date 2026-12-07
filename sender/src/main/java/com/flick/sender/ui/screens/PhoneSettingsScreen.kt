@@ -96,6 +96,7 @@ fun PhoneSettingsScreen(
     val tvLibrary by controller.tvLibraryEnabled.collectAsState()
     val tvConnectMode by controller.tvConnectMode.collectAsState()
     val tvUpdate by controller.tvUpdateState.collectAsState()
+    val tvSetup by controller.tvSetupState.collectAsState()
 
     // Contract §9: the TV's build is read when this panel opens, and again after each
     // control authentication while it stays open.
@@ -112,6 +113,29 @@ fun PhoneSettingsScreen(
         barHeight = LocalNavMetrics.current.height,
         dockLive = castingItem != null,
     )
+
+    if (tvSetup.screenOpen) {
+        TvSetupScreen(
+            state = tvSetup,
+            actions = remember(controller) {
+                TvSetupActions(
+                    onBack = controller::closeTvSetup,
+                    onLeave = controller::closeTvSetup,
+                    onOpenWhenDone = controller::setTvSetupOpenWhenDone,
+                    onTurnOffWhenDone = controller::setTvSetupTurnOffWhenDone,
+                    onPair = controller::pairTvForSetup,
+                    onPairManually = controller::pairTvForSetupManually,
+                    onConnectPort = controller::enterTvSetupConnectPort,
+                    onConfirmReinstall = controller::confirmTvSetupReinstall,
+                    onDeclineReinstall = controller::declineTvSetupReinstall,
+                    onCancel = controller::cancelTvSetup,
+                    onRetry = controller::resetTvSetup,
+                )
+            },
+            bottomClearance = bottomClearance,
+        )
+        return
+    }
 
     Column(
         Modifier
@@ -179,7 +203,12 @@ fun PhoneSettingsScreen(
             onRequestBatteryExemption = onRequestBatteryExemption,
         )
         if (!tvUpdate.hidden) {
-            TvUpdateSection(state = tvUpdate, onUpdate = controller::updateTv, onCancel = controller::cancelTvUpdate)
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                TvUpdateSection(state = tvUpdate, onUpdate = controller::updateTv, onCancel = controller::cancelTvUpdate)
+                if (tvSetup.available) {
+                    TvSetupEntry(running = tvSetup.running, onOpen = controller::openTvSetup)
+                }
+            }
         }
         AppearanceSection(preference = themePreference, onSelect = onSelectTheme)
         if (supportAvailable) {

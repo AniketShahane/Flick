@@ -27,9 +27,11 @@ class TvUpdateControllerTest {
     private class FakePhone(var endpoint: ControlClient.AuthenticatedEndpoint?) : TvUpdatePhone {
         var key: String? = Fixture.KEY
         var busy = false
+        var setup = false
         override fun verifiedEndpoint() = endpoint
         override fun pairingKey(endpoint: ControlClient.AuthenticatedEndpoint) = key
         override fun castBusy() = busy
+        override fun setupBusy() = setup
     }
 
     private class FakeDialer : TvUpdateDialer {
@@ -165,6 +167,22 @@ class TvUpdateControllerTest {
         rig.controller.onCastActivity()
         assertTrue(rig.state.canUpdate)
         assertFalse(rig.state.castBlocked)
+    }
+
+    @Test
+    fun updateTvIsNeverOfferedDuringTvSetup() = runTest {
+        val rig = rig()
+        rig.phone.setup = true
+        openWithTv(rig, 1240)
+        assertEquals(TvUpdatePhase.Available, rig.state.phase)
+        assertFalse(rig.state.canUpdate)
+        assertFalse(rig.state.castBlocked)
+        rig.controller.updateTv()
+        runCurrent()
+        assertTrue(rig.dialer.installCalls.isEmpty())
+        rig.phone.setup = false
+        rig.controller.onCastActivity()
+        assertTrue(rig.state.canUpdate)
     }
 
     @Test

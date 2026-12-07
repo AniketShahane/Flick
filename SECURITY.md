@@ -69,6 +69,19 @@ A paired phone can update Flick TV (phone Settings › **Flick on your TV** › 
 - **Play builds have none of this.** A build with `-Pflick.store=play` carries no TV build, declares neither `REQUEST_INSTALL_PACKAGES` nor `UPDATE_PACKAGES_WITHOUT_USER_ACTION`, and serves no `/update` route.
 - **Privacy.** Keys, nonces and proofs never enter logs or exceptions. The journal records version codes and fixed reasons only. The install marker (one version code and a time) lives in device-protected storage excluded from backup.
 
+## TV setup from the phone
+
+Phone Settings › **Flick on your TV** › **Set up Flick on a TV** installs the TV build this phone carries on a TV that has no Flick yet (or an old one) by acting as an adb client over the TV's own **Wireless debugging**. The person turns that on in the TV's Developer options and chooses **Pair device with pairing code**; nothing on the TV is reachable for this until they do.
+
+- **A fresh key every time, never stored.** Each setup generates a new RSA-2048 adb key and self-signed certificate in memory, pairs it, uses it, and drops it when setup ends however it ends. It is never written to disk, logged or reused, so the TV ends up holding a paired key that nobody has. The key's name on the TV is the fixed `flick-phone`, never the phone's model or owner.
+- **The pairing code is the trust anchor.** Pairing is adb's SPAKE2 exchange keyed by the 6-digit code the TV shows, bound to the TLS 1.3 session through RFC 5705 keying material (`adb-label\0`), so a relay or impostor without the code cannot complete it and a wrong code fails without revealing the key. The phone only dials private IPv4 addresses, found over mDNS or typed by the person.
+- **adbd's certificate is not authenticated at connect.** Like every adb client, the phone accepts any server certificate on the connect port; adbd authenticates the phone's key, not the reverse. Residual risk: a device on the same LAN that answers at the TV's address after pairing could receive the APK (a public build) and report fake results. It cannot harm the phone, which only sends the carried APK and fixed commands and parses their output as untrusted text.
+- **Fixed commands only.** The phone runs a closed set of `exec:` commands with no free text: read Flick TV's installed version, `cmd package install -r -S <size>` from the carried asset, `cmd package uninstall com.flick.receiver` (only after the person confirms, when Android reports the installed Flick TV is signed differently, since removing it clears its pairing and settings), `appops set` / `appops get` for "Install unknown apps" and "Display over other apps", optionally `am start` for Flick TV, and `settings put global adb_wifi_enabled 0`.
+- **Wireless debugging is turned off at the end by default**, as the last step, which also drops the connection. The person can untick that; the done screen then says it is still on.
+- **Never during a cast.** Setup refuses to start while a cast is live, queued, starting or reattaching, or while a TV update runs; while setup runs the phone starts no cast and offers no update.
+- **Play builds have none of this.** They carry no TV build, so the entry is never shown.
+- **Privacy.** Logs (`tvsetup`) carry phases, byte counts, version codes, timings and fixed tokens only: never the code, keys, addresses, service names or command output.
+
 ## Custom-scheme limitation
 
 Custom URI schemes do not establish application identity. Another installed app can claim `flick` or invoke Flick with a forged URI. The launch-only envelope prevents URI endpoint/capability injection, but it cannot stop a user from entering visible TV values into a phishing app selected in the system chooser.

@@ -102,6 +102,9 @@ internal interface TvUpdatePhone {
 
     /** A cast is live, queued, starting or being reattached. */
     fun castBusy(): Boolean
+
+    /** This phone is setting up a TV over Wireless debugging. */
+    fun setupBusy(): Boolean = false
 }
 
 /**
@@ -193,7 +196,7 @@ internal class TvUpdateController(
         publish()
     }
 
-    /** A cast started, queued, ended or began reattaching. */
+    /** A cast started, queued, ended or began reattaching, or TV setup began or ended. */
     fun onCastActivity() = publish()
 
     /** §9: no cast may start while this is true. */
@@ -441,7 +444,7 @@ internal class TvUpdateController(
         if (!offerable) return false
         val endpoint = phone.verifiedEndpoint() ?: return false
         if (endpoint.tvId == tooOldTvId || endpoint.tvId != tvFor) return false
-        return !phone.castBusy()
+        return !phone.castBusy() && !phone.setupBusy()
     }
 
     private fun publish() {
