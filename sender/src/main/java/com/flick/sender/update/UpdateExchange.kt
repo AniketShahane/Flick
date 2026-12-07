@@ -6,9 +6,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.IOException
 import java.io.InputStream
 
 /** One frame off the update socket, as the exchange sees it. */
@@ -18,8 +21,11 @@ internal sealed interface WireFrame {
     /** A binary or fragmented frame: never valid from the TV (§2). */
     data object Other : WireFrame
 
-    /** The socket ended, with or without a Close frame. */
+    /** The socket ended without a Close frame. */
     data object End : WireFrame
+
+    /** The TV sent a Close frame (§7: after `updInstalling` this means nothing was installed). */
+    data object Closed : WireFrame
 }
 
 /** The socket under an [UpdateExchange]. Ktor's in the app, a scripted one in tests. */
@@ -45,10 +51,13 @@ sealed interface UpdateOutcome {
     data class Refused(val reason: UpdateRefusal) : UpdateOutcome
     data class Failed(val reason: UpdateFailure) : UpdateOutcome
 
-    /** The socket ended after `updInstalling`: Android is replacing the TV app (§7). */
+    /** The socket ended without a Close frame after `updInstalling`: Android is replacing the TV app (§7). */
     data object Restarting : UpdateOutcome
 
-    /** The person cancelled and the TV dropped the partial file. */
+    /** The TV sent a Close frame after `updInstalling`: the install did not happen (§7). */
+    data object Unfinished : UpdateOutcome
+
+    /** The person cancelled: before the answer the socket was closed; after it the TV dropped the partial file. */
     data object Cancelled : UpdateOutcome
 
     /** Anything else: a denied or failed handshake, a protocol violation, a lost socket. Log text only. */
@@ -82,7 +91,7 @@ internal class UpdateExchange(
      * step was sent.
      */
     suspend fun authenticate(clientNonce: String = UpdateProtocol.randomNonce()): Auth {
-        wire.sendText(UpdateFrames.hello(target.tvId, target.keyId, clientNonce))
+        sendText(UpdateFrames.hello(target.tvId, target.keyId, clientNonce))
         val challenge = when (val frame = receivePreAuth()) {
             is TvUpdateFrame.Challenge -> frame
             TvUpdateFrame.Denied -> return refuse("denied", CloseCodes.NORMAL)
@@ -102,7 +111,7 @@ internal class UpdateExchange(
             target.key, UpdateAuth.CLIENT, target.tvId, target.keyId, clientNonce, challenge.serverNonce,
             target.peerIp, target.host, target.port,
         )
-        wire.sendText(UpdateFrames.proof(clientNonce, challenge.serverNonce, clientProof))
+        sendText(UpdateFrames.proof(clientNonce, challenge.serverNonce, clientProof))
         val ready = when (val frame = receivePreAuth()) {
             is TvUpdateFrame.Ready -> frame
             TvUpdateFrame.Denied -> return refuse("denied", CloseCodes.NORMAL)
@@ -122,8 +131,9 @@ internal class UpdateExchange(
                     is TvUpdateFrame.Status -> return Auth.Ok(f.status)
                     else -> return refuse("status", CloseCodes.VIOLATED)
                 }
-                Inbound.End -> return Auth.Broken("closed")
+                is Inbound.End -> return Auth.Broken("closed")
                 is Inbound.Violation -> return refuse(frame.reason, CloseCodes.VIOLATED)
+                Inbound.Cancelled -> return refuse("unexpected", CloseCodes.VIOLATED)
             }
         }
     }
@@ -132,8 +142,8 @@ internal class UpdateExchange(
     suspend fun closeAfterStatus() = wire.close(CloseCodes.NORMAL)
 
     /**
-     * §5–7, after [authenticate]. [cancelRequested] is polled between frames until the last
-     * byte has gone; after it the phone may send nothing (§6).
+     * §5–7, after [authenticate]. [cancelRequested] is polled while the answer is awaited and
+     * between frames until the last byte has gone; after it the phone may send nothing (§6).
      */
     suspend fun install(
         build: CarriedTvBuild,
@@ -164,11 +174,18 @@ internal class UpdateExchange(
         onEvent: (InstallEvent) -> Unit,
     ): UpdateOutcome {
         val manifest = build.manifest
-        wire.sendText(UpdateFrames.offer(manifest))
+        sendText(UpdateFrames.offer(manifest))
         log("offer versionCode=${manifest.versionCode} size=${manifest.size}")
-        when (val answer = withTimeoutOrNull(ANSWER_MS) { inbound.receive() }) {
+        when (val answer = awaitAnswer(inbound, cancelRequested)) {
             null -> return end("answer_timeout", CloseCodes.NORMAL)
-            Inbound.End -> return UpdateOutcome.Broken("closed")
+            Inbound.Cancelled -> {
+                // updCancel exists only during the transfer (§6), so before the answer the
+                // phone can only hang up.
+                log("cancelled reason=person")
+                wire.close(CloseCodes.NORMAL)
+                return UpdateOutcome.Cancelled
+            }
+            is Inbound.End -> return UpdateOutcome.Broken("closed")
             is Inbound.Violation -> return end(answer.reason, CloseCodes.VIOLATED)
             is Inbound.Frame -> when (val f = answer.frame) {
                 TvUpdateFrame.Accept -> Unit
@@ -187,8 +204,9 @@ internal class UpdateExchange(
 
         when (val next = withTimeoutOrNull(VERIFY_MS) { inbound.receive() }) {
             null -> return end("verify_timeout", CloseCodes.NORMAL)
-            Inbound.End -> return UpdateOutcome.Broken("closed")
+            is Inbound.End -> return UpdateOutcome.Broken("closed")
             is Inbound.Violation -> return end(next.reason, CloseCodes.VIOLATED)
+            Inbound.Cancelled -> return end("unexpected", CloseCodes.VIOLATED)
             is Inbound.Frame -> when (val f = next.frame) {
                 TvUpdateFrame.Installing -> Unit
                 is TvUpdateFrame.Failed -> return failed(f.reason)
@@ -197,12 +215,24 @@ internal class UpdateExchange(
         }
         log("installing")
         onEvent(InstallEvent.Installing)
+        // One deadline for the whole stage, so frames the TV repeats cannot extend it.
+        return withTimeoutOrNull(INSTALL_MS) { awaitInstalled(inbound, onEvent) }
+            ?: end("install_timeout", CloseCodes.NORMAL)
+    }
+
+    private suspend fun awaitInstalled(inbound: Channel<Inbound>, onEvent: (InstallEvent) -> Unit): UpdateOutcome {
         while (true) {
-            when (val next = withTimeoutOrNull(INSTALL_MS) { inbound.receive() }) {
-                null -> return end("install_timeout", CloseCodes.NORMAL)
-                // Android stops the TV process on success, so the socket simply ends (§7).
-                Inbound.End -> return UpdateOutcome.Restarting
+            when (val next = inbound.receive()) {
+                // Android stops the TV process on success, so the socket ends without a Close
+                // frame; a Close frame means the TV gave up on the install (§7).
+                is Inbound.End -> return if (next.closeFrame) {
+                    log("closed after installing")
+                    UpdateOutcome.Unfinished
+                } else {
+                    UpdateOutcome.Restarting
+                }
                 is Inbound.Violation -> return end(next.reason, CloseCodes.VIOLATED)
+                Inbound.Cancelled -> return end("unexpected", CloseCodes.VIOLATED)
                 is Inbound.Frame -> when (val f = next.frame) {
                     TvUpdateFrame.Confirm -> onEvent(InstallEvent.Confirm)
                     is TvUpdateFrame.Failed -> return failed(f.reason)
@@ -211,6 +241,35 @@ internal class UpdateExchange(
             }
         }
     }
+
+    /** The TV's answer to the offer, [Inbound.Cancelled] once the person cancels, null after [ANSWER_MS]. */
+    private suspend fun awaitAnswer(inbound: Channel<Inbound>, cancelRequested: () -> Boolean): Inbound? {
+        var waited = 0L
+        while (waited < ANSWER_MS) {
+            if (cancelRequested()) return Inbound.Cancelled
+            val slice = minOf(CANCEL_POLL_MS, ANSWER_MS - waited)
+            withTimeoutOrNull(slice) { inbound.receive() }?.let { return it }
+            waited += slice
+        }
+        return null
+    }
+
+    /**
+     * §9: a send that makes no progress for [SEND_STALL_MS] ends the attempt. A socket that
+     * died may fail a send with a CancellationException of its own; only this coroutine's
+     * cancellation propagates as one.
+     */
+    private suspend fun send(block: suspend () -> Unit) {
+        val done = try {
+            withTimeoutOrNull(SEND_STALL_MS) { block(); true }
+        } catch (e: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            throw IOException("send failed", e)
+        }
+        if (done == null) throw SendStalled()
+    }
+
+    private suspend fun sendText(text: String) = send { wire.sendText(text) }
 
     /** Null once exactly `size` bytes have gone; otherwise how the session ended instead. */
     private suspend fun transfer(
@@ -242,13 +301,15 @@ internal class UpdateExchange(
                     null
                 } ?: return cancelTransfer(inbound, "asset")
                 try {
-                    wire.sendBinary(chunk)
+                    send { wire.sendBinary(chunk) }
                 } catch (e: CancellationException) {
                     throw e
-                } catch (_: Exception) {
+                } catch (e: Exception) {
                     // The TV may have said why before it hung up.
                     val said = withTimeoutOrNull(LAST_WORD_MS) { inbound.receive() }
-                    return if (said is Inbound.Frame) duringTransfer(said) else UpdateOutcome.Broken("write")
+                    if (said is Inbound.Frame) return duringTransfer(said)
+                    if (e is SendStalled) return end("stalled", CloseCodes.NORMAL)
+                    return UpdateOutcome.Broken("write")
                 }
                 sent += chunk.size
                 onEvent(InstallEvent.Sent(sent, total))
@@ -261,8 +322,9 @@ internal class UpdateExchange(
     }
 
     private suspend fun duringTransfer(inbound: Inbound): UpdateOutcome = when (inbound) {
-        Inbound.End -> UpdateOutcome.Broken("closed")
+        is Inbound.End -> UpdateOutcome.Broken("closed")
         is Inbound.Violation -> end(inbound.reason, CloseCodes.VIOLATED)
+        Inbound.Cancelled -> end("unexpected", CloseCodes.VIOLATED)
         is Inbound.Frame -> when (val f = inbound.frame) {
             is TvUpdateFrame.Failed -> failed(f.reason)
             else -> end("unexpected", CloseCodes.VIOLATED)
@@ -274,7 +336,13 @@ internal class UpdateExchange(
      * phone-side read failure; null is the person's own cancel.
      */
     private suspend fun cancelTransfer(inbound: Channel<Inbound>, assetFault: String?): UpdateOutcome {
-        runCatching { wire.sendText(UpdateFrames.cancel()) }
+        try {
+            sendText(UpdateFrames.cancel())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // A dead or stalled socket: the wait below ends it either way.
+        }
         withTimeoutOrNull(CANCEL_MS) {
             while (true) {
                 val next = inbound.receive()
@@ -308,7 +376,7 @@ internal class UpdateExchange(
     private suspend fun receivePreAuth(): TvUpdateFrame? = when (val frame = wire.receive()) {
         is WireFrame.Text -> TvUpdateFrame.parse(frame.text)
         WireFrame.Other -> TvUpdateFrame.Malformed
-        WireFrame.End -> null
+        WireFrame.End, WireFrame.Closed -> null
     }
 
     /** After the proof: unknown types are skipped (§10), and handshake frames are violations. */
@@ -317,7 +385,8 @@ internal class UpdateExchange(
             val frame = when (val raw = wire.receive()) {
                 is WireFrame.Text -> TvUpdateFrame.parse(raw.text)
                 WireFrame.Other -> return Inbound.Violation("binary")
-                WireFrame.End -> return Inbound.End
+                WireFrame.End -> return Inbound.End(closeFrame = false)
+                WireFrame.Closed -> return Inbound.End(closeFrame = true)
             }
             when (frame) {
                 is TvUpdateFrame.Unknown -> log("ignored t=${frame.type.take(32)}")
@@ -331,9 +400,14 @@ internal class UpdateExchange(
 
     private sealed interface Inbound {
         data class Frame(val frame: TvUpdateFrame) : Inbound
-        data object End : Inbound
+        data class End(val closeFrame: Boolean) : Inbound
         data class Violation(val reason: String) : Inbound
+
+        /** Never read off the socket: the person's cancel, while the answer is awaited. */
+        data object Cancelled : Inbound
     }
+
+    private class SendStalled : IOException("send stalled")
 
     companion object {
         /** §5: the TV may wait up to 5 s for itself to come to the front before it answers. */
@@ -346,6 +420,10 @@ internal class UpdateExchange(
         const val INSTALL_MS = 600_000L
         const val CANCEL_MS = 5_000L
         const val LAST_WORD_MS = 1_000L
+
+        /** §9: no progress on one send for this long ends the attempt. */
+        const val SEND_STALL_MS = 15_000L
+        const val CANCEL_POLL_MS = 250L
 
         /** Up to [want] bytes, fewer only at the end of the stream; null when nothing was left. */
         fun readChunk(input: InputStream, want: Int): ByteArray? {

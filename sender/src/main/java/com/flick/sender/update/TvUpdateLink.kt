@@ -17,10 +17,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.IOException
 
 /** What [TvUpdateController] needs of the update socket. */
 internal interface TvUpdateDialer {
@@ -96,9 +99,7 @@ internal class TvUpdateLink(
         } catch (e: Exception) {
             return UpdateOutcome.Broken(e.javaClass.simpleName).also { logOutcome(it, startedAtNs) }
         } finally {
-            dialed?.let { session ->
-                withContext(NonCancellable) { runCatching { session.close(CloseReason(CloseReason.Codes.NORMAL, "")) } }
-            }
+            dialed?.let { session -> withContext(NonCancellable) { closeBounded(session, CloseCodes.NORMAL) } }
         }
     }
 
@@ -109,6 +110,7 @@ internal class TvUpdateLink(
             is UpdateOutcome.Refused -> "refused:${outcome.reason.wire}"
             is UpdateOutcome.Failed -> "failed:${outcome.reason.wire}"
             UpdateOutcome.Restarting -> "restarting"
+            UpdateOutcome.Unfinished -> "unfinished"
             UpdateOutcome.Cancelled -> "cancelled"
             is UpdateOutcome.Broken -> outcome.reason
         }
@@ -118,9 +120,20 @@ internal class TvUpdateLink(
     private fun log(message: String) = FlickLog.i("update", message)
 
     private class KtorWire(private val session: DefaultClientWebSocketSession) : UpdateWire {
-        override suspend fun sendText(text: String) = session.send(Frame.Text(text))
+        override suspend fun sendText(text: String) = send(Frame.Text(text))
 
-        override suspend fun sendBinary(bytes: ByteArray) = session.send(Frame.Binary(true, bytes))
+        override suspend fun sendBinary(bytes: ByteArray) = send(Frame.Binary(true, bytes))
+
+        private suspend fun send(frame: Frame) {
+            try {
+                session.send(frame)
+            } catch (e: Throwable) {
+                // A socket that died can fail a send with a CancellationException of its own;
+                // only this coroutine's cancellation may propagate as one.
+                currentCoroutineContext().ensureActive()
+                throw if (e is IOException) e else IOException("send failed", e)
+            }
+        }
 
         override suspend fun receive(): WireFrame {
             val frame = try {
@@ -129,18 +142,51 @@ internal class TvUpdateLink(
                 // A socket that died can fail its channel with a CancellationException of its
                 // own; only this coroutine's cancellation may propagate.
                 currentCoroutineContext().ensureActive()
-                return WireFrame.End
+                return ended()
             }
-            return if (frame is Frame.Text && frame.fin) WireFrame.Text(frame.readText()) else WireFrame.Other
+            return when {
+                frame is Frame.Close -> WireFrame.Closed
+                frame is Frame.Text && frame.fin -> WireFrame.Text(frame.readText())
+                else -> WireFrame.Other
+            }
         }
 
-        override suspend fun close(code: Short) {
-            runCatching { session.close(CloseReason(code, "")) }
+        /**
+         * Ktor delivers no Close frame on `incoming`: a received one completes [closeReason]
+         * with the peer's code, while a connection that simply ends completes it with 1006
+         * ("closed without close frame"), or never.
+         */
+        private suspend fun ended(): WireFrame {
+            val reason = withTimeoutOrNull(CLOSE_REASON_MS) {
+                runCatching { session.closeReason.await() }.getOrNull()
+            }
+            return if (reason != null && reason.code != NO_CLOSE_FRAME) WireFrame.Closed
+            else WireFrame.End
         }
+
+        override suspend fun close(code: Short) = closeBounded(session, code)
     }
 
     companion object {
         const val HANDSHAKE_MS = 6_000L
+
+        /** RFC 6455's 1006, which Ktor reports for an end without a Close frame; its own constant is internal. */
+        const val NO_CLOSE_FRAME: Short = 1006
+
+        /** How long an ended socket may take to report whether a Close frame arrived. */
+        const val CLOSE_REASON_MS = 2_000L
+
+        /** A Close frame queues behind a full outgoing queue; past this the socket is dropped. */
+        const val CLOSE_MS = 2_000L
+
+        suspend fun closeBounded(session: DefaultClientWebSocketSession, code: Short) {
+            var queued = false
+            withTimeoutOrNull(CLOSE_MS) {
+                runCatching { session.close(CloseReason(code, "")) }
+                queued = currentCoroutineContext().isActive
+            }
+            if (!queued) session.cancel()
+        }
 
         /** Its own client: no ping interval, like the library's, and frames capped at 16 KiB. */
         fun newClient(): HttpClient = HttpClient(CIO) {

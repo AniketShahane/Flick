@@ -1,7 +1,11 @@
 package com.flick.receiver.update
 
+import com.flick.receiver.net.ConnectionPermit
+import com.flick.receiver.net.ConnectionPermitGate
+import com.flick.receiver.util.JournalLine
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -164,11 +168,49 @@ class UpdatePoliciesTest {
     }
 
     @Test
-    fun storageNeedsTheSizePlusSixtyFourMebibytes() {
+    fun storageNeedsTwiceTheSizePlusSixtyFourMebibytes() {
         val size = 10_000_000L
-        val needed = size + 64L * 1024 * 1024
+        val needed = 2 * size + 64L * 1024 * 1024
         assertEquals(UpdateRefusal.STORAGE, decide(offer(size = size), Facts(free = needed - 1)))
         assertNull(decide(offer(size = size), Facts(free = needed)))
+        // Room for the file alone, not for Android's staged copy beside it.
+        assertEquals(UpdateRefusal.STORAGE, decide(offer(size = size), Facts(free = size + 64L * 1024 * 1024)))
+    }
+
+    @Test
+    fun theStorageNeedNeverOverflows() {
+        assertEquals(2 * 268_435_456L + 64L * 1024 * 1024, UpdateOfferPolicy.storageNeeded(268_435_456L))
+        assertEquals(2L + 64L * 1024 * 1024, UpdateOfferPolicy.storageNeeded(1L))
+        for (size in listOf(0L, -1L, 268_435_457L, Long.MAX_VALUE, Long.MAX_VALUE / 2 + 1, Long.MIN_VALUE)) {
+            assertEquals(size.toString(), Long.MAX_VALUE, UpdateOfferPolicy.storageNeeded(size))
+        }
+        assertEquals(UpdateRefusal.STORAGE, decide(offer(size = 268_435_456L), Facts(free = 2 * 268_435_456L + 64L * 1024 * 1024 - 1)))
+        assertNull(decide(offer(size = 268_435_456L), Facts(free = 2 * 268_435_456L + 64L * 1024 * 1024)))
+    }
+
+    // --- Permits and the commit re-check -------------------------------------------
+
+    @Test
+    fun thePreAuthPoolHoldsTwoAndOnePerPeer() {
+        assertEquals(2, UpdateLimits.MAX_PREAUTH_CONNECTIONS)
+        assertEquals(1, UpdateLimits.MAX_PREAUTH_CONNECTIONS_PER_PEER)
+        val gate = ConnectionPermitGate(UpdateLimits.MAX_PREAUTH_CONNECTIONS, UpdateLimits.MAX_PREAUTH_CONNECTIONS_PER_PEER)
+        val a = gate.tryAcquire("192.168.1.20") as ConnectionPermit.Granted
+        assertEquals(ConnectionPermit.PeerLimit, gate.tryAcquire("192.168.1.20"))
+        // One LAN host cannot hold the channel shut.
+        val b = gate.tryAcquire("192.168.1.21") as ConnectionPermit.Granted
+        assertEquals(ConnectionPermit.GlobalLimit, gate.tryAcquire("192.168.1.22"))
+        a.permit.release()
+        assertTrue(gate.tryAcquire("192.168.1.22") is ConnectionPermit.Granted)
+        b.permit.release()
+    }
+
+    @Test
+    fun theCommitGoesAheadOnlyWithNoCastAndNoForget() {
+        assertTrue(UpdateCommitPolicy.mayCommit(castBusy = false, forgotten = false))
+        assertFalse(UpdateCommitPolicy.mayCommit(castBusy = true, forgotten = false))
+        assertFalse(UpdateCommitPolicy.mayCommit(castBusy = false, forgotten = true))
+        assertFalse(UpdateCommitPolicy.mayCommit(castBusy = true, forgotten = true))
     }
 
     // --- Transfer accounting ----------------------------------------------------
@@ -313,5 +355,53 @@ class UpdatePoliciesTest {
     fun outcomesAreTheJournalsWords() {
         assertEquals("refused:install_blocked", UpdateOutcome.refused(UpdateRefusal.INSTALL_BLOCKED))
         assertEquals("failed:hash", UpdateOutcome.failed(UpdateFailure.HASH))
+        assertEquals("failed:dropped", UpdateOutcome.DROPPED)
+        assertEquals("failed:violation", UpdateOutcome.VIOLATION)
+        assertEquals("installing", UpdateOutcome.INSTALLING)
+        assertEquals("confirm", UpdateOutcome.CONFIRM)
+    }
+
+    @Test
+    fun everyOutcomeIsAJournalToken() {
+        val outcomes = listOf(UpdateOutcome.INSTALLING, UpdateOutcome.CONFIRM, UpdateOutcome.DROPPED, UpdateOutcome.VIOLATION) +
+            UpdateRefusal.entries.map(UpdateOutcome::refused) + UpdateFailure.entries.map(UpdateOutcome::failed)
+        for (outcome in outcomes) assertEquals(outcome, outcome, JournalLine.value(outcome))
+    }
+
+    @Test
+    fun onlyAndroidsFirstAnswerToACommitIsJournaled() {
+        val answers = FirstAnswers()
+        assertTrue(answers.take(7))
+        assertFalse(answers.take(7))
+        assertTrue(answers.take(8))
+        // No session id: nothing to match a second answer against.
+        assertTrue(answers.take(-1))
+        assertTrue(answers.take(-1))
+    }
+
+    // --- Signing-certificate flags -------------------------------------------------
+
+    @Test
+    fun archivesOnApi28To30AlsoAskForSignatures() {
+        val signing = 0x08000000
+        val legacy = 0x40
+        assertEquals(legacy, SigningCertificates.archiveFlags(26))
+        assertEquals(legacy, SigningCertificates.archiveFlags(27))
+        for (sdk in 28..30) assertEquals(sdk.toString(), signing or legacy, SigningCertificates.archiveFlags(sdk))
+        assertEquals(signing, SigningCertificates.archiveFlags(31))
+        assertEquals(signing, SigningCertificates.archiveFlags(35))
+        assertEquals(legacy, SigningCertificates.installedFlags(27))
+        assertEquals(signing, SigningCertificates.installedFlags(28))
+    }
+
+    @Test
+    fun theCurrentSignerSetWinsAndTheLegacyOneFillsInOnlyWhenItIsMissing() {
+        val current = arrayOf("current")
+        val legacy = arrayOf("legacy")
+        assertTrue(SigningCertificates.choose(current, legacy).contentEquals(current))
+        assertTrue(SigningCertificates.choose(null, legacy).contentEquals(legacy))
+        assertTrue(SigningCertificates.choose(emptyArray(), legacy).contentEquals(legacy))
+        assertNull(SigningCertificates.choose<String>(null, null))
+        assertEquals(0, SigningCertificates.choose(emptyArray<String>(), emptyArray())!!.size)
     }
 }

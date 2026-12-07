@@ -1,10 +1,13 @@
 package com.flick.sender.update
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
@@ -13,6 +16,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
+import java.io.IOException
 import java.io.InputStream
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -26,12 +30,20 @@ class UpdateExchangeTest {
         var onText: (String) -> Unit = {}
         var onBinary: (Long) -> Unit = {}
 
+        /** Thrown by the send of this frame index (0-based), as a dead socket's send would. */
+        var failBinaryAt: Int = -1
+        var failWith: Throwable = IOException("reset")
+
         fun tv(text: String) {
             incoming.trySend(WireFrame.Text(text))
         }
 
         fun end() {
             incoming.trySend(WireFrame.End)
+        }
+
+        fun closeFrame() {
+            incoming.trySend(WireFrame.Closed)
         }
 
         val sentBytes: Long get() = binaries.sumOf { it.size.toLong() }
@@ -42,6 +54,7 @@ class UpdateExchangeTest {
         }
 
         override suspend fun sendBinary(bytes: ByteArray) {
+            if (binaries.size == failBinaryAt) throw failWith
             gate?.receive()
             binaries += bytes
             onBinary(sentBytes)
@@ -332,5 +345,95 @@ class UpdateExchangeTest {
         gate.send(Unit)
         gate.send(Unit)
         assertEquals(UpdateOutcome.Restarting, run.await())
+    }
+
+    @Test
+    fun aSendThatDiesWithItsOwnCancellationIsALostSocketNotACancel() = runTest {
+        for (thrown in listOf<Throwable>(CancellationException("socket closed"), IOException("reset"))) {
+            val wire = FakeWire()
+            wire.acceptOffers()
+            wire.failBinaryAt = 1
+            wire.failWith = thrown
+            assertEquals(thrown.toString(), UpdateOutcome.Broken("write"), install(wire))
+            assertEquals(1, wire.binaries.size)
+        }
+    }
+
+    @Test
+    fun aSendThatMakesNoProgressFor15SecondsEndsTheAttempt() = runTest {
+        val gate = Channel<Unit>()
+        val wire = FakeWire(gate)
+        wire.acceptOffers()
+        val run = async { install(wire) }
+        runCurrent()
+        advanceTimeBy(UpdateExchange.SEND_STALL_MS - 1)
+        runCurrent()
+        assertTrue("still waiting just under 15 s", !run.isCompleted)
+        advanceTimeBy(UpdateExchange.LAST_WORD_MS + 2)
+        runCurrent()
+        assertEquals(UpdateOutcome.Broken("stalled"), run.await())
+        assertEquals(listOf(CloseCodes.NORMAL), wire.closes)
+        assertTrue(wire.binaries.isEmpty())
+    }
+
+    @Test
+    fun aCloseFrameAfterInstallingMeansTheInstallDidNotHappen() = runTest {
+        val wire = FakeWire()
+        val events = mutableListOf<InstallEvent>()
+        wire.acceptOffers()
+        wire.onBinary = {
+            if (it == data.size.toLong()) {
+                wire.tv("""{"t":"updInstalling","v":1}""")
+                wire.closeFrame()
+            }
+        }
+        assertEquals(UpdateOutcome.Unfinished, install(wire, events = events))
+        assertEquals(InstallEvent.Installing, events.last())
+    }
+
+    @Test
+    fun aCloseFrameBeforeInstallingIsALostSocket() = runTest {
+        val wire = FakeWire()
+        wire.acceptOffers()
+        wire.onBinary = { if (it == data.size.toLong()) wire.closeFrame() }
+        assertEquals(UpdateOutcome.Broken("closed"), install(wire))
+    }
+
+    @Test
+    fun cancellingBeforeTheAnswerHangsUpWithoutUpdCancel() = runTest {
+        val wire = FakeWire()
+        var cancel = false
+        val run = async { install(wire, cancel = { cancel }) }
+        runCurrent()
+        cancel = true
+        advanceTimeBy(UpdateExchange.CANCEL_POLL_MS + 1)
+        runCurrent()
+        assertEquals(UpdateOutcome.Cancelled, run.await())
+        assertTrue(wire.texts.none { it == UpdateFrames.cancel() })
+        assertTrue(wire.binaries.isEmpty())
+        assertEquals(listOf(CloseCodes.NORMAL), wire.closes)
+    }
+
+    @Test
+    fun anUnansweredOfferStillTimesOutAfter20Seconds() = runTest {
+        val wire = FakeWire()
+        val started = currentTime
+        assertEquals(UpdateOutcome.Broken("answer_timeout"), install(wire))
+        assertEquals(UpdateExchange.ANSWER_MS, currentTime - started)
+    }
+
+    @Test
+    fun repeatedConfirmationsDoNotExtendTheInstallDeadline() = runTest {
+        val wire = FakeWire()
+        wire.acceptOffers()
+        wire.onBinary = { if (it == data.size.toLong()) wire.tv("""{"t":"updInstalling","v":1}""") }
+        val run = async { install(wire) }
+        runCurrent()
+        repeat(12) {
+            advanceTimeBy(60_000L)
+            wire.tv("""{"t":"updConfirm","v":1}""")
+            runCurrent()
+        }
+        assertEquals(UpdateOutcome.Broken("install_timeout"), run.await())
     }
 }

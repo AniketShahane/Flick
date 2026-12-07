@@ -11,7 +11,11 @@ import io.ktor.websocket.readText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -40,7 +44,12 @@ interface UpdateHost {
 
     fun installAllowed(): Boolean
     fun freeCacheBytes(): Long
-    fun transferFile(): File
+
+    /** A fresh file for one offer, under the app's private cache. */
+    fun newTransferFile(): File
+
+    /** The offer that took [file] has ended; the start-up sweep may delete it again. */
+    fun releaseTransferFile(file: File)
 }
 
 /** The §8 marker's writer. */
@@ -60,6 +69,52 @@ sealed interface UpdateUi {
     data object InstallBlocked : UpdateUi
 }
 
+/** The socket one authenticated session owns, and the handler serving it. */
+internal class UpdateLink(val keyId: String, val session: DefaultWebSocketSession, private val handler: Job?) {
+    /** Set once by a forget; the session checks it at each frame and before the marker and the commit. */
+    val forgotten = AtomicBoolean(false)
+
+    fun closeForForget() {
+        if (!forgotten.compareAndSet(false, true)) return
+        session.launch {
+            withTimeoutOrNull(FORGET_CLOSE_MS) { session.close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "forgotten")) }
+            handler?.cancel(CancellationException("forgotten"))
+        }
+    }
+
+    private companion object {
+        const val FORGET_CLOSE_MS = 2_000L
+    }
+}
+
+/** A handshake that has named [keyId]; a forget before it authenticates marks it. */
+internal class UpdateTicket(val keyId: String) {
+    @Volatile var revoked = false
+}
+
+/** A commit Android has not answered yet. [link] is the socket to tell, while it lasts. */
+internal class PendingInstall(val sessionId: Int, val untilMs: Long, @Volatile var link: UpdateLink?) {
+    val confirmed = AtomicBoolean(false)
+}
+
+/**
+ * The update state of the whole process. [UpdateServer] is composition-scoped, and a new
+ * composition builds a new one while the old one's socket may still be finishing; the
+ * one offer (§2), the unanswered commit, the card and what a forget must reach must not be
+ * duplicated with it.
+ */
+class UpdateSlot internal constructor() {
+    internal val tickets: MutableSet<UpdateTicket> = ConcurrentHashMap.newKeySet()
+    internal val links: MutableSet<UpdateLink> = ConcurrentHashMap.newKeySet()
+    internal val offerHolder = AtomicReference<UpdateLink?>(null)
+    internal val pending = AtomicReference<PendingInstall?>(null)
+    internal val ui = MutableStateFlow<UpdateUi>(UpdateUi.Idle)
+
+    companion object {
+        val process = UpdateSlot()
+    }
+}
+
 /**
  * The TV end of `/update` (`docs/design/update-channel.md`). The control server applies
  * `/control`'s pre-read gates and hands the socket here; the permit pool, the §3 handshake
@@ -75,28 +130,13 @@ class UpdateServer(
     private val running: () -> RunningFacts,
     private val installer: SelfInstaller,
     private val marker: InstallMarkerWriter,
-    scope: CoroutineScope,
+    private val scope: CoroutineScope,
     installEvents: Flow<InstallEvent> = UpdateInstallEvents.events,
     private val clock: () -> Long,
     private val wallClock: () -> Long = System::currentTimeMillis,
     private val journal: (versionCode: Long, outcome: String) -> Unit = UpdateJournal::offer,
+    private val slot: UpdateSlot = UpdateSlot.process,
 ) {
-    private class Ticket(val keyId: String) {
-        @Volatile var revoked = false
-    }
-
-    private class Link(val keyId: String, val session: DefaultWebSocketSession) {
-        val closing = AtomicBoolean(false)
-
-        fun closeForForget() {
-            if (!closing.compareAndSet(false, true)) return
-            session.launch { session.closeWith(CloseReason.Codes.VIOLATED_POLICY, "forgotten") }
-        }
-    }
-
-    /** A commit Android has not answered yet. [link] is the socket to tell, while it lasts. */
-    private class PendingInstall(val sessionId: Int, val untilMs: Long, @Volatile var link: Link?)
-
     private sealed interface PreOffer {
         data class Offered(val offer: UpdateOffer) : PreOffer
         data object Ended : PreOffer
@@ -108,20 +148,32 @@ class UpdateServer(
         data class Failed(val reason: UpdateFailure) : TransferEnd
         data class Violation(val what: String) : TransferEnd
         data object Ended : TransferEnd
+        data object Forgotten : TransferEnd
     }
 
-    private val permits = ConnectionPermitGate(MAX_PREAUTH_CONNECTIONS, MAX_PREAUTH_CONNECTIONS_PER_PEER)
-    private val tickets: MutableSet<Ticket> = ConcurrentHashMap.newKeySet()
-    private val links: MutableSet<Link> = ConcurrentHashMap.newKeySet()
-    private val offerHolder = AtomicReference<Link?>(null)
-    private val pending = AtomicReference<PendingInstall?>(null)
+    /** The one §12 line that ends an offer on the TV's side; later calls are no-ops. */
+    private inner class OfferEnd(private val versionCode: Long) {
+        var written = false
+            private set
+
+        fun line(outcome: String) {
+            if (written) return
+            written = true
+            journal(versionCode, outcome)
+        }
+    }
+
+    private val permits = ConnectionPermitGate(UpdateLimits.MAX_PREAUTH_CONNECTIONS, UpdateLimits.MAX_PREAUTH_CONNECTIONS_PER_PEER)
+    private val tickets = slot.tickets
+    private val links = slot.links
     private val random = SecureRandom()
 
-    private val _ui = MutableStateFlow<UpdateUi>(UpdateUi.Idle)
+    private val _ui = slot.ui
     val ui: StateFlow<UpdateUi> = _ui
 
     init {
         scope.launch { installEvents.collect(::onInstallEvent) }
+        slot.pending.get()?.let(::expireLater)
     }
 
     /** Call after the pairing store has durably removed [keyId]. A committed install is not recalled. */
@@ -149,7 +201,7 @@ class UpdateServer(
             ConnectionPermit.PeerLimit -> return session.closePolicy("preauth_limit scope=peer")
             ConnectionPermit.GlobalLimit -> return session.closePolicy("preauth_limit scope=global")
         }
-        val ticket = AtomicReference<Ticket?>()
+        val ticket = AtomicReference<UpdateTicket?>()
         try {
             val step = try {
                 withTimeoutOrNull(AUTH_TIMEOUT_MS) { session.handshake(peer, host, port, ticket) }
@@ -161,7 +213,7 @@ class UpdateServer(
                 if (step == UpdateHandshake.Step.Deny) runCatching { session.send(Frame.Text(UpdateFrames.denied())) }
                 return session.closePolicy(if (step == null) "auth_timeout" else "auth_refused")
             }
-            val link = Link(proven.keyId, session)
+            val link = UpdateLink(proven.keyId, session, currentCoroutineContext()[Job])
             // Registered before the ticket is read: a forget after this line finds the link,
             // and one before it has marked the ticket.
             links.add(link)
@@ -175,8 +227,8 @@ class UpdateServer(
                 session.serveSession(link, proven.readyFrame)
             } finally {
                 links.remove(link)
-                offerHolder.compareAndSet(link, null)
-                pending.get()?.let { if (it.link === link) it.link = null }
+                slot.offerHolder.compareAndSet(link, null)
+                slot.pending.get()?.let { if (it.link === link) it.link = null }
             }
         } finally {
             ticket.getAndSet(null)?.let(tickets::remove)
@@ -187,7 +239,7 @@ class UpdateServer(
         peer: String,
         host: String,
         port: Int,
-        ticket: AtomicReference<Ticket?>,
+        ticket: AtomicReference<UpdateTicket?>,
     ): UpdateHandshake.Step? {
         val machine = UpdateHandshake(
             tvId = tvId(),
@@ -195,7 +247,7 @@ class UpdateServer(
             serverHost = host,
             serverPort = port,
             findKey = { claimedTvId, keyId ->
-                val claim = Ticket(keyId)
+                val claim = UpdateTicket(keyId)
                 tickets.add(claim)
                 ticket.set(claim)
                 findKey(claimedTvId, keyId)
@@ -217,18 +269,26 @@ class UpdateServer(
     }
 
     private fun installPending(): Boolean {
-        val current = pending.get() ?: return false
+        val current = slot.pending.get() ?: return false
         if (clock() < current.untilMs) return true
-        pending.compareAndSet(current, null)
+        slot.pending.compareAndSet(current, null)
         return false
     }
 
-    private suspend fun DefaultWebSocketSession.serveSession(link: Link, readyFrame: String) {
+    /** Clears a commit Android never answered, and its card, even when no socket is left to wait on it. */
+    private fun expireLater(current: PendingInstall) {
+        scope.launch {
+            delay((current.untilMs - clock()).coerceAtLeast(0L))
+            if (slot.pending.compareAndSet(current, null)) _ui.compareAndSet(UpdateUi.Installing, UpdateUi.Idle)
+        }
+    }
+
+    private suspend fun DefaultWebSocketSession.serveSession(link: UpdateLink, readyFrame: String) {
         FlickLog.i("update", "auth ok keyIdFp=${FlickLog.fp(link.keyId)}")
         // A send fails only when the socket has gone, which ends the session either way.
         if (runCatching { send(Frame.Text(readyFrame)) }.isFailure) return
         // §2: a session that authenticates while another holds an offer is refused any offer.
-        val refuseAll = offerHolder.get() != null || installPending()
+        val refuseAll = slot.offerHolder.get() != null || installPending()
         val busy = refuseAll || host.castBusy()
         val installAllowed = host.installAllowed()
         if (runCatching { send(Frame.Text(UpdateFrames.status(host.versionCode, host.versionName, installAllowed, busy))) }.isFailure) return
@@ -241,10 +301,10 @@ class UpdateServer(
             is PreOffer.Offered -> pre.offer
         }
         FlickLog.i("update", "offer versionCode=${offer.versionCode} size=${offer.size}")
-        val claimed = !refuseAll && !link.closing.get() && offerHolder.compareAndSet(null, link)
+        val claimed = !refuseAll && !link.forgotten.get() && slot.offerHolder.compareAndSet(null, link)
         val refusal = UpdateOfferPolicy.decide(offer, offerFacts(claimed))
         if (refusal != null) {
-            if (claimed) offerHolder.compareAndSet(link, null)
+            if (claimed) slot.offerHolder.compareAndSet(link, null)
             if (refusal == UpdateRefusal.INSTALL_BLOCKED) _ui.value = UpdateUi.InstallBlocked
             FlickLog.i("update", "refused reason=${refusal.wire}")
             journal(offer.versionCode, UpdateOutcome.refused(refusal))
@@ -274,28 +334,24 @@ class UpdateServer(
         }
     }
 
-    private suspend fun DefaultWebSocketSession.receiveAndInstall(link: Link, offer: UpdateOffer) {
-        val file = host.transferFile()
+    private suspend fun DefaultWebSocketSession.receiveAndInstall(link: UpdateLink, offer: UpdateOffer) {
+        val file = host.newTransferFile()
+        val end = OfferEnd(offer.versionCode)
         var handedOver = false
         try {
             _ui.value = UpdateUi.Receiving(0L, offer.size)
-            if (runCatching { send(Frame.Text(UpdateFrames.accept())) }.isFailure) {
-                _ui.value = UpdateUi.Failed(null)
-                return
-            }
-            val end = receiveFile(file, offer)
-            FlickLog.i("update", "transfer end=${end::class.simpleName}")
-            val sha256 = when (end) {
-                is TransferEnd.Complete -> end.sha256
-                is TransferEnd.Failed -> return fail(offer, end.reason, file)
+            if (runCatching { send(Frame.Text(UpdateFrames.accept())) }.isFailure) return
+            val transfer = receiveFile(link, file, offer)
+            FlickLog.i("update", "transfer end=${transfer::class.simpleName}")
+            val sha256 = when (transfer) {
+                is TransferEnd.Complete -> transfer.sha256
+                is TransferEnd.Failed -> return fail(offer, transfer.reason, file, end)
                 is TransferEnd.Violation -> {
-                    _ui.value = UpdateUi.Failed(null)
-                    return closePolicy("violation frame=${end.what}")
+                    end.line(UpdateOutcome.VIOLATION)
+                    return closePolicy("violation frame=${transfer.what}")
                 }
-                TransferEnd.Ended -> {
-                    _ui.value = UpdateUi.Failed(null)
-                    return
-                }
+                // The forget closes the socket itself.
+                TransferEnd.Ended, TransferEnd.Forgotten -> return
             }
             _ui.value = UpdateUi.Installing
             val runningNow = running()
@@ -304,28 +360,77 @@ class UpdateServer(
             }
             if (failure != null) {
                 FlickLog.i("update", "verify failed reason=${failure.wire}")
-                return fail(offer, failure, file)
+                return fail(offer, failure, file, end)
             }
-            if (!marker.write(InstallMarker(offer.versionCode, wallClock()))) return fail(offer, UpdateFailure.STORAGE, file)
-            val sessionId = try {
-                withContext(Dispatchers.IO) { installer.install(file, offer.size, offer.versionCode) }
-            } catch (failure: Exception) {
-                FlickLog.w("update", "install commit failed", failure)
-                marker.clear()
-                return fail(offer, UpdateFailure.INSTALL, file)
+            if (link.forgotten.get()) {
+                FlickLog.i("update", "abandoned reason=forgotten stage=verified")
+                return
             }
+            if (!marker.write(InstallMarker(offer.versionCode, wallClock()))) return fail(offer, UpdateFailure.STORAGE, file, end)
+            val sessionId = commit(link, offer, file, end) ?: return
             handedOver = true
-            pending.set(PendingInstall(sessionId, clock() + INSTALL_WAIT_MS, link))
             FlickLog.i("update", "installing versionCode=${offer.versionCode} session=$sessionId")
-            journal(offer.versionCode, UpdateOutcome.INSTALLING)
+            end.line(UpdateOutcome.INSTALLING)
             runCatching { send(Frame.Text(UpdateFrames.installing())) }
             awaitInstall(sessionId)
         } finally {
-            if (!handedOver) withContext(NonCancellable + Dispatchers.IO) { file.delete() }
+            if (!handedOver) {
+                withContext(NonCancellable + Dispatchers.IO) { file.delete() }
+                // Whatever ended this before Android had the file (a drop, a forget, the engine
+                // stopping), the card must not stay up.
+                val shown = _ui.value
+                if (shown is UpdateUi.Receiving || shown == UpdateUi.Installing) _ui.compareAndSet(shown, UpdateUi.Failed(null))
+            }
+            host.releaseTransferFile(file)
+            end.line(UpdateOutcome.DROPPED)
         }
     }
 
-    private suspend fun DefaultWebSocketSession.receiveFile(file: File, offer: UpdateOffer): TransferEnd {
+    /**
+     * Stages the verified file with Android, looks again (§7), then commits. Returns the
+     * session id once Android has the commit, or null after the offer ended here. The marker
+     * is written; it is cleared on every path that commits nothing.
+     */
+    private suspend fun DefaultWebSocketSession.commit(link: UpdateLink, offer: UpdateOffer, file: File, end: OfferEnd): Int? {
+        var sessionId = -1
+        var mine: PendingInstall? = null
+        var committed = false
+        val undo = {
+            if (sessionId >= 0) installer.abandon(sessionId)
+            mine?.let { slot.pending.compareAndSet(it, null) }
+            marker.clear()
+        }
+        try {
+            // A forget cancels this handler; the copy finishes and is then abandoned below.
+            sessionId = withContext(NonCancellable + Dispatchers.IO) { installer.stage(file, offer.size) }
+            currentCoroutineContext().ensureActive()
+            val castBusy = host.castBusy()
+            val forgotten = link.forgotten.get()
+            if (!UpdateCommitPolicy.mayCommit(castBusy, forgotten)) {
+                FlickLog.i("update", "commit abandoned castBusy=$castBusy forgotten=$forgotten")
+                withContext(NonCancellable + Dispatchers.IO) { undo() }
+                fail(offer, UpdateFailure.INSTALL, file, end)
+                return null
+            }
+            // Before the commit: Android's answer can arrive before commit() returns.
+            mine = PendingInstall(sessionId, clock() + INSTALL_WAIT_MS, link)
+            slot.pending.set(mine)
+            withContext(NonCancellable + Dispatchers.IO) { installer.commit(sessionId, offer.versionCode) }
+            committed = true
+        } catch (cancelled: CancellationException) {
+            if (!committed) withContext(NonCancellable + Dispatchers.IO) { undo() }
+            throw cancelled
+        } catch (failure: Exception) {
+            FlickLog.w("update", "install commit failed", failure)
+            withContext(NonCancellable + Dispatchers.IO) { undo() }
+            fail(offer, UpdateFailure.INSTALL, file, end)
+            return null
+        }
+        expireLater(mine)
+        return sessionId
+    }
+
+    private suspend fun DefaultWebSocketSession.receiveFile(link: UpdateLink, file: File, offer: UpdateOffer): TransferEnd {
         val transfer = UpdateTransfer(offer.size, clock())
         val digest = MessageDigest.getInstance("SHA-256")
         val out = try {
@@ -351,6 +456,7 @@ class UpdateServer(
                     if (cause is CancellationException) throw cause
                     return TransferEnd.Ended
                 }
+                if (link.forgotten.get()) return TransferEnd.Forgotten
                 when (frame) {
                     is Frame.Binary -> {
                         if (!frame.fin) return TransferEnd.Violation("binary_fragment")
@@ -396,8 +502,10 @@ class UpdateServer(
         }
     }
 
+    /** §7: a Close frame after `updInstalling` tells the phone the install did not happen. */
     private suspend fun DefaultWebSocketSession.awaitInstall(sessionId: Int) {
-        val ended = withTimeoutOrNull(INSTALL_WAIT_MS) {
+        val untilMs = slot.pending.get()?.takeIf { it.sessionId == sessionId }?.untilMs ?: (clock() + INSTALL_WAIT_MS)
+        val ended = withTimeoutOrNull((untilMs - clock()).coerceAtLeast(1L)) {
             while (true) {
                 val frame = receiveOrNull() ?: break
                 if (frame !is Frame.Text || !frame.fin) {
@@ -423,16 +531,18 @@ class UpdateServer(
     }
 
     private fun onInstallEvent(event: InstallEvent) {
-        val current = pending.get()?.takeIf { it.sessionId == event.sessionId } ?: return
+        val current = slot.pending.get()?.takeIf { it.sessionId == event.sessionId } ?: return
         val link = current.link
         when (event) {
             is InstallEvent.Confirming -> {
+                // Every live server collects the same events; one of them tells the phone.
+                if (!current.confirmed.compareAndSet(false, true)) return
                 FlickLog.i("update", "confirm session=${event.sessionId}")
                 val session = link?.session ?: return
                 session.launch { runCatching { session.send(Frame.Text(UpdateFrames.confirm())) } }
             }
             is InstallEvent.Failed -> {
-                pending.compareAndSet(current, null)
+                if (!slot.pending.compareAndSet(current, null)) return
                 _ui.value = UpdateUi.Failed(UpdateFailure.INSTALL)
                 val session = link?.session ?: return
                 session.launch {
@@ -444,11 +554,11 @@ class UpdateServer(
     }
 
     /** §7: the file is gone before the phone hears why. */
-    private suspend fun DefaultWebSocketSession.fail(offer: UpdateOffer, reason: UpdateFailure, file: File) {
-        withContext(Dispatchers.IO) { file.delete() }
+    private suspend fun DefaultWebSocketSession.fail(offer: UpdateOffer, reason: UpdateFailure, file: File, end: OfferEnd) {
         _ui.value = UpdateUi.Failed(reason)
         FlickLog.i("update", "failed reason=${reason.wire} versionCode=${offer.versionCode}")
-        journal(offer.versionCode, UpdateOutcome.failed(reason))
+        end.line(UpdateOutcome.failed(reason))
+        withContext(NonCancellable + Dispatchers.IO) { file.delete() }
         runCatching { send(Frame.Text(UpdateFrames.failed(reason))) }
         closeWith(CloseReason.Codes.NORMAL, "failed")
     }
@@ -464,8 +574,6 @@ class UpdateServer(
     }
 
     private companion object {
-        const val MAX_PREAUTH_CONNECTIONS = 1
-        const val MAX_PREAUTH_CONNECTIONS_PER_PEER = 1
         const val AUTH_TIMEOUT_MS = 6_000L
         const val NO_OFFER_MS = 30_000L
 

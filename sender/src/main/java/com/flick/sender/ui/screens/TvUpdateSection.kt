@@ -150,4 +150,5 @@ internal fun problemMessage(problem: TvUpdateProblem): Int = when (problem) {
     TvUpdateProblem.LOST -> R.string.tv_update_failed_lost
     TvUpdateProblem.ASSET -> R.string.tv_update_failed_asset
     TvUpdateProblem.NOT_INSTALLED -> R.string.tv_update_failed_not_installed
+    TvUpdateProblem.UNFINISHED -> R.string.tv_update_failed_unfinished
 }

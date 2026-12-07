@@ -60,6 +60,13 @@ class JournalLineTest {
             "2026-11-17T04:05:06.007Z update replaced version=1244 relaunch=sent",
             JournalLine.format(STAMP_MS, "update replaced", listOf("version" to 1244L, "relaunch" to "sent")),
         )
+        for (raw in listOf("installing", "confirm", "failed:install", "failed:dropped", "failed:violation", "refused:not_open")) {
+            assertEquals(raw, raw, JournalLine.value(raw))
+        }
+        assertEquals(
+            "2026-11-17T04:05:06.007Z update offer=1244 outcome=failed:dropped",
+            JournalLine.format(STAMP_MS, "update", listOf("offer" to 1244L, "outcome" to "failed:dropped")),
+        )
         for (raw in listOf("refused:", "refused:a:b", ":busy", "refused:Busy", "a:1b")) {
             assertEquals(raw, JournalLine.INVALID, JournalLine.value(raw))
         }

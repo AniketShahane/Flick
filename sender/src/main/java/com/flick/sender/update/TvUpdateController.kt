@@ -2,8 +2,10 @@ package com.flick.sender.update
 
 import com.flick.sender.library.LibraryLink
 import com.flick.sender.net.ControlClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,6 +22,12 @@ data class TvUpdateState(
     val castBlocked: Boolean = false,
 ) {
     val hidden: Boolean get() = carried == null
+
+    /** §9: while an update is being sent or its outcome awaited, this phone starts no cast. */
+    val holdsCasts: Boolean get() = when (phase) {
+        TvUpdatePhase.Offering, is TvUpdatePhase.Sending, TvUpdatePhase.Installing, TvUpdatePhase.ConfirmOnTv -> true
+        else -> false
+    }
 }
 
 sealed interface TvUpdatePhase {
@@ -57,7 +65,10 @@ enum class TvUpdateProblem {
     ASSET,
 
     /** The TV came back after the install still on an older build. */
-    NOT_INSTALLED;
+    NOT_INSTALLED,
+
+    /** The TV closed the socket after `updInstalling`: Android never installed (§7). */
+    UNFINISHED;
 
     companion object {
         fun of(failure: UpdateFailure): TvUpdateProblem = when (failure) {
@@ -75,6 +86,7 @@ enum class TvUpdateProblem {
         fun ofBroken(reason: String): TvUpdateProblem = when (reason) {
             "denied" -> DENIED
             "asset" -> ASSET
+            "stalled" -> TIMEOUT
             else -> LOST
         }
     }
@@ -119,6 +131,10 @@ internal class TvUpdateController(
     // The versionCode offered before the TV restarted, until a status read settles it.
     private var awaitingOffered: Int? = null
     private var job: Job? = null
+
+    // §7: settles Restarting when control v2 never dropped, or never came back.
+    private var restartTimer: Job? = null
+    private var cancelWatchdog: Job? = null
 
     // Moves on every dial, so an abandoned one can never land its answer.
     private var opToken = 0L
@@ -172,12 +188,16 @@ internal class TvUpdateController(
                 tv = null
                 tvFor = null
             }
+            if (phase is TvUpdatePhase.Restarting) armRestartTimer()
         }
         publish()
     }
 
     /** A cast started, queued, ended or began reattaching. */
     fun onCastActivity() = publish()
+
+    /** §9: no cast may start while this is true. */
+    fun holdsCasts(): Boolean = installing || _state.value.holdsCasts
 
     /** "Update TV". */
     fun updateTv() {
@@ -191,25 +211,61 @@ internal class TvUpdateController(
         installing = true
         cancelAsked = false
         publishedSent = 0L
+        awaitingOffered = null
+        restartTimer?.cancel()
+        restartTimer = null
         phase = TvUpdatePhase.Offering
         publish()
         log("update offered versionCode=${build.manifest.versionCode}")
         job = scope.launch {
-            val outcome = try {
-                dialer.install(target, build, { cancelAsked }, ::onInstallEvent)
-            } finally {
-                if (opToken == token) {
-                    running = false
-                    installing = false
-                }
-            }
-            if (opToken == token) onInstallOutcome(endpoint, build, outcome)
+            val outcome = settle { dialer.install(target, build, { cancelAsked }, ::onInstallEvent) }
+            if (opToken != token) return@launch
+            running = false
+            installing = false
+            job = null
+            cancelWatchdog?.cancel()
+            cancelWatchdog = null
+            onInstallOutcome(endpoint, build, outcome)
         }
     }
 
-    /** Cancel, only while bytes are still going: after the last one the phone may send nothing (§6). */
+    /**
+     * Cancel, only while bytes are still going: after the last one the phone may send nothing
+     * (§6). The session sends `updCancel` (or hangs up before the answer) at its next chance;
+     * a session blocked in a send gets [CANCEL_GRACE_MS] and is then abandoned.
+     */
     fun cancel() {
-        if (installing && (phase is TvUpdatePhase.Sending || phase == TvUpdatePhase.Offering)) cancelAsked = true
+        if (!installing || !phase.cancellable() || cancelAsked) return
+        cancelAsked = true
+        val token = opToken
+        cancelWatchdog = scope.launch {
+            delay(CANCEL_GRACE_MS)
+            if (opToken != token || !installing || !phase.cancellable()) return@launch
+            log("update cancel abandoned the session")
+            opToken++
+            running = false
+            installing = false
+            job?.cancel()
+            job = null
+            cancelWatchdog = null
+            phase = TvUpdatePhase.Failed(TvUpdateProblem.CANCELLED)
+            publish()
+        }
+    }
+
+    private fun TvUpdatePhase.cancellable() = this is TvUpdatePhase.Sending || this == TvUpdatePhase.Offering
+
+    /**
+     * Every session ends in an outcome. A CancellationException that is not this job's own
+     * (a dead socket's) and any other escape both read as a lost socket; when the job itself
+     * was cancelled, the caller's token check drops the answer.
+     */
+    private suspend fun settle(dial: suspend () -> UpdateOutcome): UpdateOutcome = try {
+        dial()
+    } catch (_: CancellationException) {
+        UpdateOutcome.Broken("lost")
+    } catch (e: Exception) {
+        UpdateOutcome.Broken(e.javaClass.simpleName)
     }
 
     private fun onInstallEvent(event: InstallEvent) {
@@ -246,8 +302,10 @@ internal class TvUpdateController(
         phase = when (outcome) {
             UpdateOutcome.Restarting -> {
                 awaitingOffered = build.manifest.versionCode
+                armRestartTimer()
                 TvUpdatePhase.Restarting(build.manifest.versionCode)
             }
+            UpdateOutcome.Unfinished -> TvUpdatePhase.Failed(TvUpdateProblem.UNFINISHED)
             is UpdateOutcome.Refused -> TvUpdatePhase.Refused(outcome.reason)
             is UpdateOutcome.Failed -> TvUpdatePhase.Failed(TvUpdateProblem.of(outcome.reason))
             UpdateOutcome.Cancelled -> TvUpdatePhase.Failed(TvUpdateProblem.CANCELLED)
@@ -287,12 +345,35 @@ internal class TvUpdateController(
         phase = awaitingOffered?.let(TvUpdatePhase::Restarting) ?: TvUpdatePhase.Checking
         publish()
         job = scope.launch {
-            val outcome = try {
-                dialer.status(target)
-            } finally {
-                if (opToken == token) running = false
+            val outcome = settle { dialer.status(target) }
+            if (opToken != token) return@launch
+            running = false
+            job = null
+            onStatusOutcome(endpoint, outcome)
+        }
+    }
+
+    /**
+     * §7: the new build is confirmed at the next control-v2 authentication, or after
+     * [RESTART_CONFIRM_MS] if that never comes. Re-armed whenever Restarting is left with
+     * nothing pending, so the phase always has a timer or a dial that ends it.
+     */
+    private fun armRestartTimer() {
+        if (restartTimer?.isActive == true) return
+        restartTimer = scope.launch {
+            delay(RESTART_CONFIRM_MS)
+            restartTimer = null
+            if (awaitingOffered == null || running || phase !is TvUpdatePhase.Restarting) return@launch
+            val endpoint = phone.verifiedEndpoint()
+            if (endpoint != null && endpoint.tvId != tooOldTvId && phone.pairingKey(endpoint) != null) {
+                probe()
+            } else {
+                // Control is not back: the next authentication settles it (awaitingOffered stays).
+                phase = TvUpdatePhase.NotConnected
+                tv = null
+                tvFor = null
+                publish()
             }
-            if (opToken == token) onStatusOutcome(endpoint, outcome)
         }
     }
 
@@ -303,6 +384,8 @@ internal class TvUpdateController(
                 tvFor = endpoint.tvId
                 val offered = awaitingOffered
                 awaitingOffered = null
+                restartTimer?.cancel()
+                restartTimer = null
                 phase = when {
                     offered == null -> idlePhase()
                     outcome.tv.versionCode >= offered -> TvUpdatePhase.Done(outcome.tv)
@@ -318,6 +401,14 @@ internal class TvUpdateController(
             else -> phase = TvUpdatePhase.Failed(TvUpdateProblem.LOST)
         }
         publish()
+    }
+
+    companion object {
+        /** §7: how long Restarting waits for control v2 to drop and return before it reads the status itself. */
+        const val RESTART_CONFIRM_MS = 180_000L
+
+        /** The session's own cancel waits [UpdateExchange.CANCEL_MS] for the TV's answer. */
+        const val CANCEL_GRACE_MS = UpdateExchange.CANCEL_MS + 2_000L
     }
 
     private fun idlePhase(): TvUpdatePhase {

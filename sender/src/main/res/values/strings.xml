@@ -377,6 +377,7 @@
     <string name="tv_update_failed_lost">Lost touch with your TV. Try again.</string>
     <string name="tv_update_failed_asset">This phone couldn\'t read the build it carries.</string>
     <string name="tv_update_failed_not_installed">Your TV is back, but still on its old build. Try again.</string>
+    <string name="tv_update_failed_unfinished">Your TV didn\'t finish installing. Try again.</string>
     <!-- The "Connect?" prompt (library contract §13.5). A heads-up shown on the lock screen
          too, so it names the TV and nothing else. -->
     <string name="tv_connect_channel_name">TV connection requests</string>

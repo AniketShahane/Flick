@@ -108,11 +108,26 @@ object UpdateOfferPolicy {
         facts.busy() -> UpdateRefusal.BUSY
         offer.versionCode <= facts.runningVersionCode() -> UpdateRefusal.NOT_NEWER
         offer.size !in 1..UpdateWire.MAX_SIZE -> UpdateRefusal.TOO_LARGE
-        facts.freeCacheBytes() < offer.size + STORAGE_HEADROOM_BYTES -> UpdateRefusal.STORAGE
+        facts.freeCacheBytes() < storageNeeded(offer.size) -> UpdateRefusal.STORAGE
         !facts.bringToFront(FRONT_TIMEOUT_MS) -> UpdateRefusal.NOT_OPEN
         !facts.installAllowed() -> UpdateRefusal.INSTALL_BLOCKED
         else -> null
     }
+
+    /** §5.4: the received file and Android's staged copy together, plus headroom; unreachable for a size out of range. */
+    fun storageNeeded(size: Long): Long =
+        if (size in 1..UpdateWire.MAX_SIZE) 2 * size + STORAGE_HEADROOM_BYTES else Long.MAX_VALUE
+}
+
+/** §2: `/update`'s own pre-auth permit pool. */
+object UpdateLimits {
+    const val MAX_PREAUTH_CONNECTIONS = 2
+    const val MAX_PREAUTH_CONNECTIONS_PER_PEER = 1
+}
+
+object UpdateCommitPolicy {
+    /** §7: asked again immediately before the commit; false abandons the staged session. */
+    fun mayCommit(castBusy: Boolean, forgotten: Boolean): Boolean = !castBusy && !forgotten
 }
 
 /**
@@ -199,12 +214,27 @@ object InstallMarkerPolicy {
     }
 }
 
-/** The §12 journal outcome for one offer. */
+/**
+ * The §12 journal outcomes. One line ends each offer on the TV's side; after [INSTALLING],
+ * Android's first answer adds exactly one more ([CONFIRM] or `failed:install`).
+ */
 object UpdateOutcome {
     const val INSTALLING = "installing"
     const val CONFIRM = "confirm"
 
+    /** The phone went away, or was forgotten, before the TV reached a verdict. */
+    const val DROPPED = "failed:dropped"
+    const val VIOLATION = "failed:violation"
+
     fun refused(reason: UpdateRefusal): String = "refused:${reason.wire}"
 
     fun failed(reason: UpdateFailure): String = "failed:${reason.wire}"
+}
+
+/** Android may answer one commit more than once (confirmation, then the result); only its first answer is journaled. */
+class FirstAnswers {
+    private val seen = HashSet<Int>()
+
+    /** True the first time for [sessionId]; always true for an unknown (negative) id. */
+    fun take(sessionId: Int): Boolean = synchronized(seen) { sessionId < 0 || seen.add(sessionId) }
 }

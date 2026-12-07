@@ -509,7 +509,7 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
             UpdateServer(
                 tvId = { pairing.tvId },
                 findKey = { tvId, keyId -> pairing.findKey(tvId, keyId)?.key },
-                host = ReceiverUpdateHost(context, lifecycleOwner.lifecycle, summoner) {
+                host = ReceiverUpdateHost(context, lifecycleOwner.lifecycle, summoner::requestFrontForUpdate) {
                     controlServerRef.get()?.castActive() == true ||
                         session.stage.let { it is MediaStage.Checking || it is MediaStage.Preparing || it is MediaStage.Active }
                 },

@@ -926,7 +926,8 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         override fun pairing(tvId: String) = store.get(tvId)?.takeIf { !it.needsRepair }
         override fun tvName() = _connectedTv.value?.name
         override fun visible() = foreground
-        override fun castStartInFlight() = this@CastCoordinator.castStartInFlight()
+        // A play during a TV update is answered busy (update contract §9).
+        override fun castStartInFlight() = this@CastCoordinator.castStartInFlight() || tvUpdate.holdsCasts()
         override fun castLive() = currentCastId != null || castProbeRunning() || pendingCast != null
         override fun play(item: MediaItem, fromStart: Boolean) = if (fromStart) startOver(item) else flickToTv(item)
         override fun refreshLibrary() = refreshMediaLibrary()
@@ -2947,6 +2948,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         resumePositionMs(state, PlaybackMediaFingerprint.of(item), item.durationMs)
 
     fun flickToTv(item: MediaItem) {
+        if (castHeldForTvUpdate()) return
         progressResolutionJob?.cancel()
         when (val progress = playbackProgress.value) {
             PlaybackProgressState.Loading -> {
@@ -2962,6 +2964,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
     }
 
     fun startOver(item: MediaItem) {
+        if (castHeldForTvUpdate()) return
         progressResolutionJob?.cancel()
         progressResolutionJob = null
         beginUserCast(CastRequest(item, 0L, startOver = true))
@@ -4005,7 +4008,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
     }
     fun setAudioDelay(delayMs: Int) = session.setAudioDelay(delayMs); fun nudgeAudioDelay(later: Boolean) = session.nudgeAudioDelay(later); fun resetAudioDelay() = session.resetAudioDelay()
     /** The window stands down through [beginUserCast]: a tap outranks anything waiting. */
-    fun retryCast() { retryItem?.let { request -> retryItem = null; beginUserCast(request) } }
+    fun retryCast() { if (castHeldForTvUpdate()) return; retryItem?.let { request -> retryItem = null; beginUserCast(request) } }
     /** "Keep watching": the card goes and stays gone for this cast. Playback never stopped. */
     fun dismissLinkStall() = linkMonitor.dismissStall()
     private fun requestRemoteStop(castId: String) { control.send(ControlProtocolV2.command("stop", castId)) }
@@ -4144,6 +4147,17 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
     fun updateTv() = tvUpdate.updateTv()
 
     fun cancelTvUpdate() = tvUpdate.cancel()
+
+    /**
+     * Update contract §9: while an update is sent or its outcome awaited this phone starts no
+     * cast. The tap lands on Settings, whose update panel says what the TV is doing.
+     */
+    private fun castHeldForTvUpdate(): Boolean {
+        if (!tvUpdate.holdsCasts()) return false
+        FlickLog.i("cast", "start refused reason=tv_update")
+        openSettings()
+        return true
+    }
 
     init {
         scope.launch {

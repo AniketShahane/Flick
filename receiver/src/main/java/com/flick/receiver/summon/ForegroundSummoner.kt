@@ -216,9 +216,54 @@ class ForegroundSummoner(
     }
 
     override fun request(): Boolean {
+        if (refusedNow()) return false
+
+        val attempt = ledger.issue(now(), powerManager.isInteractive)
+        SummonSignals.issue(attempt.id)
+        FlickLog.i(
+            "summon",
+            "request attempt=${attempt.id} sdk=${Build.VERSION.SDK_INT} " +
+                "interactive=${attempt.interactiveAtIssue} svc=${CastReadyService.running.value} sleptMs=${sleptMs()}",
+        )
+        if (!launchTrampoline(attempt)) return false
+        // A silently blocked launch also lands here; the caller's Lifecycle check decides.
+        return true
+    }
+
+    /**
+     * An update's request to come to the front (update-channel §5): the cast path's
+     * refusals and trampoline, but an unscored attempt, so neither a miss nor an open
+     * moves the strikes, the latch or the bounce window. True only once STARTED.
+     */
+    suspend fun requestFrontForUpdate(timeoutMs: Long): Boolean {
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return true
+        if (refusedNow()) return false
+        val attempt = ledger.issue(now(), powerManager.isInteractive, scored = false)
+        SummonSignals.issue(attempt.id)
+        FlickLog.i("summon", "request attempt=${attempt.id} for=update interactive=${attempt.interactiveAtIssue}")
+        if (!launchTrampoline(attempt)) return false
+        try {
+            val reached = withTimeoutOrNull(timeoutMs) {
+                lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.STARTED) }
+            } != null || lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+            if (reached) {
+                ledger.opened(attempt.id, now())
+            } else if (ledger.abandon(attempt.id)) {
+                // A trampoline that turns up late must not bring Flick forward for a refused offer.
+                SummonSignals.abandon(attempt.id)
+            }
+            FlickLog.i("summon", "update front attempt=${attempt.id} reached=$reached")
+            return reached
+        } catch (e: CancellationException) {
+            if (ledger.abandon(attempt.id)) SummonSignals.abandon(attempt.id)
+            throw e
+        }
+    }
+
+    private fun refusedNow(): Boolean {
         if (!store.enabled) {
             FlickLog.i("summon", "refused reason=${SummonRefusal.Off.wire}")
-            return false
+            return true
         }
         recomputeAccess()
         val refusal = SummonPolicy.refusal(
@@ -231,16 +276,12 @@ class ForegroundSummoner(
         )
         if (refusal != null) {
             FlickLog.i("summon", "refused reason=${refusal.wire}")
-            return false
+            return true
         }
+        return false
+    }
 
-        val attempt = ledger.issue(now(), powerManager.isInteractive)
-        SummonSignals.issue(attempt.id)
-        FlickLog.i(
-            "summon",
-            "request attempt=${attempt.id} sdk=${Build.VERSION.SDK_INT} " +
-                "interactive=${attempt.interactiveAtIssue} svc=${CastReadyService.running.value} sleptMs=${sleptMs()}",
-        )
+    private fun launchTrampoline(attempt: SummonAttempt): Boolean {
         // CLEAR_TASK only ever clears the trampoline's own task (its own affinity),
         // replacing a previous WakeActivity that is still waiting.
         val launched = runCatching {
@@ -259,10 +300,8 @@ class ForegroundSummoner(
             ledger.abandon(attempt.id)
             SummonSignals.abandon(attempt.id)
             FlickLog.i("summon", "refused reason=start_threw")
-            return false
         }
-        // A silently blocked launch also lands here; the caller's Lifecycle check decides.
-        return true
+        return launched
     }
 
     override suspend fun awaitStarted(timeoutMs: Long): Boolean {

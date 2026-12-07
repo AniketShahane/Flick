@@ -14,7 +14,6 @@ import android.provider.Settings
 import androidx.lifecycle.Lifecycle
 import com.flick.receiver.BuildConfig
 import com.flick.receiver.MainActivity
-import com.flick.receiver.session.ForegroundRequest
 import com.flick.receiver.util.FlickLog
 import com.flick.receiver.util.IncidentJournal
 import kotlinx.coroutines.Dispatchers
@@ -23,6 +22,8 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.security.MessageDigest
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** §12 journal lines. Never carries a key, nonce, proof, address or name. */
@@ -36,20 +37,29 @@ object UpdateJournal {
     }
 }
 
-/** The one transfer file, under the app's private cache. */
+/** Transfer files, one per offer, under the app's private cache. */
 object UpdateFiles {
     private const val DIR = "update"
-    private const val FILE = "incoming.apk"
     private val swept = AtomicBoolean(false)
+    private val active: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     fun dir(context: Context): File = File(context.cacheDir, DIR)
 
-    fun transferFile(context: Context): File = File(dir(context), FILE)
+    /** A name no other offer of this process uses, held from the sweep until [release]. */
+    fun newTransferFile(context: Context): File {
+        val file = File(dir(context), "incoming-${UUID.randomUUID()}.apk")
+        active.add(file.name)
+        return file
+    }
 
-    /** §8: once per process, before any transfer of this process can have begun. */
+    fun release(file: File) {
+        active.remove(file.name)
+    }
+
+    /** §8: once per process; never a file an offer of this process holds. */
     fun sweepOnce(context: Context) {
         if (!swept.compareAndSet(false, true)) return
-        val leftovers = dir(context).listFiles().orEmpty()
+        val leftovers = dir(context).listFiles().orEmpty().filter { it.name !in active }
         var deleted = 0
         for (file in leftovers) if (file.deleteRecursively()) deleted++
         if (leftovers.isNotEmpty()) FlickLog.i("update", "sweep leftovers=${leftovers.size} deleted=$deleted")
@@ -96,7 +106,7 @@ class InstallMarkerStore(context: Context) : InstallMarkerWriter {
 class ReceiverUpdateHost(
     context: Context,
     private val lifecycle: Lifecycle,
-    private val foreground: ForegroundRequest,
+    private val requestFront: suspend (timeoutMs: Long) -> Boolean,
     private val castBusyOnMain: () -> Boolean,
 ) : UpdateHost {
     private val appContext = context.applicationContext
@@ -106,24 +116,21 @@ class ReceiverUpdateHost(
 
     override suspend fun castBusy(): Boolean = withContext(Dispatchers.Main) { castBusyOnMain() }
 
-    /** The path a cast takes for "Open when you cast" (§5): only the Lifecycle reaching STARTED counts. */
+    /**
+     * The path a cast takes for "Open when you cast" (§5), never scored against it: only the
+     * Lifecycle reaching STARTED counts.
+     */
     override suspend fun bringToFront(timeoutMs: Long): Boolean = withContext(Dispatchers.Main) {
-        if (started()) return@withContext true
-        if (!foreground.request()) return@withContext false
-        foreground.awaitStarted(timeoutMs)
-        if (started()) {
-            true
-        } else {
-            foreground.missed()
-            false
-        }
+        started() || (requestFront(timeoutMs) && started())
     }
 
     override fun installAllowed(): Boolean = appContext.packageManager.canRequestPackageInstalls()
 
     override fun freeCacheBytes(): Long = appContext.cacheDir.usableSpace
 
-    override fun transferFile(): File = UpdateFiles.transferFile(appContext)
+    override fun newTransferFile(): File = UpdateFiles.newTransferFile(appContext)
+
+    override fun releaseTransferFile(file: File) = UpdateFiles.release(file)
 
     private fun started(): Boolean = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
 }
@@ -132,22 +139,32 @@ class ReceiverUpdateHost(
 internal object SigningCertificates {
     /**
      * The current signer set. On API 28+ that is `apkContentsSigners`, which never carries
-     * the rotation history (whose order would otherwise matter). Null or empty is unknown.
+     * the rotation history (whose order would otherwise matter); the legacy `signatures`
+     * answer only where that is missing. Null or empty is unknown.
      */
     fun of(info: PackageInfo): Set<String>? {
-        val signatures: Array<Signature>? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            info.signingInfo?.apkContentsSigners
-        } else {
-            @Suppress("DEPRECATION")
-            info.signatures
-        }
+        val current: Array<Signature>? =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.signingInfo?.apkContentsSigners else null
+        @Suppress("DEPRECATION")
+        val signatures = choose(current, info.signatures)
         if (signatures.isNullOrEmpty()) return null
         return signatures.mapTo(HashSet()) { digest(it.toByteArray()) }
     }
 
+    fun <T> choose(current: Array<T>?, legacy: Array<T>?): Array<T>? = current?.takeIf { it.isNotEmpty() } ?: legacy
+
+    /** An installed package: signing certificates are reported on every API level that has them. */
     @Suppress("DEPRECATION")
-    fun flags(): Int =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+    fun installedFlags(sdkInt: Int = Build.VERSION.SDK_INT): Int =
+        if (sdkInt >= Build.VERSION_CODES.P) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+
+    /** An archive: on API 28–30 `getPackageArchiveInfo` collects certificates only when GET_SIGNATURES is also set. */
+    @Suppress("DEPRECATION")
+    fun archiveFlags(sdkInt: Int = Build.VERSION.SDK_INT): Int = when {
+        sdkInt >= Build.VERSION_CODES.S -> PackageManager.GET_SIGNING_CERTIFICATES
+        sdkInt >= Build.VERSION_CODES.P -> PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
+        else -> PackageManager.GET_SIGNATURES
+    }
 
     fun versionCode(info: PackageInfo): Long =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -165,7 +182,7 @@ class AndroidApkInspector(context: Context) : ApkInspector {
     private val packageManager = context.applicationContext.packageManager
 
     override fun inspect(path: String): ArchiveFacts? {
-        val info = runCatching { packageManager.getPackageArchiveInfo(path, SigningCertificates.flags()) }.getOrNull() ?: return null
+        val info = runCatching { packageManager.getPackageArchiveInfo(path, SigningCertificates.archiveFlags()) }.getOrNull() ?: return null
         val certificates = SigningCertificates.of(info) ?: return null
         return ArchiveFacts(info.packageName, SigningCertificates.versionCode(info), certificates)
     }
@@ -174,20 +191,26 @@ class AndroidApkInspector(context: Context) : ApkInspector {
 /** The running build. An unreadable signer set is empty, which no archive can match. */
 fun runningFacts(context: Context): RunningFacts {
     val packageName = context.packageName
-    val info = runCatching { context.packageManager.getPackageInfo(packageName, SigningCertificates.flags()) }.getOrNull()
+    val info = runCatching { context.packageManager.getPackageInfo(packageName, SigningCertificates.installedFlags()) }.getOrNull()
     val certificates = info?.let(SigningCertificates::of).orEmpty()
     return RunningFacts(packageName, BuildConfig.VERSION_CODE.toLong(), certificates)
 }
 
-/** Hands a verified file to Android. Returns the PackageInstaller session id; throws when nothing was committed. */
-fun interface SelfInstaller {
-    fun install(file: File, size: Long, offeredVersionCode: Long): Int
+/** Hands a verified file to Android in two steps, so the TV can look again between them (§7). */
+interface SelfInstaller {
+    /** Opens a session for this package, copies [file] in and deletes it. Returns the session id; throws (session abandoned) when nothing was staged. */
+    fun stage(file: File, size: Long): Int
+
+    /** Throws (session abandoned) when Android did not take the commit. */
+    fun commit(sessionId: Int, offeredVersionCode: Long)
+
+    fun abandon(sessionId: Int)
 }
 
 class AndroidSelfInstaller(context: Context) : SelfInstaller {
     private val appContext = context.applicationContext
 
-    override fun install(file: File, size: Long, offeredVersionCode: Long): Int {
+    override fun stage(file: File, size: Long): Int {
         val installer = appContext.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(appContext.packageName)
@@ -204,7 +227,19 @@ class AndroidSelfInstaller(context: Context) : SelfInstaller {
                     file.inputStream().use { it.copyTo(out, COPY_BUFFER) }
                     session.fsync(out)
                 }
-                file.delete()
+            }
+            file.delete()
+        } catch (failure: Throwable) {
+            abandon(sessionId)
+            throw failure
+        }
+        return sessionId
+    }
+
+    override fun commit(sessionId: Int, offeredVersionCode: Long) {
+        val installer = appContext.packageManager.packageInstaller
+        try {
+            installer.openSession(sessionId).use { session ->
                 val intent = Intent(appContext, UpdateInstallReceiver::class.java)
                     .setAction(UpdateInstallReceiver.ACTION)
                     .putExtra(UpdateInstallReceiver.EXTRA_OFFER, offeredVersionCode)
@@ -216,10 +251,13 @@ class AndroidSelfInstaller(context: Context) : SelfInstaller {
                 session.commit(pending.intentSender)
             }
         } catch (failure: Throwable) {
-            runCatching { installer.abandonSession(sessionId) }
+            abandon(sessionId)
             throw failure
         }
-        return sessionId
+    }
+
+    override fun abandon(sessionId: Int) {
+        runCatching { appContext.packageManager.packageInstaller.abandonSession(sessionId) }
     }
 
     private companion object {
@@ -257,8 +295,10 @@ class UpdateInstallReceiver : BroadcastReceiver() {
         when (status) {
             PackageInstaller.STATUS_SUCCESS -> Unit
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                // Flick may no longer be in front, and Android then drops this start silently:
+                // "confirm" says only that the screen was asked for.
                 if (startConfirmation(context, intent)) {
-                    UpdateJournal.offer(offer, UpdateOutcome.CONFIRM)
+                    if (answers.take(sessionId)) UpdateJournal.offer(offer, UpdateOutcome.CONFIRM)
                     UpdateInstallEvents.emit(InstallEvent.Confirming(sessionId))
                 } else {
                     fail(context, sessionId, offer)
@@ -270,7 +310,7 @@ class UpdateInstallReceiver : BroadcastReceiver() {
 
     private fun fail(context: Context, sessionId: Int, offer: Long) {
         InstallMarkerStore(context).clear()
-        UpdateJournal.offer(offer, UpdateOutcome.failed(UpdateFailure.INSTALL))
+        if (answers.take(sessionId)) UpdateJournal.offer(offer, UpdateOutcome.failed(UpdateFailure.INSTALL))
         UpdateInstallEvents.emit(InstallEvent.Failed(sessionId))
         if (sessionId >= 0) runCatching { context.packageManager.packageInstaller.abandonSession(sessionId) }
     }
@@ -291,6 +331,8 @@ class UpdateInstallReceiver : BroadcastReceiver() {
     }
 
     companion object {
+        private val answers = FirstAnswers()
+
         const val ACTION = "com.flick.receiver.update.INSTALL_STATUS"
         const val EXTRA_OFFER = "com.flick.receiver.update.extra.OFFER"
     }

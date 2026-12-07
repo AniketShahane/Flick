@@ -7,6 +7,8 @@ data class SummonAttempt(
     val issuedAtMs: Long,
     val interactiveAtIssue: Boolean,
     val state: AttemptState = AttemptState.Pending,
+    /** False for an update's request (update-channel §5): it never scores, latches or corrects anything. */
+    val scored: Boolean = true,
 )
 
 data class MissVerdict(
@@ -61,8 +63,8 @@ class SummonLedger(initialStrikes: Int, initialBlocked: Boolean) {
         return true
     }
 
-    fun issue(nowMs: Long, interactive: Boolean): SummonAttempt {
-        val attempt = SummonAttempt(++attemptCounter, nowMs, interactive)
+    fun issue(nowMs: Long, interactive: Boolean, scored: Boolean = true): SummonAttempt {
+        val attempt = SummonAttempt(++attemptCounter, nowMs, interactive, scored = scored)
         inFlight = attempt
         return attempt
     }
@@ -71,6 +73,7 @@ class SummonLedger(initialStrikes: Int, initialBlocked: Boolean) {
     fun opened(attemptId: Long, nowMs: Long): Long? {
         val attempt = pending(attemptId) ?: return null
         inFlight = attempt.copy(state = AttemptState.Opened)
+        if (!attempt.scored) return nowMs - attempt.issuedAtMs
         strikes = SummonStrikePolicy.afterOutcome(strikes, SummonOutcome.Opened)
         lastStrike = null
         lastOpenedAtMs = nowMs
@@ -83,8 +86,13 @@ class SummonLedger(initialStrikes: Int, initialBlocked: Boolean) {
         return true
     }
 
+    /** An unscored attempt is abandoned instead, and null is returned. */
     fun missed(attemptId: Long, nowMs: Long, wakeResumed: Boolean): MissVerdict? {
         val attempt = pending(attemptId) ?: return null
+        if (!attempt.scored) {
+            inFlight = attempt.copy(state = AttemptState.Abandoned)
+            return null
+        }
         val resolved = attempt.copy(state = AttemptState.Missed)
         inFlight = resolved
         missedLatch = true
