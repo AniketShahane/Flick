@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Merged only into builds that serve /update (docs/design/update-channel.md §13): debug and
+     release, never a Play build. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Installing its own update. The person still has to allow "Install unknown apps" for
+         Flick TV; UPDATE_PACKAGES_WITHOUT_USER_ACTION (a normal permission) lets Android skip
+         its confirmation for a self-update when the conditions of
+         PackageInstaller.SessionParams.setRequireUserAction hold. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
+
+</manifest>

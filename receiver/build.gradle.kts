@@ -1,6 +1,8 @@
 // Imported rather than written as `java.util.Properties`: inside a Kotlin build script
 // `java` resolves to Gradle's own java extension, not to the package root, so the
 // qualified name does not compile here.
+import com.android.build.api.artifact.SingleArtifact
+import com.android.build.api.variant.BuildConfigField
 import java.util.Properties
 
 plugins {
@@ -63,8 +65,8 @@ android {
         applicationId = "com.flick.receiver"
         minSdk = 26
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 5
-        versionName = "1.0.0"
+        versionCode = rootProject.extra["flickBuildNumber"] as Int
+        versionName = "1.0.$versionCode"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -148,6 +150,37 @@ kotlin {
         freeCompilerArgs.addAll(
             "-opt-in=androidx.tv.material3.ExperimentalTvMaterial3Api",
             "-opt-in=androidx.compose.material3.ExperimentalMaterial3Api",
+        )
+    }
+}
+
+/**
+ * The phone carries this app's debug and release APKs (update-channel.md §9). These two
+ * configurations hand them to `:sender`; the custom Usage keeps them out of every AGP
+ * consumer's variant matching, and AGP's own variants out of the phone's.
+ */
+val carriedUsage: Usage = objects.named(Usage::class.java, "flick-carried-tv-apk")
+val carriedApks: Map<String, Configuration> = listOf("debug", "release").associateWith { type ->
+    configurations.create("carriedTvApk${type.replaceFirstChar(Char::uppercase)}") {
+        isCanBeConsumed = true
+        isCanBeResolved = false
+        attributes.attribute(Usage.USAGE_ATTRIBUTE, carriedUsage)
+        attributes.attribute(Attribute.of("com.flick.buildType", String::class.java), type)
+    }
+}
+val playStore = rootProject.extra["flickPlayStore"] as Boolean
+
+androidComponents {
+    onVariants { variant ->
+        val carried = carriedApks[variant.buildType]
+        carried?.outgoing?.artifact(variant.artifacts.get(SingleArtifact.APK))
+        // Only the two build types the phone carries can be updated in place, and a Play
+        // build never can. The overlay manifest holds the two install permissions.
+        val updates = carried != null && !playStore
+        if (updates) variant.sources.manifests.addStaticManifestFile("src/updates/AndroidManifest.xml")
+        variant.buildConfigFields?.put(
+            "IN_APP_UPDATES",
+            BuildConfigField("boolean", updates.toString(), "Serves /update (update-channel.md)"),
         )
     }
 }
