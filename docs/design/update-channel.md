@@ -29,8 +29,9 @@ move as a matched pair.
 
 - Endpoint: `ws://<tv-host>:<control-port>/update` on the TV's existing control server.
 - The TV applies the same gates as `/control` before reading a frame: binding published, exact
-  `Host` pin, private-IPv4 peer. It has its own pre-auth permit pool (max 1 concurrent, 1 per
-  peer); it never draws on `/control`'s or `/library`'s.
+  `Host` pin, private-IPv4 peer. It has its own pre-auth permit pool (max 2 concurrent, 1 per
+  peer, so one LAN host cannot hold the channel shut); it never draws on `/control`'s or
+  `/library`'s.
 - At most one **authenticated** update session exists at a time. A second one that
   authenticates while another holds an offer gets `updStatus` with `busy:true` and is refused
   any offer.
@@ -124,9 +125,11 @@ with the first that applies:
 1. `busy` (§4) → `busy`.
 2. `versionCode` ≤ the running build's → `not_newer`.
 3. `size` outside 1 … 268435456 (256 MiB) → `too_large`.
-4. Less than `size` + 64 MiB free in the TV's app cache → `storage`.
+4. Less than 2 × `size` + 64 MiB free in the TV's app cache (the received file and Android's
+   staged copy exist together) → `storage`.
 5. Flick TV is not in front: the TV asks to come to the front through the same path a cast uses
-   ("Open when you cast"). Not in front within 5 s → `not_open`.
+   ("Open when you cast"). Not in front within 5 s → `not_open`. An update's request never
+   counts as a missed summon against that feature.
 6. `installAllowed` is false → `install_blocked`. The TV, now in front, shows a card whose
    button opens Android's "Install unknown apps" screen for Flick TV.
 7. Otherwise → `updAccept`, and the TV shows "Updating Flick".
@@ -174,9 +177,17 @@ copies the file in, deletes the file, commits, and sends `updInstalling`.
   and sends `updConfirm` (informational: the person presses Update on the TV).
 - If Android reports a failure, the TV sends `updFailed` with `install`, clears the marker and
   closes with 1000.
+- Immediately before committing, the TV checks again that no cast is preparing or active and
+  that the phone has not been forgotten; otherwise it abandons the session, sends `updFailed`
+  with `install`, and closes with 1000. Control v2 is not changed to refuse casts during an
+  update: the phone that offered starts none (§9), and this check catches any other phone's.
+- If Android neither installs nor answers within 10 minutes of the commit, the TV closes with
+  1000. A phone that receives a Close frame after `updInstalling` therefore knows the install
+  did not happen; only an end **without** a Close frame means "installed, restarting".
 - On success Android stops the TV process; the socket ends without a Close frame. The phone
-  treats an end after `updInstalling` as "installed, restarting" and confirms the new build by
-  reading `updStatus` once control v2 authenticates again. It never resends the offer by itself.
+  treats that end as "installed, restarting" and confirms the new build by reading `updStatus`
+  once control v2 authenticates again, or after 3 minutes if control v2 never dropped. It never
+  resends the offer by itself.
 
 ## 8. After the install
 
@@ -206,7 +217,8 @@ copies the file in, deletes the file, commits, and sends `updInstalling`.
   never while a cast is live, queued, starting or being reattached.
 - The phone streams the asset with bounded buffering (the WebSocket's own back-pressure), shows
   progress from bytes sent, and treats each `updRefused`/`updFailed` reason as a fixed,
-  plain-language message.
+  plain-language message. A send that makes no progress for 15 s ends the attempt.
+- While it is sending an update or waiting for its outcome, the phone starts no cast.
 
 ## 10. Errors and unknowns
 
@@ -238,10 +250,12 @@ serverProof  JT4draTByt5sTmISiBeXkzcd4-77cpyRzaPOHW6qqPo
 ## 12. Privacy and logging
 
 Keys, nonces and proofs never enter logs, exceptions or the journal. Logs carry frame types,
-version codes, byte counts, timings and the enum reasons above. The TV journals one line per
-offer: `update offer=<versionCode> outcome=<installing|confirm|refused:<reason>|failed:<reason>>`,
-and one `update replaced version=<versionCode> relaunch=<sent|blocked|skipped>` on the new build's
-first start.
+version codes, byte counts, timings and the enum reasons above. The TV journals one line when an
+offer ends on its side: `update offer=<versionCode> outcome=<installing|refused:<reason>|failed:<reason>>`,
+where `failed:` also takes `dropped` (the phone went away mid-transfer) and `violation`. After
+`installing`, Android's answer adds one more line, `outcome=confirm` or `outcome=failed:install`.
+The new build writes one `update replaced version=<versionCode> relaunch=<sent|blocked|skipped>`
+on its first start.
 
 ## 13. Play builds
 
