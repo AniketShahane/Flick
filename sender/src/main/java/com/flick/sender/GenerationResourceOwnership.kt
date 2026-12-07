@@ -49,6 +49,11 @@ internal class GenerationResourceOwnership {
  * [ACTIVITY_WINDOW_MS] + [TIMEOUT_MS] after its last served byte, while a film or a marathon
  * that keeps serving keeps it. Bytes served after a lapse re-acquire it. All stamps are on
  * the monotonic clock; the cast's start counts as activity.
+ *
+ * This is the ceiling, not the usual way out: a cast settled in pause lets both locks go
+ * after fifteen minutes ([com.flick.sender.net.RestPolicy]). What this still bounds is a
+ * cast that never settles that way: a finished film, which never rests, and a feed gone
+ * quiet, which is not evidence of a pause.
  */
 internal object WakeLockCeiling {
     const val TIMEOUT_MS = 2L * 60L * 60L * 1000L

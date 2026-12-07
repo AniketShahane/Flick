@@ -34,6 +34,11 @@ class SenderBaselineProfileGenerator {
             device.pressHome()
             startActivityAndWait()
             awaitAppWindow()
+            // A paired phone opens on Library, and that is the start nearly every launch
+            // makes. The phone generating this is usually unpaired and opens on Devices, so
+            // the startup profile walks to Library and waits for its first read; on a paired
+            // phone the tap lands on the tab already showing.
+            if (tapLabelled("Library")) awaitLibraryRead()
         }
     }
 
@@ -100,12 +105,20 @@ private fun MacrobenchmarkScope.scrollLibraryGrid() {
     }
 }
 
+/** Best-effort: an empty or unreadable library still yields a profile, just a shorter one. */
+private fun MacrobenchmarkScope.awaitLibraryRead() {
+    device.wait(Until.gone(By.textContains("READING YOUR LIBRARY")), LIBRARY_WAIT_MS)
+    device.waitForIdle()
+}
+
+private const val LIBRARY_WAIT_MS = 20_000L
+
 /** Tiles carry the film's own name as their description, so match on shape, not on text. */
 private fun MacrobenchmarkScope.openFilmDetail() {
     // Several round trips: the card flip, the page's entrance and the hand-back each run
     // different code on the way in and out, and a second pass reaches the warm-cache paths.
     // Found again each pass: the grid recomposes on the way back and drops the old node.
-    repeat(FLIP_ROUND_TRIPS) {
+    repeat(FLIP_ROUND_TRIPS) { pass ->
         // Only a film tile carries a running time; the largest clickable can be a banner instead.
         val tile = device.findObjects(By.pkg(packageName).clickable(true).hasDescendant(By.text(RUNTIME)))
             .maxByOrNull { it.describedArea() }
@@ -115,11 +128,34 @@ private fun MacrobenchmarkScope.openFilmDetail() {
         device.wait(Until.hasObject(By.pkg(packageName).depth(0)), WAIT_MS)
         device.waitForIdle()
         Thread.sleep(FLIP_SETTLE_MS)
+        if (pass == 0) openStoryCard()
         device.pressBack()
         device.waitForIdle()
         Thread.sleep(FLIP_SETTLE_MS)
     }
 }
+
+/**
+ * The story card: drawn in by pushing the detail page's poster left. It exists only for a film
+ * TMDB matched with a synopsis (a build with a TMDB key, the posters setting on, a film-named
+ * file), so on any other library the swipe is a no-op and the card's code stays unprofiled.
+ * Closed by its own disc rather than Back, so the page's Back below still leaves the detail.
+ */
+private fun MacrobenchmarkScope.openStoryCard() {
+    val width = device.displayWidth
+    val y = (device.displayHeight * STORY_SWIPE_HEIGHT).toInt()
+    runCatching { device.swipe((width * 0.8f).toInt(), y, (width * 0.15f).toInt(), y, STORY_SWIPE_STEPS) }
+    device.waitForIdle()
+    Thread.sleep(FLIP_SETTLE_MS)
+    val close = device.findObject(By.pkg(packageName).desc("Close the synopsis")) ?: return
+    runCatching { close.click() }
+    device.waitForIdle()
+    Thread.sleep(FLIP_SETTLE_MS)
+}
+
+/** About where the detail page's poster sits on a portrait phone. */
+private const val STORY_SWIPE_HEIGHT = 0.45f
+private const val STORY_SWIPE_STEPS = 24
 
 private val RUNTIME = java.util.regex.Pattern.compile("""\d+(:\d\d)+""")
 

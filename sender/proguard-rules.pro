@@ -12,26 +12,42 @@
 -keepattributes SourceFile,LineNumberTable,Signature,Exceptions,InnerClasses,EnclosingMethod
 -renamesourcefileattribute SourceFile
 
-# Ktor 3 (CIO server, CIO client, client websockets). Ktor resolves engines,
-# plugin attribute keys and coroutine internals through type tokens and service
-# lookups that R8 cannot follow.
+# Ktor 3 (CIO server, CIO client, client websockets). Kept whole on purpose. The
+# rules Ktor itself ships (ktor-utils-jvm 3.4.4, META-INF/proguard/ktor.pro) cover only
+# its AtomicFU volatile fields and the ServiceLoader-found client engines, Ktor
+# publishes no R8 guidance beyond them, and ktor-server-core lists a config loader
+# (HoconConfigLoader) in META-INF/services whose library is not on this classpath.
+# Every path through here — the media server's range GETs, the control WebSocket, the
+# TV library link, OpenSubtitles — is the app; a narrower rule waits for a release
+# build smoke-tested end to end on a device.
 -keep class io.ktor.** { *; }
--keep class kotlinx.coroutines.** { *; }
--keepclassmembers class kotlinx.coroutines.** { volatile <fields>; }
 -dontwarn io.ktor.**
--dontwarn kotlinx.coroutines.**
 -dontwarn kotlinx.io.**
 
-# slf4j-simple is Ktor's logging backend and is found through
-# META-INF/services/org.slf4j.spi.SLF4JServiceProvider, never by reference.
--keep class org.slf4j.** { *; }
+# kotlinx-coroutines needs nothing here: kotlinx-coroutines-core-jvm and
+# kotlinx-coroutines-android ship their own R8 rules (the AtomicFU volatile fields, and
+# the main-dispatcher ServiceLoader shortcut that a blanket keep would defeat).
+-dontwarn kotlinx.coroutines.**
+
+# slf4j-simple is Ktor's logging backend. slf4j-api finds it only through
+# META-INF/services/org.slf4j.spi.SLF4JServiceProvider; R8 keeps service files and
+# their implementations, and this names the one class anyway because the lookup passes
+# a class loader R8 may not be able to rewrite. Everything else in slf4j is reached by reference.
+# A miss would not crash — slf4j falls back to a no-op logger — but it would silence
+# Ktor's own failure logs.
+-keep class org.slf4j.simple.SimpleServiceProvider { public <init>(); }
 -dontwarn org.slf4j.**
 
-# ML Kit barcode scanning, bundled-model variant. The scanner and the generated
-# gms internals are instantiated reflectively by the ML Kit runtime.
--keep class com.google.mlkit.** { *; }
--keep class com.google.android.gms.internal.mlkit_** { *; }
--keep class com.google.android.odml.** { *; }
+# ML Kit barcode scanning, bundled-model variant. Its AARs ship most of what the
+# runtime needs (read in the 17.3.0 / 18.11.0 / firebase-components 16.1.0 artifacts):
+# the fields the barhopper native library reads through JNI carry @UsedByNative, kept
+# by mlkit:common's rule; native method names and the bundled protobuf messages' fields
+# are kept by barcode-scanning's own. The one gap is the component registrars, which
+# ML Kit instantiates by name from manifest metadata through their no-argument
+# constructor: firebase-components ships `-keep class * implements ComponentRegistrar`
+# with no member list, and in full mode that keeps the class but not its constructor.
+# The pairing QR scan is the release smoke test that proves it.
+-keep class * implements com.google.firebase.components.ComponentRegistrar { <init>(); }
 -dontwarn com.google.mlkit.**
 -dontwarn com.google.android.gms.**
 
@@ -50,13 +66,10 @@
 -dontwarn androidx.media3.datasource.**
 -dontwarn com.google.common.**
 
-# kotlinx-serialization. The control protocol is hand-rolled on org.json today, so
-# these rules are inert; they exist so that annotating a wire type @Serializable
-# cannot quietly produce a release build that fails to deserialize.
+# No kotlinx-serialization rules: this module applies no serialization plugin and
+# every wire format is hand-rolled on org.json. Should that change, the runtime ships
+# its own rules (kotlinx-serialization-core-jvm, META-INF/com.android.tools/r8/).
 -keepattributes RuntimeVisibleAnnotations,AnnotationDefault
--keepclassmembers class com.flick.** { *** Companion; }
--keepclasseswithmembers class com.flick.** { kotlinx.serialization.KSerializer serializer(...); }
--keep,includedescriptorclasses class com.flick.**$$serializer { *; }
 -dontwarn kotlinx.serialization.**
 
 # Annotation-only and JVM-only classpath references pulled in transitively by

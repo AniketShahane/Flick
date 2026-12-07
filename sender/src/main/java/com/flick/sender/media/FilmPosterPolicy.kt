@@ -10,7 +10,7 @@ data class FilmPosterQuery(val title: String, val year: Int?, val show: Boolean)
      * leading version retires every entry chosen under an older art rule.
      */
     val cacheKey: String
-        get() = "v3|${if (show) "tv" else "movie"}|${FoldedText.fold(title)}|${year ?: ""}"
+        get() = "${FilmPosterPolicy.CACHE_KEY_VERSION}${if (show) "tv" else "movie"}|${FoldedText.fold(title)}|${year ?: ""}"
 }
 
 /**
@@ -53,17 +53,61 @@ object FilmPosterPolicy {
     const val BACKDROP_WIDTH = "w780"
     const val LOGO_WIDTH = "w300"
 
-    // A full-screen phone backdrop is wider than TMDB's largest poster width, w780, which
-    // upscales visibly; the original is the next size up.
-    const val HERO_WIDTH = "original"
+    /**
+     * The widest the detail page's poster seat ever draws: its 390 dp height cap over the
+     * poster's 2:3 shape. DetailScreen derives its cap from this, so the two cannot drift.
+     */
+    const val HERO_POSTER_MAX_WIDTH_DP = 260f
+
+    /** The detail page's title-logo slot, fitted whole: 200 × 64 dp, so its width bounds it. */
+    const val HERO_LOGO_MAX_WIDTH_DP = 200f
 
     // A backdrop is already landscape, so a portrait screen crops it to under half its width;
     // the original is often 4K, which Coil would decode whole for a Crop that only upscales.
     const val HERO_BACKDROP_WIDTH = "w1280"
 
-    // The detail page fits its logo into a 200 × 64 dp slot, up to 750 px wide on a 600 dpi
-    // phone; w500 upscales there. Coil decodes the original down to the slot's size.
-    const val HERO_LOGO_WIDTH = "original"
+    /**
+     * The widths TMDB's `/configuration` lists as `poster_sizes` and `logo_sizes`, which are
+     * the only ones it supports: an unlisted width is refused with "Image size not
+     * supported", not rounded. `original` is the fallback above the largest.
+     */
+    private val PosterWidthsPx = intArrayOf(92, 154, 185, 342, 500, 780)
+    private val LogoWidthsPx = intArrayOf(45, 92, 154, 185, 300, 500)
+    private const val ORIGINAL = "original"
+
+    /**
+     * The detail poster's size for a display of [density] px per dp. Every request for that
+     * poster — the seat, the tap's warm, the story card's read of it — asks through here, so
+     * they are one url and one cache entry: a warm of any other width is a wasted fetch.
+     */
+    fun heroPosterWidth(density: Float): String = widthFor(HERO_POSTER_MAX_WIDTH_DP, density, PosterWidthsPx)
+
+    /** The detail page's title logo, on the same terms as [heroPosterWidth]. */
+    fun heroLogoWidth(density: Float): String = widthFor(HERO_LOGO_MAX_WIDTH_DP, density, LogoWidthsPx)
+
+    /**
+     * The smallest listed width that covers [seatDp] at [density] without upscaling, else the
+     * original. A density Android never reports (zero, negative, NaN) asks for the original:
+     * too large costs bytes, too small is a blurry poster.
+     */
+    internal fun widthFor(seatDp: Float, density: Float, widths: IntArray): String {
+        if (!(density > 0f) || density.isInfinite()) return ORIGINAL
+        val seatPx = kotlin.math.ceil(seatDp * density).toInt()
+        return widths.firstOrNull { it >= seatPx }?.let { "w$it" } ?: ORIGINAL
+    }
+
+    /** Leads every [FilmPosterQuery.cacheKey]; bumping it retires every entry under an older art rule. */
+    const val CACHE_KEY_VERSION = "v3|"
+
+    /** Stored keys an older art rule wrote: never read again, and each write rewrites them all. */
+    fun retiredCacheKeys(keys: Collection<String>): List<String> = keys.filterNot { it.startsWith(CACHE_KEY_VERSION) }
+
+    /**
+     * A default-network change that brought an unmetered, validated link the moment before
+     * did not have — when the poster images a metered link held back are worth fetching.
+     */
+    fun unmeteredArrived(wasUnmetered: Boolean, validated: Boolean, unmetered: Boolean): Boolean =
+        validated && unmetered && !wasUnmetered
 
     /**
      * Only names the parser already judged safe to send to a search API. A camera roll's

@@ -184,7 +184,6 @@ dependencies {
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.foundation:foundation")
-    implementation("androidx.compose.material:material-icons-extended")
     // material3 supplies the single OutlinedTextField used for URL entry
     // (Compose-for-TV intentionally ships no text field) AND the Expressive
     // LoadingIndicator family, which does not exist in the BOM's 1.4.0. Pinned to
@@ -219,9 +218,11 @@ dependencies {
     //     the SECOND server on the TV — control-only, pairing-gated, LAN-bound;
     //     it carries no media and no file access. The media path stays direct-play
     //     on the phone. slf4j-simple is Ktor's logging backend. ---
-    implementation("io.ktor:ktor-server-core:3.1.3")
-    implementation("io.ktor:ktor-server-cio:3.1.3")
-    implementation("io.ktor:ktor-server-websockets:3.1.3")
+    //     3.4.4, the phone's version, is the first published release after 3.1.3 whose
+    //     CIO writer and accept loop do not spin (KTOR-9959, KTOR-9992); 3.2.4 still does.
+    implementation("io.ktor:ktor-server-core:3.4.4")
+    implementation("io.ktor:ktor-server-cio:3.4.4")
+    implementation("io.ktor:ktor-server-websockets:3.4.4")
     implementation("org.slf4j:slf4j-simple:2.0.16")
 
     // --- QR bitmap generation for first-run pairing (rendered to a Compose

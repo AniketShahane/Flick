@@ -1958,17 +1958,23 @@ class PlayerController(context: Context) : SessionPlayer {
         FlickLog.i(
             "player",
             "loadControl targetMiB=${budget.targetBufferBytes / (1024 * 1024)} " +
-                "minMs=${budget.minBufferMs} backMs=${budget.backBufferMs} maxMs=${budget.maxBufferMs} " +
-                // Ride-out in seconds at two real 4K rates, because the byte target is
-                // what bounds 4K and maxMs is not reachable there.
-                "rideOut60MbpsSec=${budget.protectionSecondsAt(60_000_000L).toInt()} " +
+                "floorMs=${budget.loadFloorMs} cushionMs=${budget.sustainableForwardMs} " +
+                "backMs=${budget.backBufferMs} maxMs=${budget.maxBufferMs} " +
+                "startMs=${budget.bufferForPlaybackMs} resumeMs=${budget.bufferForPlaybackAfterRebufferMs} " +
+                // Ride-out in seconds at real 4K rates, because the byte target is what
+                // bounds 4K and maxMs is not reachable there: the refill cycle's peak,
+                // and the floor it never falls below.
+                "rideOut40MbpsSec=${budget.guaranteedSecondsAt(40_000_000L).toInt()}-" +
+                "${budget.protectionSecondsAt(40_000_000L).toInt()} " +
+                "rideOut60MbpsSec=${budget.guaranteedSecondsAt(60_000_000L).toInt()}-" +
+                "${budget.protectionSecondsAt(60_000_000L).toInt()} " +
                 "rideOut100MbpsSec=${budget.protectionSecondsAt(PLANNED_PEAK_BITRATE_BPS).toInt()}",
         )
         val allocator = DefaultAllocator(/* trimOnReset = */ true, C.DEFAULT_BUFFER_SEGMENT_SIZE)
         val loadControl = DefaultLoadControl.Builder()
             .setAllocator(allocator)
             .setBufferDurationsMs(
-                budget.minBufferMs,
+                budget.loadFloorMs,
                 budget.maxBufferMs,
                 budget.bufferForPlaybackMs,
                 budget.bufferForPlaybackAfterRebufferMs,
@@ -2169,31 +2175,32 @@ class PlayerController(context: Context) : SessionPlayer {
         mediaSession = null
     }
 
-    /** Create the player if needed and restore any previous media (called on ON_START). */
+    /** Restore any previous media on a fresh player (called on ON_START). */
     fun onStart() {
         player?.let { existing ->
             if (currentUrl != null && mediaSession == null) bindMediaSession(existing)
             return
         }
+        // No player is built for an empty stage: [playStartup] always builds its own
+        // and releases whatever it finds on the main thread, so an idle instance here
+        // would only cost a construction now and a blocking release at the next cast.
+        val url = currentUrl ?: return
         val exo = createPlayer()
         player = exo
-        val url = currentUrl
-        if (url != null) {
-            bindMediaSession(exo)
-            exo.setMediaItem(mediaItemFor(url, mediaId = null, subtitle = currentSubtitle))
-            exo.prepare()
-            if (savedPositionMs > 0L) exo.seekTo(savedPositionMs)
-            exo.playWhenReady = pendingPlayWhenReady
-            // The turn survives with the film — [surfaceTurn] is state and the view
-            // carrying it is still composed — but the frame listener and the
-            // deadline belonged to the instance that was released, so a restored
-            // turn is watched from scratch on a decoder and a surface that are both
-            // new. The decoder is configured from the command that survived too:
-            // [rotationOverride] outlives every player.
-            if (surfaceTurn.isTurned) {
-                exo.setVideoFrameMetadataListener(turnFrameListener)
-                armTurnDeadline(exo)
-            }
+        bindMediaSession(exo)
+        exo.setMediaItem(mediaItemFor(url, mediaId = null, subtitle = currentSubtitle))
+        exo.prepare()
+        if (savedPositionMs > 0L) exo.seekTo(savedPositionMs)
+        exo.playWhenReady = pendingPlayWhenReady
+        // The turn survives with the film — [surfaceTurn] is state and the view
+        // carrying it is still composed — but the frame listener and the
+        // deadline belonged to the instance that was released, so a restored
+        // turn is watched from scratch on a decoder and a surface that are both
+        // new. The decoder is configured from the command that survived too:
+        // [rotationOverride] outlives every player.
+        if (surfaceTurn.isTurned) {
+            exo.setVideoFrameMetadataListener(turnFrameListener)
+            armTurnDeadline(exo)
         }
     }
 
@@ -2258,49 +2265,6 @@ class PlayerController(context: Context) : SessionPlayer {
     }
 
     // --- Playback control ----------------------------------------------------
-
-    /** Start a fresh direct-play session against [url], resetting all metrics. */
-    fun play(url: String) {
-        abandonScrub("stopped")
-        startupCallbacks = null
-        firstFrameGate.clear()
-        clearPictureHold()
-        currentUrl = url
-        savedPositionMs = 0L
-        pendingPlayWhenReady = true
-        cancelSubtitleReloadDeadline()
-        cancelTurnDeadline()
-        pendingRecovery.cancel()
-        recoveryGateCount = 0
-        lastGoodPositionMs = 0L
-        stableReadySinceMs = 0L
-        probeLatencyMs = 0L
-        instrumentation.reset()
-        loadErrorStreak.clear()
-        subtitleLoads.clear()
-        resetPictureProgress()
-        audioRestarted = false
-        // [decodeCompressedAudio] is deliberately NOT reset here. What it records is
-        // a property of this TV's current audio route, not of the film that found
-        // it: once the output has refused a bitstream, every later film would fail
-        // and rebuild the same way, so latching it for the process turns a hiccup on
-        // every AC-3 film into one on the first. A receiver restart is the amnesty,
-        // for the reason the sender's UnplayableMemory gives about persistence.
-        pendingAudioSinkRebuild.cancel()
-        resetAudioFormat()
-        resetVideoRotation()
-        resetSubtitleState(subtitle = null, mediaId = null)
-        // The retained instance is reusable whatever the previous film did: a turn
-        // was never built into it. [resetVideoRotation] has already taken the frame
-        // listener back off it and put the picture on the ordinary surface.
-        val exo = player ?: createPlayer().also { player = it }
-        // stop() releases the terminal session but intentionally keeps this
-        // foreground player instance reusable. Rebind before any new playback.
-        bindMediaSession(exo)
-        exo.setMediaItem(mediaItemFor(url, mediaId = null, subtitle = null))
-        exo.prepare()
-        exo.playWhenReady = true
-    }
 
     /** Installs both startup callbacks before setting media or calling prepare. */
     override fun playStartup(

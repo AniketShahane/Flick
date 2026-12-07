@@ -20,12 +20,14 @@ import com.flick.sender.media.resumePositionMs
 import com.flick.sender.model.ConnectionStatus
 import com.flick.sender.model.MediaItem
 import com.flick.sender.model.PlaybackPhase
+import com.flick.sender.net.CastRestBridge
 import com.flick.sender.net.ControlClient
 import com.flick.sender.net.FilmDetailsStore
 import com.flick.sender.net.FilmPosters
 import com.flick.sender.net.LibraryView
 import com.flick.sender.net.Liveness
 import com.flick.sender.net.PairingStore
+import com.flick.sender.net.WakeReason
 import com.flick.sender.util.FlickLog
 import com.flick.sender.util.IncidentJournal
 import kotlinx.coroutines.CoroutineScope
@@ -543,7 +545,12 @@ internal class TvLibrary(
     private fun onTvFrame(frame: TvFrame) {
         // Every request is the TV in use, which is what the ready window measures.
         touchReadyWindow()
-        if (ServeWakePolicy.wanted(frame) && serveWake.tryPass(now())) TvReadyService.holdBriefWake(context)
+        if (ServeWakePolicy.wanted(frame)) {
+            // A cast resting through a pause the TV is browsing over is not settled: its
+            // answers are CPU work a sleeping phone would stretch out.
+            CastRestBridge.activity(WakeReason.LIBRARY, now())
+            if (serveWake.tryPass(now())) TvReadyService.holdBriefWake(context)
+        }
         when (frame) {
             is TvFrame.CatWant -> onCatWant(frame.have)
             is TvFrame.Play -> onPlay(frame)

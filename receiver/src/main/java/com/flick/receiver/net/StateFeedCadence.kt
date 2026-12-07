@@ -11,11 +11,17 @@ import kotlin.math.abs
  * film, and worst of all while it sits paused or finished. The feed is sampled every
  * tick but emitted only while "hot" —
  * for [HOT_WINDOW_MS] after something the phone has to see promptly — and otherwise
- * once every [COLD_INTERVAL_MS].
+ * once every [COLD_INTERVAL_MS], or every [RESTING_INTERVAL_MS] once the film has sat
+ * paused or finished, untouched, for [RESTING_AFTER_MS].
  *
- * The cold interval is bounded from above by the phone, not by taste: it treats a
- * frame younger than two seconds as proof the line is alive, so a cold gap must stay
- * well inside that with room for a late tick and the network.
+ * Resting exists so the phone's CPU can sleep through a long pause: a frame a second
+ * wakes it a second. Both resting values are a contract with the phone, and its
+ * finished-cast timeout bounds the interval from above: it ends a finished film only
+ * on a frame that completes ten minutes of `ended` frames no more than 30 s apart, so
+ * a resting gap must stay well inside that. A frame older than two seconds costs the
+ * phone one ping round trip before its next command, and nothing else. Any trigger or
+ * command (a `ping` is not one) leaves rest at once, into the hot window and then the
+ * cold rhythm.
  *
  * The position check compares consecutive SAMPLES rather than the last emitted frame.
  * The sampled frame is refreshed on the main thread and only while the app is
@@ -44,6 +50,9 @@ internal class StateFeedCadence {
     private var lastEmitted: Emitted? = null
     private var lastSample: Sample? = null
     private var hotUntilMs = NEVER
+
+    /** Since when the phase has been paused or ended with no trigger, or [NEVER]. */
+    private var settledSinceMs = NEVER
 
     /**
      * Whether the tick at [nowMs] is emitted. The fields are the frame's own values
@@ -75,9 +84,18 @@ internal class StateFeedCadence {
         if (triggered) hotUntilMs = maxOf(hotUntilMs, nowMs + HOT_WINDOW_MS)
         if (lastCommandAtMs != NEVER) hotUntilMs = maxOf(hotUntilMs, lastCommandAtMs + HOT_WINDOW_MS)
 
+        settledSinceMs = when {
+            phase != PHASE_PAUSED && phase != PHASE_ENDED -> NEVER
+            triggered || settledSinceMs == NEVER -> nowMs
+            else -> settledSinceMs
+        }
+        val quietSinceMs = if (settledSinceMs == NEVER) NEVER else maxOf(settledSinceMs, lastCommandAtMs)
+        val resting = quietSinceMs != NEVER && nowMs - quietSinceMs >= RESTING_AFTER_MS && nowMs >= hotUntilMs
+        val intervalMs = if (resting) RESTING_INTERVAL_MS else COLD_INTERVAL_MS
+
         val emit = triggered ||
             nowMs < hotUntilMs ||
-            nowMs - emitted.atMs >= COLD_INTERVAL_MS
+            nowMs - emitted.atMs >= intervalMs
         if (emit) lastEmitted = Emitted(castId, durationMs, playing, phase, volume, nowMs)
         return emit
     }
@@ -87,6 +105,7 @@ internal class StateFeedCadence {
         lastEmitted = null
         lastSample = null
         hotUntilMs = NEVER
+        settledSinceMs = NEVER
     }
 
     private fun jumped(previous: Sample, posMs: Long, nowMs: Long): Boolean {
@@ -110,11 +129,19 @@ internal class StateFeedCadence {
         /** The longest a speakable cast goes without a frame, plus at most one tick. */
         const val COLD_INTERVAL_MS = 1_000L
 
+        /** How long a paused or finished film goes untouched before the feed rests. Shared with the phone. */
+        const val RESTING_AFTER_MS = 60_000L
+
+        /** The longest a resting feed goes without a frame, plus at most one tick. Shared with the phone. */
+        const val RESTING_INTERVAL_MS = 10_000L
+
         /** A position move this far from the prediction is a seek, not sampling jitter. */
         const val JUMP_MS = 1_000L
 
         private const val PING = "ping"
         private const val PHASE_PLAYING = "playing"
         private const val PHASE_BUFFERING = "buffering"
+        private const val PHASE_PAUSED = "paused"
+        private const val PHASE_ENDED = "ended"
     }
 }

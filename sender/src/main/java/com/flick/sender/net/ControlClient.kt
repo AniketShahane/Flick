@@ -17,12 +17,14 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
@@ -74,14 +76,26 @@ class ControlClient(private val scope: CoroutineScope) {
         data object Busy : Result
     }
 
-    private val client = HttpClient(CIO) {
-        install(WebSockets) {
-            pingIntervalMillis = PING_INTERVAL_MS
-            // Enforce the frozen decoded-frame limit before readText allocates it.
-            maxFrameSize = ControlProtocolV2.MAX_FRAME_BYTES.toLong()
-            boundFrameQueues()
-        }
-    }
+    private val client = BuiltOnFirstUse(
+        build = {
+            HttpClient(CIO) {
+                install(WebSockets) {
+                    pingIntervalMillis = PING_INTERVAL_MS
+                    // Enforce the frozen decoded-frame limit before readText allocates it.
+                    maxFrameSize = ControlProtocolV2.MAX_FRAME_BYTES.toLong()
+                    boundFrameQueues()
+                }
+            }
+        },
+        dispose = { it.close() },
+    )
+
+    /**
+     * The client, built off the main thread on the first dial: this class is constructed
+     * in `Application.onCreate` for every process start, and most of those never dial.
+     */
+    private suspend fun httpClient(): HttpClient =
+        if (client.built) client.get() else withContext(Dispatchers.Default) { client.get() }
     private val _connection = MutableStateFlow(ConnectionStatus.DISCONNECTED)
     val connection: StateFlow<ConnectionStatus> = _connection.asStateFlow()
     val frames = MutableSharedFlow<JSONObject>(extraBufferCapacity = 64)
@@ -334,7 +348,12 @@ class ControlClient(private val scope: CoroutineScope) {
      */
     fun send(command: JSONObject): Boolean {
         val verb = command.optString("t")
-        if (verb != "ping") _commandAttemptAtMs.value = SystemClock.elapsedRealtime()
+        if (verb != "ping") {
+            val attemptAtMs = SystemClock.elapsedRealtime()
+            _commandAttemptAtMs.value = attemptAtMs
+            // Attempted, not delivered: the viewer acted, so a resting cast wakes either way.
+            CastRestBridge.command(attemptAtMs)
+        }
         val active = session ?: run {
             FlickLog.w("ws", "send drop t=$verb reason=no_session")
             return false
@@ -407,7 +426,11 @@ class ControlClient(private val scope: CoroutineScope) {
     private fun withinFrameCap(encoded: String): Boolean =
         encoded.toByteArray(Charsets.UTF_8).size <= ControlProtocolV2.MAX_FRAME_BYTES
 
-    fun close() { _connection.value = ConnectionStatus.DISCONNECTED; closeInternal() }
+    fun close() {
+        CastRestBridge.activity(WakeReason.CONTROL_LOST, SystemClock.elapsedRealtime())
+        _connection.value = ConnectionStatus.DISCONNECTED
+        closeInternal()
+    }
     /** Cancels only an untrusted negotiation; never tears down an authenticated remote. */
     fun cancelUnauthenticated() {
         if (endpoint == null) {
@@ -522,6 +545,8 @@ class ControlClient(private val scope: CoroutineScope) {
         var upgraded = false
         return try {
             closeInternal()
+            // Built before the dial's window opens, so a first dial keeps all six seconds.
+            val http = httpClient()
             // withTimeoutOrNull, not withTimeout: null means OUR window elapsed, while a
             // cancellation from an enclosing timeout still propagates as a
             // CancellationException and must not be reported as a TV that timed out.
@@ -533,7 +558,7 @@ class ControlClient(private val scope: CoroutineScope) {
                 // method has always answered with rather than being absorbed by the
                 // wider window.
                 val socket = withTimeoutOrNull(OPEN_TIMEOUT_MS) {
-                    client.webSocketSession(host = host, port = port, path = "/control")
+                    http.webSocketSession(host = host, port = port, path = "/control")
                 }
                 if (socket == null) {
                     null
@@ -607,7 +632,10 @@ class ControlClient(private val scope: CoroutineScope) {
                         closeBad(socket, CloseReason.Codes.VIOLATED_POLICY)
                         break
                     }
-                    if (frame.optString("t") == "pong") installed.onPong(frame.optString("id"))
+                    when (frame.optString("t")) {
+                        "pong" -> installed.onPong(frame.optString("id"))
+                        "state" -> onStateFrame(frame.optString("phase"))
+                    }
                     frames.emit(frame)
                 }
             }
@@ -641,9 +669,23 @@ class ControlClient(private val scope: CoroutineScope) {
         }
     }
 
+    /**
+     * What the feed's rhythm and the cast's rest each need from one `state` frame: whether the
+     * TV is settled, and whether it is paused. Read off the validated frame, before any cast
+     * filtering — both describe the TV's feed, not one cast's playback.
+     */
+    private fun onStateFrame(phase: String) {
+        val nowMs = SystemClock.elapsedRealtime()
+        frameRhythm.onStateFrame(settled = phase == "paused" || phase == "ended", nowMs = nowMs)
+        CastRestBridge.tvPhase(phase, nowMs)
+    }
+
     /** Reconnects happen: a late failure from a prior socket must never tear down its successor. */
     private fun dropAuthenticated(socket: DefaultClientWebSocketSession) {
         if (session !== socket) return
+        // The reattach that follows runs on timers a sleeping CPU would stretch past the
+        // receiver's orphan grace, so a cast resting through a pause takes its locks back.
+        CastRestBridge.activity(WakeReason.CONTROL_LOST, SystemClock.elapsedRealtime())
         endpoint = null
         _connection.value = ConnectionStatus.DISCONNECTED
         closeInternal()

@@ -564,8 +564,9 @@ enum class LibraryClose(val wire: String, val lost: Boolean) {
          * [closeCode]: the session's close code once settled, or null if it never settled.
          * [closeText]: that close's reason text, or null.
          *
-         * Ktor 3.1.3 settles 1006 when the socket ends without a Close frame, and its pinger
-         * settles 1011 on a ping timeout. It may close `incoming` normally rather than with
+         * Ktor settles 1006 when the socket ends without a Close frame, a reset included (3.1.3
+         * and 3.4.4 measured), and its pinger settles 1011 on a ping timeout, which from 3.4.4
+         * it also sends to the phone. It may close `incoming` normally rather than with
          * the timeout's exception if the socket ended first, so 1011 is a timeout either way.
          * The phone sends only 1000 and 1008 on purpose, and says `control` on a 1000 close
          * only when it lost control v2. A phone from before that says nothing.

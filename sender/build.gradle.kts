@@ -255,6 +255,15 @@ android {
             // is stored in this repository either way; see [uploadSigning].
             signingConfig = signingConfigs.findByName("upload")
                 ?: signingConfigs.getByName("debug")
+            // The QR scanner's barhopper library is the only native code here, and ML Kit
+            // ships it for four ABIs, stored uncompressed at minSdk 26: about 12 MB of x86 and
+            // x86_64 no phone runs. Release only, so debug still installs on an x86_64
+            // emulator; `benchmark` and the plugin's `nonMinifiedRelease` / `benchmarkRelease`
+            // copy this through `initWith`. The filter applies to a Play bundle too, so a
+            // bundle built from here would also leave out x86 and x86_64 devices.
+            ndk {
+                abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            }
         }
 
         // Macrobenchmark measurement target: release-shaped and non-debuggable

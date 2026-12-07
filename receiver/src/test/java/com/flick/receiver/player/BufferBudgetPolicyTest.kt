@@ -13,7 +13,7 @@ class BufferBudgetPolicyTest {
 
     // ── The invariant the previous policy violated ───────────────────────────
 
-    @Test fun everyBudgetIsSatisfiableAtThePlannedPeak() {
+    @Test fun everySustainableCushionIsSatisfiableAtThePlannedPeak() {
         // Retained back-buffer samples are allocated bytes charged to the same allocator
         // total, so the back buffer and the forward buffer spend ONE budget. A
         // configuration asking to hold more than the budget holds is incoherent, and the
@@ -22,8 +22,8 @@ class BufferBudgetPolicyTest {
         for (mb in listOf(8L, 16L, 32L, 64L, 96L, 128L, 192L, 256L, 352L, 384L, 480L, 512L, 768L, 1024L, 2048L)) {
             val budget = bufferBudgetFor(mb * MB)
             assertTrue(
-                "heap=${mb}MB back=${budget.backBufferMs} min=${budget.minBufferMs} fit=${budget.plannedPeakFitMs}",
-                budget.backBufferMs + budget.minBufferMs <= budget.plannedPeakFitMs,
+                "heap=${mb}MB back=${budget.backBufferMs} cushion=${budget.sustainableForwardMs} fit=${budget.plannedPeakFitMs}",
+                budget.backBufferMs + budget.sustainableForwardMs <= budget.plannedPeakFitMs,
             )
         }
     }
@@ -32,7 +32,7 @@ class BufferBudgetPolicyTest {
         for (mb in GRANTS) {
             val budget = bufferBudgetFor(mb * MB)
             for (bitrate in BITRATES) {
-                val askedMs = (budget.backBufferMs + budget.minBufferMs).toLong()
+                val askedMs = (budget.backBufferMs + budget.sustainableForwardMs).toLong()
                 val residentBytes = askedMs * bitrate / 8_000L
                 assertTrue(
                     "heap=${mb}MB rate=${bitrate / 1_000_000}Mbps resident=$residentBytes target=${budget.targetBufferBytes}",
@@ -104,31 +104,35 @@ class BufferBudgetPolicyTest {
 
     @Test fun theForwardBufferIsAllocatedFirstAndTheBackBufferTakesASmallShare() {
         val at512 = bufferBudgetFor(512 * MB)
-        assertEquals(14_297, at512.minBufferMs)
+        assertEquals(14_297, at512.sustainableForwardMs)
         assertEquals(2_522, at512.backBufferMs)
         assertEquals(4_765, at512.bufferForPlaybackAfterRebufferMs)
-        assertEquals(2_500, at512.bufferForPlaybackMs)
+        assertEquals(1_000, at512.bufferForPlaybackMs)
+        assertEquals(30_000, at512.loadFloorMs)
 
         val at256 = bufferBudgetFor(256 * MB)
-        assertEquals(7_301, at256.minBufferMs)
+        assertEquals(7_301, at256.sustainableForwardMs)
         assertEquals(1_288, at256.backBufferMs)
         assertEquals(2_433, at256.bufferForPlaybackAfterRebufferMs)
-        assertEquals(2_433, at256.bufferForPlaybackMs)
+        assertEquals(1_000, at256.bufferForPlaybackMs)
 
         val at128 = bufferBudgetFor(128 * MB)
-        assertEquals(3_650, at128.minBufferMs)
+        assertEquals(3_650, at128.sustainableForwardMs)
         assertEquals(644, at128.backBufferMs)
         assertEquals(1_216, at128.bufferForPlaybackAfterRebufferMs)
+        assertEquals(1_000, at128.bufferForPlaybackMs)
 
         val at96 = bufferBudgetFor(96 * MB)
-        assertEquals(2_738, at96.minBufferMs)
+        assertEquals(2_738, at96.sustainableForwardMs)
         assertEquals(483, at96.backBufferMs)
         assertEquals(912, at96.bufferForPlaybackAfterRebufferMs)
+        // Starting is never allowed to demand more than resuming does.
+        assertEquals(912, at96.bufferForPlaybackMs)
     }
 
     @Test fun theSustainableCushionClearsTheResumeThresholdThreefoldAcrossTheMatrix() {
         // A freeze avoided is not the same as playback that works. The steady-state
-        // cushion equals minBufferMs at the planned peak and is SMALLER above it, so a
+        // cushion equals sustainableForwardMs at the planned peak and is SMALLER above it, so a
         // resume threshold merely equal to the min buffer leaves the player sitting at
         // the exact level it resumes from — continuous rebuffering — and above the peak
         // the cushion falls under the threshold and playback can never resume at all.
@@ -161,26 +165,28 @@ class BufferBudgetPolicyTest {
         }
     }
 
-    @Test fun playbackThresholdsAreAFractionOfTheMinBufferSoTheBuilderCannotThrow() {
+    @Test fun playbackThresholdsAreAFractionOfTheCushionSoTheBuilderCannotThrow() {
         // DefaultLoadControl.Builder rejects minBufferMs below either playback threshold,
         // and maxBufferMs below minBufferMs. A violation is not a degraded buffer, it is
-        // a crash at player construction.
-        for (mb in listOf(8L, 16L, 32L, 64L, 96L, 128L, 192L, 256L, 384L, 512L, 1024L)) {
+        // a crash at player construction. The builder's minBufferMs is the load floor.
+        for (mb in listOf(8L, 16L, 32L, 64L, 96L, 128L, 192L, 256L, 384L, 512L, 1024L, 4096L)) {
             val budget = bufferBudgetFor(mb * MB)
             val where = "heap=${mb}MB"
-            assertTrue(where, budget.minBufferMs >= budget.bufferForPlaybackMs)
-            assertTrue(where, budget.minBufferMs >= budget.bufferForPlaybackAfterRebufferMs)
-            assertTrue(where, budget.maxBufferMs >= budget.minBufferMs)
+            assertTrue(where, budget.loadFloorMs >= budget.bufferForPlaybackMs)
+            assertTrue(where, budget.loadFloorMs >= budget.bufferForPlaybackAfterRebufferMs)
+            assertTrue(where, budget.maxBufferMs >= budget.loadFloorMs)
+            assertTrue(where, budget.sustainableForwardMs >= budget.bufferForPlaybackAfterRebufferMs)
+            assertTrue(where, budget.bufferForPlaybackAfterRebufferMs >= budget.bufferForPlaybackMs)
             assertTrue(where, budget.bufferForPlaybackMs > 0)
             assertTrue(where, budget.bufferForPlaybackAfterRebufferMs > 0)
             assertTrue(where, budget.targetBufferBytes > 0)
             assertTrue(where, budget.backBufferMs >= 0)
         }
-        // At the byte floor the thresholds are a third of a 2.28 s min buffer, not the
-        // ordinary 2.5 s / 5 s: waiting 5 s to resume on a device that can hold 2.3 s
+        // At the byte floor the thresholds are a third of a 2.28 s cushion, not the
+        // ordinary 1 s / 5 s: waiting 5 s to resume on a device that can hold 2.3 s
         // would mean never resuming.
         val tiny = bufferBudgetFor(8 * MB)
-        assertEquals(2_282, tiny.minBufferMs)
+        assertEquals(2_282, tiny.sustainableForwardMs)
         assertEquals(402, tiny.backBufferMs)
         assertEquals(760, tiny.bufferForPlaybackMs)
         assertEquals(760, tiny.bufferForPlaybackAfterRebufferMs)
@@ -190,9 +196,51 @@ class BufferBudgetPolicyTest {
         for (heap in listOf(0L, -1L, 8 * MB)) {
             val budget = bufferBudgetFor(heap)
             assertEquals(32 * MB, budget.targetBufferBytes.toLong())
-            assertTrue(budget.minBufferMs >= budget.bufferForPlaybackAfterRebufferMs)
-            assertTrue(budget.backBufferMs + budget.minBufferMs <= budget.plannedPeakFitMs)
+            assertTrue(budget.sustainableForwardMs >= budget.bufferForPlaybackAfterRebufferMs)
+            assertTrue(budget.loadFloorMs >= budget.bufferForPlaybackAfterRebufferMs)
+            assertTrue(budget.backBufferMs + budget.sustainableForwardMs <= budget.plannedPeakFitMs)
         }
+    }
+
+    // ── The load floor ──────────────────────────────────────────────────────
+
+    @Test fun loadingResumesUnderThirtySecondsOnEveryTierNotUnderTheCushion() {
+        // shouldContinueLoading leaves the loading state alone between minBufferMs and
+        // the byte target, so the builder's minBufferMs is where a parked buffer starts
+        // refilling. At the 14.3 s cushion a 40 Mbps film swung 39.5 s -> 14.3 s.
+        for (mb in listOf(0L, 8L, 96L, 128L, 256L, 512L, 1024L, 4096L)) {
+            val budget = bufferBudgetFor(mb * MB)
+            assertEquals("heap=${mb}MB", 30_000, budget.loadFloorMs)
+            assertTrue("heap=${mb}MB", budget.loadFloorMs >= budget.sustainableForwardMs)
+        }
+    }
+
+    @Test fun theFloorNeverDisturbsThePlaybackThresholds() {
+        // afterRebuffer is a third of the CUSHION. Derived from the floor it would be
+        // 10 s, above what a 512 MB TV holds at 100 Mbps, and resuming would wedge.
+        val at512 = bufferBudgetFor(512 * MB)
+        assertEquals(at512.sustainableForwardMs / 3, at512.bufferForPlaybackAfterRebufferMs)
+        assertTrue(at512.bufferForPlaybackAfterRebufferMs < at512.loadFloorMs / 3)
+    }
+
+    @Test fun theFloorIsTheLowPointOfTheRefillCycleWhereTheBudgetReachesIt() {
+        val verified = bufferBudgetFor(512 * MB)
+        // 40 Mbps: the target holds 39.5 s, so the buffer cycles 30 s -> 39.5 s.
+        assertEquals(30f, verified.guaranteedSecondsAt(40_000_000L), 0.01f)
+        assertTrue(verified.protectionSecondsAt(40_000_000L) > verified.guaranteedSecondsAt(40_000_000L))
+        // 60 Mbps and up: the target holds less than the floor, so the buffer is topped
+        // up continuously and never falls from its peak.
+        for (bitrate in listOf(60_000_000L, 80_000_000L, 100_000_000L)) {
+            assertEquals(
+                "rate=${bitrate / 1_000_000}Mbps",
+                verified.protectionSecondsAt(bitrate),
+                verified.guaranteedSecondsAt(bitrate),
+                0.001f,
+            )
+        }
+        // Twice the old 14.3 s guarantee at the bitrates the floor reaches.
+        assertTrue(verified.guaranteedSecondsAt(40_000_000L) > 2 * 14.3f)
+        assertEquals(0f, verified.guaranteedSecondsAt(0L), 0f)
     }
 
     // ── Ride-out, which is the only figure that may be quoted ────────────────

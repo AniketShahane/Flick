@@ -57,6 +57,7 @@ import com.flick.sender.R
 import com.flick.sender.ui.theme.FlickCorners
 import com.flick.sender.ui.theme.FlickText
 import com.flick.sender.ui.theme.LocalFlickColors
+import com.google.mlkit.common.MlKit
 import com.google.mlkit.vision.barcode.BarcodeScanner
 import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.barcode.BarcodeScanning
@@ -229,6 +230,32 @@ fun QrScannerPanel(
     }
 }
 
+/**
+ * ML Kit's initialisation, moved here from the startup provider the manifest removes, so a
+ * process that never opens the scanner never pays for it.
+ *
+ * [MlKit.initialize] is not idempotent: a second call fails its "already initialized"
+ * precondition with an IllegalStateException (read in common-18.11.0's MlKitContext). Hence
+ * the flag, and the catch for an initialisation this app did not make — the merged provider
+ * coming back with a dependency update would otherwise turn every scan into an error.
+ */
+internal object MlKitStartup {
+    @Volatile private var started = false
+
+    fun ensure(context: Context) {
+        if (started) return
+        synchronized(this) {
+            if (started) return
+            try {
+                MlKit.initialize(context.applicationContext)
+            } catch (alreadyStarted: IllegalStateException) {
+                // Already initialised by someone else: what this call was for is done.
+            }
+            started = true
+        }
+    }
+}
+
 @Composable
 private fun Viewfinder(
     onPayload: (String) -> Unit,
@@ -241,6 +268,7 @@ private fun Viewfinder(
     // no Play-services module to download first.
     val scanner = remember {
         runCatching {
+            MlKitStartup.ensure(context)
             BarcodeScanning.getClient(
                 BarcodeScannerOptions.Builder()
                     .setBarcodeFormats(Barcode.FORMAT_QR_CODE)

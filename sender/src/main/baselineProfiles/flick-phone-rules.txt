@@ -1,0 +1,46 @@
+# Hand-written: the profile generator runs on a phone with no TV, so nothing a cast opens
+# is ever reached, and the story card needs a TMDB-matched film it cannot count on. These
+# would otherwise run JIT the first time each is opened after install. Merged with the
+# generated profile; regenerate that with :sender:generateReleaseBaselineProfile.
+# Every rule has a method part: a bare class rule only preloads. `*` stops at `/` but
+# crosses `$`, so `FooKt*` covers the file's lambdas and coroutines; `**` also crosses `/`.
+#
+# The TV library channel (catalog, thumbnails, doorbell, ready mode): only live while a
+# paired TV is reachable.
+HSPLcom/flick/sender/library/**;->**(**)**
+# The story card behind the detail page's poster.
+HSPLcom/flick/sender/ui/screens/SynopsisIntertitleKt*;->**(**)**
+HSPLcom/flick/sender/ui/screens/ReelClock*;->**(**)**
+HSPLcom/flick/sender/ui/components/SynopsisReveal*;->**(**)**
+HSPLcom/flick/sender/ui/components/SynopsisMotion*;->**(**)**
+HSPLcom/flick/sender/ui/IntertitleArtKt*;->**(**)**
+HSPLcom/flick/sender/ui/IntertitleLook*;->**(**)**
+HSPLcom/flick/sender/ui/IntertitleInks*;->**(**)**
+HSPLcom/flick/sender/ui/IntertitleSource*;->**(**)**
+HSPLcom/flick/sender/ui/PosterImage*;->**(**)**
+HSPLcom/flick/sender/ui/components/FilmFactChipsKt*;->**(**)**
+# Casting: the warp into a cast, its progress, and the remote with its controls.
+HSPLcom/flick/sender/ui/screens/ConnectingScreenKt*;->**(**)**
+HSPLcom/flick/sender/ui/screens/StepState*;->**(**)**
+HSPLcom/flick/sender/ui/components/HyperspaceKt*;->**(**)**
+HSPLcom/flick/sender/ui/components/Hyperspace*;->**(**)**
+HSPLcom/flick/sender/ui/components/LightSpeed*;->**(**)**
+HSPLcom/flick/sender/ui/screens/NowPlayingScreenKt*;->**(**)**
+HSPLcom/flick/sender/ui/screens/RemoteHeightPlan*;->**(**)**
+HSPLcom/flick/sender/ui/components/TransportClusterKt*;->**(**)**
+HSPLcom/flick/sender/ui/components/MorphFrame*;->**(**)**
+HSPLcom/flick/sender/ui/components/MorphStamp*;->**(**)**
+HSPLcom/flick/sender/ui/components/MorphShape*;->**(**)**
+HSPLcom/flick/sender/ui/components/PhoneScrubBarKt*;->**(**)**
+HSPLcom/flick/sender/ui/components/DetentRipple*;->**(**)**
+HSPLcom/flick/sender/ui/components/ScrubEndGate*;->**(**)**
+HSPLcom/flick/sender/ui/components/VolumeSliderKt*;->**(**)**
+# The remote's sheets.
+HSPLcom/flick/sender/ui/screens/SubtitlesSheetKt*;->**(**)**
+HSPLcom/flick/sender/ui/screens/QualitySheetKt*;->**(**)**
+HSPLcom/flick/sender/ui/screens/AudioDelaySheetKt*;->**(**)**
+HSPLcom/flick/sender/ui/screens/DiagnosticsSheetKt*;->**(**)**
+# The pairing scanner: opened once per TV, but on the path to a first cast.
+HSPLcom/flick/sender/ui/components/QrScannerKt*;->**(**)**
+HSPLcom/flick/sender/ui/components/QrCodeAnalyzer*;->**(**)**
+HSPLcom/flick/sender/ui/components/QrScanGate*;->**(**)**

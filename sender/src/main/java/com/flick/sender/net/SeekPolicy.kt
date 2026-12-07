@@ -22,12 +22,36 @@ internal object SeekPolicy {
      * TV a decoder flush and a refill from a new byte offset — so one seek per tap makes
      * the user pay for three 4K buffer fills to move thirty seconds, which is the whole
      * complaint. This is the quiet period that ends a run: comfortably past the ~250 ms
-     * cadence of deliberate repeated tapping, so an ordinary burst is never split in two,
-     * and a small fraction of the 1–4 s a 4K remux seek costs on the verified hardware, so
-     * the wait a *single* tap pays is invisible next to the refill it triggers. Nothing
-     * about the wait is silent: the head and the timecode move on the tap itself.
+     * cadence of deliberate repeated tapping, so an ordinary burst is never split in two.
+     *
+     * Only a run that opens BACKWARD waits it out before its first seek: −10 s falls
+     * outside the TV's few seconds of back buffer and refills, so the 350 ms is a small
+     * fraction of the 1–4 s that refill costs, and coalescing saves whole refills. A run
+     * that opens FORWARD lands inside the forward buffer, where there is no refill to hide
+     * the wait behind, so its first tap seeks at once and only the taps after it wait
+     * ([SkipRun]). Nothing about the wait is silent: the head and the timecode move on
+     * the tap itself.
      */
     const val QUIET_WINDOW_MS = 350L
+
+    /**
+     * How long after any seek this session put on the wire a forward run's leading seek
+     * waits instead of going out at once. The TV reads two phone seeks within its 250 ms
+     * drag window as a drag on the progress bar and freezes the picture to scrub; two of
+     * those windows keep Wi-Fi jitter from squeezing the pair into one.
+     */
+    const val LEADING_SEEK_SPACING_MS = 500L
+
+    /** Whether a seek handed to the wire at [lastSeekAtMs] (0: none yet) is too recent at [nowMs] to lead. */
+    fun seekedRecently(lastSeekAtMs: Long, nowMs: Long): Boolean =
+        spacingLeftMs(lastSeekAtMs, nowMs) > 0L
+
+    /**
+     * How much longer a run's own seek must wait at [nowMs] to keep [LEADING_SEEK_SPACING_MS]
+     * behind the seek handed to the wire at [lastSeekAtMs] (0: none yet); 0 when it may go.
+     */
+    fun spacingLeftMs(lastSeekAtMs: Long, nowMs: Long): Long =
+        if (lastSeekAtMs <= 0L) 0L else (LEADING_SEEK_SPACING_MS - (nowMs - lastSeekAtMs)).coerceAtLeast(0L)
 
     /** How near the ghost has to get to the head to count as having arrived. */
     const val RECONCILE_MS = 400L

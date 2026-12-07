@@ -148,7 +148,7 @@ class MainActivity : ComponentActivity() {
         // and its empty face then stays up for the whole first MediaStore read before the
         // grid replaces it — the cold-start snap. Told here, that first frame already knows a
         // read is in flight and draws the grid with its loading line instead.
-        (application as FlickApplication).coordinator.onMediaAccess(currentVideoAccess(this))
+        (application as FlickApplication).coordinator.onCreationMediaAccess(currentVideoAccess(this))
         setContent {
             // Provided outside the theme because the theme is what reads it. Nothing
             // else may: FlickCinematicTheme is reached directly by the screens that are
@@ -339,7 +339,7 @@ private fun FlickRoot(
                 notificationsGranted = hasNotificationPermission(context)
                 // Selected Photos Access can change while Flick is backgrounded.
                 // Re-query MediaStore even when access remains granted.
-                controller.onMediaAccess(currentVideoAccess(context))
+                controller.onResumeMediaAccess(currentVideoAccess(context))
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)

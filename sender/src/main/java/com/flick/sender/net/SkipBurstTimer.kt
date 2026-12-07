@@ -9,7 +9,8 @@ import kotlinx.coroutines.launch
  * The quiet period that ends a run of ±10s taps (design: one intent, one seek).
  *
  * Each tap re-arms, so the window measures time since the LAST tap and a run of any
- * length commits exactly once. Kept apart from [PlaybackSession] so the timing is
+ * length commits exactly once. A run that opened forward has already sent its first tap's
+ * seek; whether the commit still owes one is [SkipRun]'s answer, not this timer's. Kept apart from [PlaybackSession] so the timing is
  * testable on virtual time with no clock and no `org.json` on the classpath.
  *
  * A cancelled or elapsed window can never fire twice, but a stale fire is not defended
@@ -26,11 +27,14 @@ internal class SkipBurstTimer(
     /** Whether a commit is still queued. */
     val armed: Boolean get() = job?.isActive == true
 
-    /** Register a tap: restart the window, discarding the one the previous tap armed. */
-    fun arm() {
+    /**
+     * Register a tap: restart the window, discarding the one the previous tap armed. A
+     * shorter [delayMs] holds a commit that is due back only until the seek spacing allows it.
+     */
+    fun arm(delayMs: Long = windowMs) {
         job?.cancel()
         job = scope.launch {
-            delay(windowMs)
+            delay(delayMs)
             onCommit()
         }
     }

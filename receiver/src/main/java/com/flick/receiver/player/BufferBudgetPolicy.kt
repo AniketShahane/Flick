@@ -27,9 +27,8 @@ package com.flick.receiver.player
  *
  * So [BufferBudget.prioritizeTimeOverSizeThresholds] is always false. That is the
  * correction that makes the byte target binding at every instant and at every bitrate,
- * and it costs nothing: below the planned peak the target is never reached before
- * `minBufferMs` anyway, so the behaviour is unchanged on everything except the content
- * that was breaking it.
+ * and it is also what lets [BufferBudget.loadFloorMs] sit above what the budget holds:
+ * below the floor the target, not the floor, decides when loading stops.
  *
  * The heap figure has to be [Runtime.getRuntime].maxMemory, not
  * `ActivityManager.memoryClass`/`largeMemoryClass`. `android:largeHeap="true"` is
@@ -39,7 +38,24 @@ package com.flick.receiver.player
  */
 data class BufferBudget(
     val targetBufferBytes: Int,
-    val minBufferMs: Int,
+    /**
+     * The forward cushion the byte budget sustains at the planned peak once the back
+     * buffer has taken its share. Both playback thresholds are fractions of it; it is
+     * NOT the builder's `minBufferMs` — that is [loadFloorMs].
+     */
+    val sustainableForwardMs: Int,
+    /**
+     * The builder's `minBufferMs`: the level below which loading resumes as soon as the
+     * byte target allows.
+     *
+     * `shouldContinueLoading` leaves the loading state unchanged between `minBufferMs`
+     * and the byte target, so once the target is reached nothing refills until the
+     * buffer falls under this floor. Set to the sustainable cushion it let a 40 Mbps
+     * film swing from 39.5 s down to 14.3 s before a single byte was fetched. With the
+     * priority flag off, below the floor `isLoading = !targetBufferSizeReached`, so a
+     * floor larger than the budget can hold still allocates nothing past the target.
+     */
+    val loadFloorMs: Int,
     val maxBufferMs: Int,
     val bufferForPlaybackMs: Int,
     val bufferForPlaybackAfterRebufferMs: Int,
@@ -65,6 +81,15 @@ data class BufferBudget(
         if (forwardBytes <= 0f) return 0f
         return minOf(forwardBytes / bytesPerSecond, maxBufferMs / 1000f)
     }
+
+    /**
+     * Seconds of forward buffer this budget never lets a steady stream at [bitrateBps]
+     * fall below: loading resumes under [loadFloorMs], so the low point of the refill
+     * cycle is the floor, or the whole budget when the budget holds less than that.
+     * [protectionSecondsAt] is the cycle's high point.
+     */
+    fun guaranteedSecondsAt(bitrateBps: Long): Float =
+        minOf(loadFloorMs / 1000f, protectionSecondsAt(bitrateBps))
 }
 
 /**
@@ -104,10 +129,20 @@ const val MIN_TARGET_BUFFER_BYTES: Int = 32 * 1024 * 1024
  */
 const val PLANNED_PEAK_BITRATE_BPS: Long = 100_000_000L
 
-/** No device pre-buffers longer than this, however much heap it was granted. */
+/** No device's sustainable cushion is planned longer than this, however much heap it was granted. */
 private const val MIN_BUFFER_CEILING_MS = 15_000
 
-/** `DefaultLoadControl.Builder` rejects a non-positive `minBufferMs`. */
+/**
+ * Loading resumes once the forward buffer is under this much media, byte target
+ * permitting — see [BufferBudget.loadFloorMs]. A connection that dies while loading is
+ * parked is only noticed once loading resumes, and the 8 s read timeout then spends part
+ * of what is left; from 30 s that still leaves over 20 s to reconnect in, where the old
+ * 14.3 s floor left about 6. At 40 Mbps it also turns one 25-second refill into
+ * ten-second top-ups.
+ */
+private const val LOAD_FLOOR_MS = 30_000
+
+/** The least cushion any tier is planned with; the playback thresholds are fractions of it. */
 private const val MIN_BUFFER_FLOOR_MS = 1_000
 
 /**
@@ -136,26 +171,32 @@ private const val MAX_BUFFER_MS = 180_000
  * budget to make one gesture instant, paid for out of outage protection. What this size
  * does buy is `retainBackBufferFromKeyframe`: a step back inside the current GOP
  * re-anchors without a refetch, and a longer seek costs one range request plus
- * [BufferBudget.bufferForPlaybackMs], which on a LAN is about a second.
+ * [BufferBudget.bufferForPlaybackMs] of media — a second of it, which on a LAN arrives
+ * in well under a second.
  */
 private const val BACK_BUFFER_SHARE = 0.15f
 private const val BACK_BUFFER_CEILING_MS = 10_000
 
-private const val BUFFER_FOR_PLAYBACK_MS = 2_500
+/**
+ * Media3's own default. A seek clears the rebuffer flag, so this — not the after-rebuffer
+ * threshold — is what every seek outside the buffer waits for, the 10 s step back
+ * included: the back buffer holds far less than ten seconds.
+ */
+private const val BUFFER_FOR_PLAYBACK_MS = 1_000
 private const val BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 5_000
 
 /**
  * How much larger the sustainable forward cushion has to be than the threshold that
  * resumes playback after a rebuffer.
  *
- * Capping the thresholds at the min buffer is not enough, and the difference is another
+ * Capping the thresholds at the cushion is not enough, and the difference is another
  * freeze. The steady-state cushion at bitrate *r* is `(target − backBytes) / r`, which
- * equals `minBufferMs` exactly at the planned peak and is **smaller above it**. So a
- * resume threshold merely *equal* to the min buffer means the player sits permanently at
+ * equals [BufferBudget.sustainableForwardMs] exactly at the planned peak and is **smaller
+ * above it**. So a resume threshold merely *equal* to it means the player sits permanently at
  * the level it resumes from — any dip rebuffers, and above the peak the cushion drops
  * below the threshold outright and playback can never resume at all.
  *
- * A third of the min buffer keeps the cushion at 3x the resume threshold at the peak and
+ * A third of the cushion keeps the cushion at 3x the resume threshold at the peak and
  * 8x at 40 Mbps, and pushes the point where the cushion falls under the threshold out to
  * ~231 Mbps — past UHD Blu-ray's 128 Mbps ceiling and past what Wi-Fi 5 sustains. On a
  * device that can only hold 2.7 s, waiting 5 s to resume would mean never resuming;
@@ -170,9 +211,11 @@ private fun fitMsFor(targetBufferBytes: Int): Int =
 /**
  * The load-control budget for a heap of [maxHeapBytes].
  *
- * The whole configuration is **satisfiable**, which the previous one was not:
- * `backBufferMs + minBufferMs <= plannedPeakFitMs` at every tier, so the buffer it asks
- * to hold at once fits the budget it has to hold it in. The forward buffer is allocated
+ * The sustainable part of the configuration is **satisfiable**, which the previous one
+ * was not: `backBufferMs + sustainableForwardMs <= plannedPeakFitMs` at every tier, so
+ * the cushion the thresholds are planned against fits the budget it has to fit in. The
+ * load floor deliberately is not bounded that way — it only decides *when* loading
+ * resumes, and the byte target still decides how much is held. The forward buffer is allocated
  * first because it is the one that rides out an outage; the back buffer takes a small
  * share and then only as much of it as genuine headroom allows.
  *
@@ -198,25 +241,27 @@ fun bufferBudgetFor(maxHeapBytes: Long): BufferBudget {
 
     // Forward first: it is what an outage is ridden out with.
     val backShareMs = minOf(BACK_BUFFER_CEILING_MS, (fitMs * BACK_BUFFER_SHARE).toInt())
-    val minBufferMs = minOf(MIN_BUFFER_CEILING_MS, fitMs - backShareMs)
+    val sustainableMs = minOf(MIN_BUFFER_CEILING_MS, fitMs - backShareMs)
         .coerceAtLeast(MIN_BUFFER_FLOOR_MS)
-    // The forward floor outranks the back buffer: on a device too small for both, the
+    // The forward cushion outranks the back buffer: on a device too small for both, the
     // back buffer is what goes, down to nothing.
-    val backBufferMs = minOf(backShareMs, (fitMs - minBufferMs).coerceAtLeast(0))
+    val backBufferMs = minOf(backShareMs, (fitMs - sustainableMs).coerceAtLeast(0))
 
-    // Both playback thresholds are a FRACTION of the min buffer, not merely capped by it
-    // — see [PLAYBACK_THRESHOLD_DIVISOR]. Capping alone satisfies the builder and still
-    // leaves the player resuming at the only level it can sustain.
+    // Both playback thresholds are a FRACTION of the sustainable cushion, not of the load
+    // floor — see [PLAYBACK_THRESHOLD_DIVISOR]. The floor can exceed what the budget holds,
+    // and a threshold above the cushion is a player that never resumes.
     val afterRebufferMs = minOf(
         BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
-        minBufferMs / PLAYBACK_THRESHOLD_DIVISOR,
+        sustainableMs / PLAYBACK_THRESHOLD_DIVISOR,
     ).coerceAtLeast(1)
     // Starting is never allowed to demand more than resuming does.
     val forPlaybackMs = minOf(BUFFER_FOR_PLAYBACK_MS, afterRebufferMs)
 
     return BufferBudget(
         targetBufferBytes = target,
-        minBufferMs = minBufferMs,
+        sustainableForwardMs = sustainableMs,
+        // At least the cushion so the builder's min >= thresholds holds, and at most max.
+        loadFloorMs = maxOf(sustainableMs, minOf(LOAD_FLOOR_MS, MAX_BUFFER_MS)),
         maxBufferMs = MAX_BUFFER_MS,
         bufferForPlaybackMs = forPlaybackMs,
         bufferForPlaybackAfterRebufferMs = afterRebufferMs,

@@ -64,8 +64,37 @@ object VideoNames {
         Regex("(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"),
         Regex("(?i)^[0-9a-f]{20,}$"),
     )
+    private val SceneSeparatorRun = Regex("[._\\s]+")
+    private val CodecChannelTag = Regex("(?i)^(?:aac|ddp|dts|eac3|ac3)\\d(?:[.-]\\d)?$")
+    private val ResolutionTag = Regex("(?i)^\\d{3,4}p$")
+    private val WhitespaceRun = Regex("\\s+")
+
+    /**
+     * Every caller shares one memo: the library walk on each resume, the art prefetch, the TV
+     * catalog, search and every tile in composition all parse the same few hundred names.
+     * Safe only because [parseUncached] is a pure function of the raw name and its result is
+     * immutable. Synchronized because those callers run on the main thread, IO and Default.
+     */
+    private val ParseMemo = object : LinkedHashMap<String, ParsedVideoName>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ParsedVideoName>?): Boolean =
+            size > PARSE_MEMO_CAPACITY
+    }
+
+    /** Bounded so a phone with an unusually large library cannot grow the memo without limit. */
+    internal const val PARSE_MEMO_CAPACITY = 2_048
 
     fun parse(rawName: String): ParsedVideoName {
+        synchronized(ParseMemo) { ParseMemo[rawName]?.let { return it } }
+        val parsed = parseUncached(rawName)
+        synchronized(ParseMemo) { ParseMemo[rawName] = parsed }
+        return parsed
+    }
+
+    internal fun memoSizeForTest(): Int = synchronized(ParseMemo) { ParseMemo.size }
+
+    internal fun clearMemoForTest() = synchronized(ParseMemo) { ParseMemo.clear() }
+
+    internal fun parseUncached(rawName: String): ParsedVideoName {
         val original = safeFileName(rawName)
         val base = removeFinalVideoExtension(original)
         if (base.isBlank()) return ParsedVideoName(original, base, null, null, null, null, null, false)
@@ -169,7 +198,7 @@ object VideoNames {
             }
         }
 
-        val query = base.replace(Regex("[._\\s]+"), " ").cleanSpacing()
+        val query = base.replace(SceneSeparatorRun, " ").cleanSpacing()
         val opaque = isOpaque(base) || isOpaque(query) || lowered.all { token ->
             isReleaseNoise(token) || token.all(Char::isDigit)
         }
@@ -226,8 +255,8 @@ object VideoNames {
 
     private fun isSimpleReleaseNoise(token: String): Boolean =
         token in ReleaseNoise ||
-            Regex("(?i)^(?:aac|ddp|dts|eac3|ac3)\\d(?:[.-]\\d)?$").matches(token) ||
-            Regex("(?i)^\\d{3,4}p$").matches(token)
+            CodecChannelTag.matches(token) ||
+            ResolutionTag.matches(token)
 
     private fun compoundReleasePrefixLength(token: String): Int {
         val parts = token.split('-').filter(String::isNotBlank)
@@ -260,7 +289,7 @@ object VideoNames {
 
     private fun String.trimEdgePunctuation(): String = trim { it in "[](){}_" }
 
-    private fun String.cleanSpacing(): String = trim().replace(Regex("\\s+"), " ")
+    private fun String.cleanSpacing(): String = trim().replace(WhitespaceRun, " ")
 
     private val UnsafeFormatCodePoints = setOf(
         0x00AD, 0x061C, 0x200B, 0x200E, 0x200F, 0x202A, 0x202B, 0x202C, 0x202D,

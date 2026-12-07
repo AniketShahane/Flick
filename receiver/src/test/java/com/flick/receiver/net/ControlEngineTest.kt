@@ -1,0 +1,421 @@
+package com.flick.receiver.net
+
+import io.ktor.server.engine.EmbeddedServer
+import io.ktor.server.routing.Routing
+import io.ktor.server.routing.routing
+import io.ktor.server.websocket.DefaultWebSocketServerSession
+import io.ktor.server.websocket.webSocket
+import io.ktor.websocket.CloseReason
+import io.ktor.websocket.Frame
+import io.ktor.websocket.close
+import io.ktor.websocket.readText
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.io.EOFException
+import java.io.File
+import java.io.InputStream
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.security.MessageDigest
+import java.util.Base64
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
+
+/**
+ * The engine both of the TV's sockets run on, `/control` and `/library`, built by
+ * [controlEngine] exactly as it ships, against phones made of plain sockets.
+ *
+ * These run the real Ktor artifact because every behaviour pinned here belongs to the library
+ * and has changed under this app before: Ktor 3.1.3's socket writer spun a core on a peer that
+ * stopped reading (KTOR-9959), 3.2 made the frame queues unbounded and made a stop wait out its
+ * whole grace period behind any open socket. A plain-socket peer, never a Ktor client, so a
+ * fault on one side cannot be hidden by the same fault on the other.
+ */
+class ControlEngineTest {
+
+    private val servers = CopyOnWriteArrayList<EmbeddedServer<*, *>>()
+    private val sockets = CopyOnWriteArrayList<Socket>()
+
+    @After fun tearDown() {
+        sockets.forEach { runCatching { it.close() } }
+        servers.forEach { server -> runCatching { runBlocking { server.stopControlEngine() } } }
+    }
+
+    @Test fun aPhoneThatStopsReadingCostsNoCpuAndHoldsBackTheSender() {
+        assumeTrue("this JVM has no process CPU clock", processCpuNanos() != null)
+        val sent = AtomicLong()
+        val port = serve {
+            webSocket("/feed") {
+                while (true) {
+                    send(Frame.Text(FILLER_8K))
+                    sent.incrementAndGet()
+                }
+            }
+        }
+        val phone = open(port, "/feed")
+        // Long enough for every buffer between the two ends to fill.
+        Thread.sleep(SETTLE_MS)
+
+        val sentBefore = sent.get()
+        val start = processCpuNanos()!!
+        Thread.sleep(STALL_MS)
+        val burnedMs = (processCpuNanos()!! - start) / 1_000_000L
+
+        // A spinning writer burns the whole window; a parked one a few milliseconds.
+        assertTrue("a stalled phone cost $burnedMs ms of CPU in $STALL_MS ms", burnedMs < STALL_MS / 2)
+        // The bounded queue makes `send` wait: nothing more is taken once the path is full.
+        assertEquals("send kept accepting frames for a phone that stopped reading", sentBefore, sent.get())
+        assertTrue("$sentBefore frames were queued for a phone that stopped reading", sentBefore * FILLER_8K.length < SPILL_BYTES)
+        phone.close()
+    }
+
+    @Test fun aPhoneThatOutrunsTheReaderIsHeldBack() {
+        val port = serve { webSocket("/control") { awaitCancellation() } }
+        val phone = open(port, "/control")
+        val written = AtomicLong()
+        val frame = maskedFrame(OP_TEXT, ByteArray(1_000) { 'y'.code.toByte() })
+        thread(isDaemon = true) {
+            runCatching {
+                val out = phone.getOutputStream()
+                while (written.get() < FLOOD_FRAMES) {
+                    out.write(frame)
+                    written.incrementAndGet()
+                }
+            }
+        }
+        val taken = settled(written)
+        assertTrue("$taken frames were taken from a phone nobody was reading", taken * 1_000L < SPILL_BYTES)
+    }
+
+    @Test fun anOversizeFrameClosesTheSocket() {
+        val received = LinkedBlockingQueue<Int>()
+        val port = serve { webSocket("/control") { for (frame in incoming) received.put((frame as Frame.Text).readText().length) } }
+        val phone = open(port, "/control")
+        val out = phone.getOutputStream()
+
+        out.write(maskedFrame(OP_TEXT, ByteArray(CONTROL_MAX_FRAME_BYTES) { 'a'.code.toByte() }))
+        assertEquals(CONTROL_MAX_FRAME_BYTES, received.poll(WAIT_S, TimeUnit.SECONDS))
+
+        out.write(maskedFrame(OP_TEXT, ByteArray(CONTROL_MAX_FRAME_BYTES + 1) { 'b'.code.toByte() }))
+        val input = phone.getInputStream()
+        val close = readFrame(input)
+        assertEquals(OP_CLOSE, close?.opcode)
+        assertEquals(CloseReason.Codes.TOO_BIG.code.toInt(), close?.closeCode())
+        assertNull("the socket outlived its oversize frame", readFrame(input))
+        assertNull("an oversize frame reached the handler", received.poll(200, TimeUnit.MILLISECONDS))
+    }
+
+    @Test fun theEngineAnswersPings() {
+        val port = serve { webSocket("/control") { for (frame in incoming) Unit } }
+        val phone = open(port, "/control")
+        phone.getOutputStream().write(maskedFrame(OP_PING, "beat".toByteArray()))
+        val pong = readFrame(phone.getInputStream())
+        assertEquals(OP_PONG, pong?.opcode)
+        assertEquals("beat", pong?.payload?.toString(Charsets.US_ASCII))
+    }
+
+    @Test fun aSessionPingerClosesOnAPhoneThatNeverAnswers() {
+        val ended = CountDownLatch(1)
+        val port = serve {
+            webSocket("/library") {
+                // As LibraryServer arms it once a phone is proven, with test-sized values.
+                timeoutMillis = 400
+                pingIntervalMillis = 300
+                try {
+                    for (frame in incoming) Unit
+                } finally {
+                    ended.countDown()
+                }
+            }
+        }
+        val phone = open(port, "/library")
+        val input = phone.getInputStream()
+        assertEquals(OP_PING, readFrame(input)?.opcode)
+        // Never answered: the session ends by itself.
+        assertTrue("an unanswered pinger never ended the session", ended.await(WAIT_S, TimeUnit.SECONDS))
+    }
+
+    @Test fun stoppingEndsALiveSessionPromptlyAndThePortListensAgain() {
+        val session = AtomicReference<DefaultWebSocketServerSession?>()
+        val ended = CountDownLatch(1)
+        val ticks = AtomicLong()
+        val port = serve {
+            webSocket("/control") {
+                session.set(this)
+                // A child of the session, as the state feed and heartbeat are.
+                launch {
+                    while (isActive) {
+                        ticks.incrementAndGet()
+                        delay(20)
+                    }
+                }
+                try {
+                    for (frame in incoming) Unit
+                } finally {
+                    ended.countDown()
+                }
+            }
+        }
+        val phone = open(port, "/control")
+        val live = waitFor { session.get() }
+
+        // What ControlServer.stopLocked does: hand the lease its close, then stop.
+        val tookMs = runBlocking {
+            val startNs = System.nanoTime()
+            val closing = live.launch { runCatching { live.close(CloseReason(CloseReason.Codes.GOING_AWAY, "closed")) } }
+            withTimeoutOrNull(CLOSE_HANDOFF_MS) { closing.join() }
+            servers.single().stopControlEngine()
+            (System.nanoTime() - startNs) / 1_000_000L
+        }
+
+        assertTrue("a stop waited $tookMs ms behind a live session", tookMs < PROMPT_STOP_MS)
+        assertTrue("the session outlived its engine", ended.await(WAIT_S, TimeUnit.SECONDS))
+        val input = phone.getInputStream()
+        val close = readFrame(input)
+        assertEquals(OP_CLOSE, close?.opcode)
+        assertEquals(CloseReason.Codes.GOING_AWAY.code.toInt(), close?.closeCode())
+        assertNull(readFrame(input))
+        val after = ticks.get()
+        Thread.sleep(150)
+        assertEquals("a session child outlived its engine", after, ticks.get())
+
+        // relisten(): the same port, at once, with the old connection barely gone.
+        servers.clear()
+        val again = serve(port) { webSocket("/control") { for (frame in incoming) Unit } }
+        assertEquals(port, again)
+        val next = open(again, "/control")
+        next.getOutputStream().write(maskedFrame(OP_PING, "again".toByteArray()))
+        assertEquals(OP_PONG, readFrame(next.getInputStream())?.opcode)
+    }
+
+    @Test fun stoppingWithAPhoneThatStoppedReadingIsStillPrompt() {
+        val session = AtomicReference<DefaultWebSocketServerSession?>()
+        val port = serve {
+            webSocket("/control") {
+                session.set(this)
+                while (true) send(Frame.Text(FILLER_8K))
+            }
+        }
+        open(port, "/control")
+        val live = waitFor { session.get() }
+        Thread.sleep(SETTLE_MS)
+
+        val tookMs = runBlocking {
+            val startNs = System.nanoTime()
+            val closing = live.launch { runCatching { live.close(CloseReason(CloseReason.Codes.GOING_AWAY, "closed")) } }
+            withTimeoutOrNull(CLOSE_HANDOFF_MS) { closing.join() }
+            servers.single().stopControlEngine()
+            (System.nanoTime() - startNs) / 1_000_000L
+        }
+        assertTrue("a stop took $tookMs ms behind a phone that stopped reading", tookMs < CLOSE_HANDOFF_MS + PROMPT_STOP_MS)
+    }
+
+    @Test fun thePeerIdentityIsTheAddressLiteral() {
+        val seen = LinkedBlockingQueue<String>()
+        val port = serve { webSocket("/control") { seen.put(peerIdentity(call.request.local)) } }
+        open(port, "/control")
+        assertEquals(LOOPBACK, seen.poll(WAIT_S, TimeUnit.SECONDS))
+    }
+
+    /**
+     * The tests above prove the engine [controlEngine] builds. This reads the app's source for
+     * any engine or WebSockets install that bypasses it, coarse on purpose.
+     */
+    @Test fun everyEngineInTheAppIsTheControlEngine() {
+        val files = File(moduleDir, SOURCES).walkTopDown()
+            .filter { it.isFile && it.extension == "kt" }
+            .map { it to it.readText() }
+            .toList()
+        assertTrue("found no sources under $SOURCES — this test is not reading the app", files.size > 10)
+        val engineFile = files.filter { (_, text) -> "fun controlEngine(" in text }
+        assertEquals(1, engineFile.size)
+        files.forEach { (file, text) ->
+            for (marker in listOf("install(WebSockets)", "embeddedServer(")) {
+                val count = Regex(Regex.escape(marker)).findAll(text).count()
+                val expected = if (file == engineFile.single().first) 1 else 0
+                assertEquals("${file.name} has $count × $marker; only controlEngine() may build the engine", expected, count)
+            }
+        }
+        assertTrue("controlEngine() no longer bounds its frame queues", "boundFrameQueues()" in engineFile.single().second)
+    }
+
+    // --- The engine, as ControlServer builds it ----------------------------------------------
+
+    private fun serve(port: Int = 0, routes: Routing.() -> Unit): Int {
+        val server = controlEngine(LOOPBACK, port) { routing(routes) }
+        server.start(false)
+        servers.add(server)
+        return runBlocking { server.engine.resolvedConnectors().first().port }
+    }
+
+    // --- The phone: a plain socket, a hand-rolled handshake, hand-rolled frames ---------------
+
+    private class Received(val opcode: Int, val payload: ByteArray) {
+        fun closeCode(): Int? =
+            if (payload.size >= 2) ((payload[0].toInt() and 0xFF) shl 8) or (payload[1].toInt() and 0xFF) else null
+    }
+
+    private fun open(port: Int, path: String): Socket {
+        val socket = Socket()
+        // Small on purpose, so a few hundred kilobytes are enough to fill the path.
+        socket.receiveBufferSize = 64 * 1024
+        socket.soTimeout = (WAIT_S * 1_000).toInt()
+        socket.connect(InetSocketAddress(LOOPBACK, port), 5_000)
+        sockets.add(socket)
+        val key = Base64.getEncoder().encodeToString(ByteArray(16) { (it * 7).toByte() })
+        socket.getOutputStream().write(
+            (
+                "GET $path HTTP/1.1\r\nHost: $LOOPBACK:$port\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+                    "Sec-WebSocket-Key: $key\r\nSec-WebSocket-Version: 13\r\n\r\n"
+                ).toByteArray(Charsets.US_ASCII),
+        )
+        val head = StringBuilder()
+        val input = socket.getInputStream()
+        while (!head.endsWith("\r\n\r\n")) {
+            val next = input.read()
+            check(next >= 0) { "connection closed inside the handshake" }
+            head.append(next.toChar())
+        }
+        assertTrue(head.toString(), head.startsWith("HTTP/1.1 101"))
+        val accept = Base64.getEncoder().encodeToString(
+            MessageDigest.getInstance("SHA-1").digest((key + HANDSHAKE_GUID).toByteArray(Charsets.US_ASCII)),
+        )
+        assertTrue(head.toString(), head.contains(accept))
+        return socket
+    }
+
+    /** One final frame, masked as every client frame must be. */
+    private fun maskedFrame(opcode: Int, payload: ByteArray): ByteArray {
+        val mask = byteArrayOf(0x1F, 0x2E, 0x3D, 0x4C)
+        return ByteArrayOutputStream(payload.size + 14).apply {
+            write(0x80 or opcode)
+            when {
+                payload.size < 126 -> write(0x80 or payload.size)
+                payload.size < 65_536 -> {
+                    write(0x80 or 126)
+                    write(payload.size shr 8)
+                    write(payload.size and 0xFF)
+                }
+                else -> {
+                    write(0x80 or 127)
+                    for (shift in 56 downTo 0 step 8) write(((payload.size.toLong() shr shift) and 0xFF).toInt())
+                }
+            }
+            write(mask)
+            write(ByteArray(payload.size) { (payload[it].toInt() xor mask[it % 4].toInt()).toByte() })
+        }.toByteArray()
+    }
+
+    /** The next frame, or null at the end of the stream. */
+    private fun readFrame(input: InputStream): Received? {
+        val first = input.read()
+        if (first < 0) return null
+        val second = input.read()
+        if (second < 0) return null
+        var length = (second and 0x7F).toLong()
+        if (length == 126L) {
+            length = ((readByte(input) shl 8) or readByte(input)).toLong()
+        } else if (length == 127L) {
+            length = 0L
+            repeat(8) { length = (length shl 8) or readByte(input).toLong() }
+        }
+        val payload = ByteArray(length.toInt())
+        var got = 0
+        while (got < payload.size) {
+            val count = input.read(payload, got, payload.size - got)
+            if (count < 0) throw EOFException("frame cut short")
+            got += count
+        }
+        return Received(first and 0x0F, payload)
+    }
+
+    private fun readByte(input: InputStream): Int = input.read().also { if (it < 0) throw EOFException("frame cut short") }
+
+    /** The count once it has stopped moving, or once the peer has sent everything it had. */
+    private fun settled(written: AtomicLong): Long {
+        var last = -1L
+        var still = 0
+        val deadline = System.nanoTime() + WAIT_S * 1_000_000_000L
+        while (still < STILL_SAMPLES && last < FLOOD_FRAMES && System.nanoTime() < deadline) {
+            Thread.sleep(SAMPLE_MS)
+            val now = written.get()
+            still = if (now == last) still + 1 else 0
+            last = now
+        }
+        return last
+    }
+
+    private fun <T : Any> waitFor(read: () -> T?): T {
+        val deadline = System.nanoTime() + WAIT_S * 1_000_000_000L
+        while (System.nanoTime() < deadline) {
+            read()?.let { return it }
+            Thread.sleep(10)
+        }
+        throw AssertionError("timed out waiting for the server")
+    }
+
+    private val moduleDir: File by lazy {
+        generateSequence(File("").absoluteFile) { it.parentFile }
+            .flatMap { sequenceOf(it, File(it, MODULE)) }
+            .firstOrNull { File(it, SOURCES).isDirectory }
+            ?: throw AssertionError("cannot locate $MODULE/$SOURCES from ${File("").absolutePath}")
+    }
+
+    private companion object {
+        const val LOOPBACK = "127.0.0.1"
+        const val OP_TEXT = 0x1
+        const val OP_CLOSE = 0x8
+        const val OP_PING = 0x9
+        const val OP_PONG = 0xA
+        const val SETTLE_MS = 1_000L
+        const val STALL_MS = 2_000L
+        const val WAIT_S = 10L
+        const val SAMPLE_MS = 250L
+        const val STILL_SAMPLES = 4
+
+        /** About 100 MB of 1 KB frames: taking all of it cannot be mistaken for buffering. */
+        const val FLOOD_FRAMES = 100_000L
+
+        /** Far above any pair of loopback socket buffers plus two queues of eight, far below the flood. */
+        const val SPILL_BYTES = 32L * 1024 * 1024
+
+        /**
+         * A stop that waited out any grace period, or Ktor's own 5 s application dispose, would
+         * blow through this; a cancelling stop takes a few milliseconds.
+         */
+        const val PROMPT_STOP_MS = 250L
+        const val MODULE = "receiver"
+        const val SOURCES = "src/main/java/com/flick/receiver"
+        const val HANDSHAKE_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+        val FILLER_8K = "x".repeat(8_000)
+
+        /**
+         * CPU time of this whole process, or null where the JVM cannot say.
+         *
+         * By reflection because unit tests compile against the Android class library,
+         * which has no `java.lang.management`; the JVM that runs them does.
+         */
+        fun processCpuNanos(): Long? = runCatching {
+            val bean = Class.forName("java.lang.management.ManagementFactory")
+                .getMethod("getOperatingSystemMXBean").invoke(null)
+            Class.forName("com.sun.management.OperatingSystemMXBean")
+                .getMethod("getProcessCpuTime").invoke(bean) as Long
+        }.getOrNull()?.takeIf { it >= 0L }
+    }
+}

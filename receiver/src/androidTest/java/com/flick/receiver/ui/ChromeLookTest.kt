@@ -110,10 +110,10 @@ class ChromeLookTest {
             PlaybackScreen(
                 playing = false,
                 phase = PlaybackPhase.Paused,
-                positionMs = 48 * 60_000L,
+                positionMs = { 48 * 60_000L },
                 durationMs = 142 * 60_000L,
-                bufferedMs = 55 * 60_000L,
-                targetMs = 48 * 60_000L,
+                bufferedMs = { 55 * 60_000L },
+                targetMs = { 48 * 60_000L },
                 seeking = false,
                 volume = 0.7f,
                 title = "Dune: Part Two",

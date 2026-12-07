@@ -40,6 +40,7 @@ import com.flick.sender.media.LibraryFolderChoice
 import com.flick.sender.media.LibraryFolderId
 import com.flick.sender.media.LibraryFolderStore
 import com.flick.sender.media.LibraryFolders
+import com.flick.sender.media.LibraryReloadPolicy
 import com.flick.sender.media.LibraryScope
 import com.flick.sender.media.LibrarySort
 import com.flick.sender.media.LibrarySortController
@@ -53,6 +54,7 @@ import com.flick.sender.media.PlaybackProgressRecorder
 import com.flick.sender.media.PlaybackProgressState
 import com.flick.sender.media.PlaybackProgressStore
 import com.flick.sender.media.PlaybackProgressWrite
+import com.flick.sender.media.PublishedRead
 import com.flick.sender.media.PlaybackResumePolicy
 import com.flick.sender.media.SubtitleFiles
 import com.flick.sender.media.SubtitleMemoryStore
@@ -96,6 +98,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
@@ -724,6 +727,9 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
     // then visibly drops the files the user scoped away.
     private var libraryFolder: LibraryFolderChoice? = libraryFolderStore.choice()
     private var libraryResolved = false
+    // The last MediaStore read [publishLibrary] was given, so a resume that reads the same rows
+    // republishes nothing and leaves the art walk already running alone.
+    private var publishedRead: PublishedRead<MediaItem>? = null
     private val _library = MutableStateFlow(
         LibraryView(scope = LibraryFolders.scope(libraryFolder, emptyList(), resolved = false)),
     )
@@ -1122,6 +1128,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         CastTransportState.attach(transportCommands)
         scope.launch { control.frames.collect(::onFrame) }
         scope.launch { FilmPosters.retries.drop(1).collect { warmFilmArt(_library.value.items) } }
+        scope.launch { FilmPosters.unmeteredArrivals.drop(1).collect { warmFilmArt(_library.value.items) } }
         scope.launch { session.haptics.collect { haptics.play(it) } }
         // The offset the viewer stopped on, and none of the ones the blade or the walk
         // passed through getting there. The recorder decides whether it is worth a write;
@@ -2039,11 +2046,50 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
 
     private var filmArtJob: Job? = null
 
-    /** Every load re-runs it, so a film added since last time gets its art before it is seen. */
+    // Whether the newest walk ran to its end; a cancelled or failed one leaves this false so
+    // an unchanged re-read can run it again. Main thread only. [filmArtWalk] numbers the walks,
+    // so an older one cannot vouch for the walk that replaced it.
+    private var filmArtWalked = false
+    private var filmArtWalk = 0
+
+    /**
+     * Every load that changed the library re-runs it, so a film added since last time gets its
+     * art before it is seen. Off the main thread: [scope] is Main.immediate, and the walk parses
+     * every name and reads the poster cache once per title.
+     */
     private fun warmFilmArt(items: List<MediaItem>) {
         filmArtJob?.cancel()
         if (!filmPosters.value) return
-        filmArtJob = scope.launch { prefetchFilmArt(appContext, items) }
+        val walk = ++filmArtWalk
+        filmArtWalked = false
+        filmArtJob = scope.launch(Dispatchers.IO) {
+            prefetchFilmArt(appContext, items)
+            withContext(Dispatchers.Main.immediate) { if (isActive && filmArtWalk == walk) filmArtWalked = true }
+        }
+    }
+
+    // The read the activity's creation started, until the first resume after it has looked.
+    private var creationReadJob: Job? = null
+
+    /** The activity's creation-time read: the one read a resume right behind it may skip. */
+    fun onCreationMediaAccess(access: MediaAccess) {
+        onMediaAccess(access)
+        creationReadJob = libraryJob
+    }
+
+    /**
+     * The resume re-read. The activity's creation already started a read for this access a
+     * moment ago, and a cold start resumes before it lands: a second query would only cancel
+     * the first and repeat it. Any other read still in flight began for its own reason and
+     * may predate what this resume should see, so it never stands in for this one.
+     */
+    fun onResumeMediaAccess(access: MediaAccess) {
+        val creationRead = creationReadJob
+        creationReadJob = null
+        val creationReading = creationRead != null && creationRead.isActive && libraryJob === creationRead
+        val inFlight = _mediaAccess.value.takeIf { creationReading }
+        if (LibraryReloadPolicy.resumeReadRedundant(inFlight, access)) return
+        onMediaAccess(access)
     }
 
     fun onMediaAccess(access: MediaAccess) {
@@ -2057,6 +2103,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
             // this phone's storage and must not be allowed to convict the stored folder.
             libraryResolved = false
             _libraryComplete.value = null
+            publishedRead = null
             publishLibrary(emptyList())
             _libraryLoading.value = false
             return
@@ -2069,12 +2116,16 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
                 // about the folders published alongside it, and a read that failed partway
                 // is missing exactly the rows the newest-first sort put last. The rows it
                 // did get are still published — withheld is the verdict, not the library.
+                val changed = LibraryReloadPolicy.worthPublishing(publishedRead, read.items, read.complete)
                 libraryResolved = read.complete
                 _libraryComplete.value = read.complete
-                publishLibrary(read.items)
+                if (changed) {
+                    publishedRead = PublishedRead(read.items, read.complete)
+                    publishLibrary(read.items)
+                }
                 _libraryLoading.value = false
                 libraryJob = null
-                warmFilmArt(read.items)
+                if (changed || (!filmArtWalked && filmArtJob?.isActive != true)) warmFilmArt(read.items)
             }
         }
     }
@@ -3053,6 +3104,12 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
             var sparseHeldFor: ControlClient.OutstandingPing? = null
             var recheck = false
             while (currentCastId == castId) {
+                // A rested cast's stamps are elapsedRealtime, which a sleeping CPU makes look overdue.
+                if (CastRestBridge.awaitAwake()) {
+                    recheck = false
+                    sparseHeldFor = null
+                    continue
+                }
                 var verdict: DirectLinkWatchPolicy.Verdict? = null
                 val line = control.line()
                 val host = _connectedTv.value?.host
@@ -3067,6 +3124,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
                     control.confirmAlive(line, roundTrip = true)
                     val ping = line.outstanding
                     if (line.pongTimedOut && ping != null && ping !== directLinkReleasedFor) {
+                        CastRestBridge.activity(WakeReason.LINK, SystemClock.elapsedRealtime())
                         // From here the overdue ping holds the echo watch at the fast cadence,
                         // so the proof below is weighed on echoes at the usual density.
                         echoCadence?.wake(SystemClock.elapsedRealtime())
@@ -3154,6 +3212,13 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
             }
             try {
                 while (currentCastId == castId) {
+                    if (CastRestBridge.resting.value) {
+                        cadence.switchTo(true, SystemClock.elapsedRealtime())
+                        CastRestBridge.awaitAwake()
+                        policy.onRestEnded()
+                        cadence.switchTo(false, SystemClock.elapsedRealtime())
+                        if (currentCastId != castId) return@launch
+                    }
                     val startedAtMs = SystemClock.elapsedRealtime()
                     val host = _connectedTv.value?.takeIf { it.tvId == tvId }?.host ?: return@launch
                     val probe = echoProbe(host, servingState(castId)?.lanIp)
@@ -3166,6 +3231,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
                     if (outcome == EchoOutcome.ANSWERED) noteEchoAnswered(tvId, "cast")
                     val nowMs = SystemClock.elapsedRealtime()
                     val decision = policy.onProbe(outcome, echoTrust.isTrusted(tvId), nowMs, lastDirectLinkReleaseAtMs)
+                    if (outcome == EchoOutcome.MISSED) CastRestBridge.activity(WakeReason.LINK, nowMs)
                     actOnEcho(decision, tvId, host)
                     cadence.canRelease = policy.canRelease(echoTrust.isTrusted(tvId))
                     // An interrupt left over from the fast cadence is spent here: nothing below

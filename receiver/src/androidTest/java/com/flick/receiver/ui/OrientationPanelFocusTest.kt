@@ -154,10 +154,10 @@ class OrientationPanelFocusTest {
                 PlaybackScreen(
                     playing = false,
                     phase = PlaybackPhase.Paused,
-                    positionMs = 20_000L,
+                    positionMs = { 20_000L },
                     durationMs = 120_000L,
-                    bufferedMs = 30_000L,
-                    targetMs = 20_000L,
+                    bufferedMs = { 30_000L },
+                    targetMs = { 20_000L },
                     seeking = false,
                     volume = 0.5f,
                     title = "A Film",

@@ -17,8 +17,16 @@ import java.io.ByteArrayOutputStream
  */
 internal object LibraryThumbs {
 
+    private val made = ThumbJpegCache()
+
     /** A baseline JPEG of at most [LibraryFrames.THUMB_MAX_JPEG_BYTES], or null for a miss. Call off the main thread. */
     suspend fun jpeg(context: Context, item: MediaItem): ByteArray? {
+        val key = ThumbJpegCache.Key(item.uriKey, item.id, item.dateModifiedSeconds, item.sizeBytes)
+        made.get(key)?.let { return it }
+        return build(context, item)?.also { made.put(key, it) }
+    }
+
+    private suspend fun build(context: Context, item: MediaItem): ByteArray? {
         val still = VideoStills.still(
             context, item.uri, item.durationMs, LibraryThumbPolicy.SOURCE_BOX, LibraryThumbPolicy.SOURCE_BOX,
         ) as? Still.Picture ?: return null
