@@ -35,6 +35,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.ToggleButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -94,6 +95,14 @@ fun PhoneSettingsScreen(
     val filmPosters by controller.filmPosters.collectAsState()
     val tvLibrary by controller.tvLibraryEnabled.collectAsState()
     val tvConnectMode by controller.tvConnectMode.collectAsState()
+    val tvUpdate by controller.tvUpdateState.collectAsState()
+
+    // Contract §9: the TV's build is read when this panel opens, and again after each
+    // control authentication while it stays open.
+    DisposableEffect(controller) {
+        controller.openTvUpdatePanel()
+        onDispose { controller.closeTvUpdatePanel() }
+    }
 
     // The dock floats over this surface too, above the nav, so the foot of the scroll has
     // to clear both of them while a cast is live — otherwise the screen's final controls sit
@@ -169,6 +178,9 @@ fun PhoneSettingsScreen(
             batteryExempt = batteryExempt,
             onRequestBatteryExemption = onRequestBatteryExemption,
         )
+        if (!tvUpdate.hidden) {
+            TvUpdateSection(state = tvUpdate, onUpdate = controller::updateTv, onCancel = controller::cancelTvUpdate)
+        }
         AppearanceSection(preference = themePreference, onSelect = onSelectTheme)
         if (supportAvailable) {
             SupportFlickSection(onOpen = onOpenSupport)

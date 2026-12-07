@@ -80,6 +80,11 @@ import com.flick.sender.model.TvAvailability
 import com.flick.sender.model.VideoRotation
 import com.flick.sender.support.SupportCatalog
 import com.flick.sender.support.SupportPromptStore
+import com.flick.sender.update.AssetCarriedTvBuild
+import com.flick.sender.update.TvUpdateController
+import com.flick.sender.update.TvUpdateLink
+import com.flick.sender.update.TvUpdatePhone
+import com.flick.sender.update.TvUpdateState
 import com.flick.sender.util.FlickLog
 import com.flick.sender.util.IncidentJournal
 import kotlin.random.Random
@@ -4110,6 +4115,47 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         pairingGate.invalidate(); pairingJob?.cancel(); pairingJob = null; silentRun = null; control.cancelUnauthenticated()
     }
     private class CastStartupFailure(val code: String) : RuntimeException()
+
+    /**
+     * Flick on your TV (update contract §9). Declared last: it reads cast state that every
+     * earlier initializer must have set, and it starts collecting as it is built.
+     */
+    private val tvUpdate = TvUpdateController(
+        scope = scope,
+        phone = object : TvUpdatePhone {
+            override fun verifiedEndpoint() = control.authenticatedEndpoint()
+                ?.takeIf { control.connection.value == ConnectionStatus.CONNECTED }
+            override fun pairingKey(endpoint: ControlClient.AuthenticatedEndpoint) =
+                store.get(endpoint.tvId)?.takeIf { !it.needsRepair && it.keyId == endpoint.keyId }?.key
+            override fun castBusy() = currentCastId != null || pendingCast != null || castProbeRunning() ||
+                reattachCastId != null || reattachJob?.isActive == true || castStartInFlight()
+        },
+        dialer = TvUpdateLink(),
+        loadCarried = { withContext(Dispatchers.IO) { AssetCarriedTvBuild.load(appContext.assets) } },
+        log = { FlickLog.i("update", it) },
+    )
+
+    val tvUpdateState: StateFlow<TvUpdateState> = tvUpdate.state
+
+    fun openTvUpdatePanel() = tvUpdate.panelOpened()
+
+    fun closeTvUpdatePanel() = tvUpdate.panelClosed()
+
+    fun updateTv() = tvUpdate.updateTv()
+
+    fun cancelTvUpdate() = tvUpdate.cancel()
+
+    init {
+        scope.launch {
+            control.connection.collect { status ->
+                tvUpdate.onControl(status == ConnectionStatus.CONNECTED && control.authenticatedEndpoint() != null)
+            }
+        }
+        scope.launch {
+            combine(_castingItem, _castStart, _reattaching) { _, _, _ -> Unit }
+                .collect { tvUpdate.onCastActivity() }
+        }
+    }
 
     private class SilentResumeRun(val tvId: String, val kind: SilentResumeKind) {
         var lateHint: String? = null

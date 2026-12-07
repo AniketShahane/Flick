@@ -438,4 +438,24 @@
       something else has to say so.
     -->
     <string name="scrub_focus_hint">LEFT OR RIGHT TO SEEK</string>
+
+    <!-- Update from the paired phone (docs/design/update-channel.md). -->
+    <string name="update_title">Updating Flick</string>
+    <string name="update_progress">%1$s of %2$s</string>
+    <string name="update_installing">Installing…</string>
+    <string name="update_failed_title">Flick wasn’t updated</string>
+    <string name="update_failed_check">The update from your phone didn’t check out</string>
+    <string name="update_failed_storage">This TV is short on space</string>
+    <string name="update_failed_timeout">The transfer from your phone stalled</string>
+    <string name="update_failed_cancelled">Cancelled on your phone</string>
+    <string name="update_failed_install">Android didn’t install the update</string>
+    <string name="update_failed_stopped">The transfer from your phone stopped</string>
+    <string name="update_blocked_title">Allow Flick to install its updates</string>
+    <string name="update_blocked_body">Your phone has a newer Flick for this TV. Allow Flick TV under Install unknown apps, then send the update again.</string>
+    <string name="update_blocked_open">Open settings</string>
+    <string name="update_blocked_not_now">Not now</string>
+    <string name="update_settings_fallback">Settings › Apps › Security &amp; restrictions › Install unknown apps</string>
+    <string name="settings_updates_title">Updates from your phone</string>
+    <string name="settings_updates_allowed">Allowed</string>
+    <string name="settings_updates_not_allowed">Not allowed</string>
 </resources>

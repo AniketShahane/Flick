@@ -39,6 +39,17 @@ class BackupExclusionsTest {
         }
     }
 
+    @Test fun theDeviceProtectedInstallMarkerIsExcludedEverywhere() {
+        val sections = listOf(
+            "backup_rules.xml" to fullBackupSection(xml("backup_rules.xml")),
+            "data_extraction_rules.xml <cloud-backup>" to childSection(xml("data_extraction_rules.xml"), "cloud-backup"),
+            "data_extraction_rules.xml <device-transfer>" to childSection(xml("data_extraction_rules.xml"), "device-transfer"),
+        )
+        for ((where, section) in sections) {
+            assertExcluded(setOf("flick_update"), excludes(section, "device_sharedpref"), where)
+        }
+    }
+
     /**
      * The Kotlin half. A prefs name that no longer matches its exclusion path is a
      * leak that the XML alone cannot show, because the XML would still look right.
@@ -106,11 +117,13 @@ class BackupExclusionsTest {
     }
 
     /** Every `<exclude domain="sharedpref">` path under [section]. */
-    private fun sharedPrefExcludes(section: Element): Set<String> {
+    private fun sharedPrefExcludes(section: Element): Set<String> = excludes(section, "sharedpref")
+
+    private fun excludes(section: Element, domain: String): Set<String> {
         val nodes = section.getElementsByTagName("exclude")
         return (0 until nodes.length)
             .map { nodes.item(it) as Element }
-            .filter { it.getAttribute("domain") == "sharedpref" }
+            .filter { it.getAttribute("domain") == domain }
             .map { it.getAttribute("path") }
             .toSet()
     }
@@ -193,8 +206,12 @@ class BackupExclusionsTest {
          * `flick_resume` is where each film's picture last stopped on this TV, keyed by a
          * hash of the phone and the film. It names no title, but it is a viewing record of
          * this household, and a position another TV never showed is no use to it.
+         *
+         * `flick_update` is the install marker (update-channel §8): the build this TV just
+         * committed and when. It lives in device-protected storage, so it is also excluded
+         * under `device_sharedpref`; restored elsewhere it could start Flick on another TV.
          */
-        val THIS_TV_ONLY = setOf("flick_open_for_casts", "flick_credits", "flick_doorbell", "flick_resume")
+        val THIS_TV_ONLY = setOf("flick_open_for_casts", "flick_credits", "flick_doorbell", "flick_resume", "flick_update")
 
         /**
          * Prefs files that carry no credential, with the reason each is allowed to

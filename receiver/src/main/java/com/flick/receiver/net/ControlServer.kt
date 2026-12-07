@@ -6,6 +6,7 @@ import android.os.SystemClock
 import com.flick.receiver.library.LibraryServer
 import com.flick.receiver.player.AudioDelayPolicy
 import com.flick.receiver.player.PlaybackFrame
+import com.flick.receiver.update.UpdateServer
 import com.flick.receiver.util.FlickLog
 import com.flick.receiver.util.IncidentJournal
 import io.ktor.http.HttpHeaders
@@ -60,6 +61,8 @@ class ControlServer(
     private val stateProvider: () -> PlaybackFrame,
     /** Serves `/library` on this engine; null leaves the route absent (HTTP 404). */
     private val library: LibraryServer? = null,
+    /** Serves `/update` on this engine; null leaves the route absent (HTTP 404, update-channel §13). */
+    private val update: UpdateServer? = null,
     private val onPeerQuiet: (peerIp: String, trigger: String, stillQuiet: () -> Boolean) -> Unit = { _, _, _ -> },
 ) {
     private data class Auth(
@@ -252,6 +255,7 @@ class ControlServer(
                 routing {
                     webSocket("/control") { session(bound) }
                     if (library != null) webSocket("/library") { librarySession(library, bound) }
+                    if (update != null) webSocket("/update") { updateSession(update, bound) }
                 }
             }
             // NonCancellable: once an engine has begun listening it must reach
@@ -694,6 +698,17 @@ class ControlServer(
         if (hosts != listOf("$host:$port")) return closePolicy("library host_pin got=${hosts?.joinToString(",") ?: "none"} want=$host:$port")
         if (!MediaUrlValidator.isPrivateIpv4(peer)) return closePolicy("library peer_not_private peer=$peer")
         library.serve(this, peer, host, port)
+    }
+
+    /** The same pre-read gates as [librarySession] (update-channel §2); the update server has its own permit pool. */
+    private suspend fun DefaultWebSocketServerSession.updateSession(update: UpdateServer, bound: CompletableDeferred<Pair<String, Int>>) {
+        val (host, port) = withTimeoutOrNull(BIND_PUBLISH_TIMEOUT_MS) { bound.await() } ?: return closePolicy("update not_bound")
+        val hosts = call.request.headers.getAll(HttpHeaders.Host)
+        val peer = peerIdentity(call.request.local)
+        if (port !in 1..65535) return closePolicy("update port_unbound port=$port")
+        if (hosts != listOf("$host:$port")) return closePolicy("update host_pin got=${hosts?.joinToString(",") ?: "none"} want=$host:$port")
+        if (!MediaUrlValidator.isPrivateIpv4(peer)) return closePolicy("update peer_not_private peer=$peer")
+        update.serve(this, peer, host, port)
     }
 
     private suspend fun DefaultWebSocketServerSession.authenticate(

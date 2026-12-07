@@ -339,6 +339,44 @@
     <string name="settings_tv_connect_ask">Ask me first</string>
     <string name="settings_tv_connect_auto">Automatic</string>
     <string name="settings_tv_connect_a11y">%1$s: %2$s</string>
+    <!-- Flick on your TV (update contract §9): the phone hands the TV the TV build it carries. -->
+    <string name="tv_update_title">Flick on your TV</string>
+    <string name="tv_update_summary">This phone carries the matching Flick for your TV and can update it over Wi-Fi.</string>
+    <string name="tv_update_tv_build">TV: build %1$d</string>
+    <string name="tv_update_tv_unknown">TV: not checked yet</string>
+    <string name="tv_update_carried_build">This phone carries: build %1$d</string>
+    <string name="tv_update_action">Update TV</string>
+    <string name="tv_update_cancel">Cancel</string>
+    <string name="tv_update_not_connected">Connect to your TV to check its Flick.</string>
+    <string name="tv_update_checking">Checking your TV…</string>
+    <string name="tv_update_up_to_date">Your TV is up to date.</string>
+    <string name="tv_update_available">A newer build is ready for your TV.</string>
+    <string name="tv_update_cast_blocked">You can update your TV when nothing is casting.</string>
+    <string name="tv_update_too_old">Your TV\'s Flick is too old to update from this phone. Update it once from a computer; after that, this phone can do it.</string>
+    <string name="tv_update_offering">Asking your TV…</string>
+    <string name="tv_update_sending">Sending to your TV… %1$d%%</string>
+    <string name="tv_update_installing">Your TV is installing the update…</string>
+    <string name="tv_update_confirm">On your TV, press Update to finish.</string>
+    <string name="tv_update_restarting">Installed. Flick is restarting on your TV…</string>
+    <string name="tv_update_done">Your TV now has build %1$d.</string>
+    <string name="tv_update_refused_busy">Your TV is playing something. Try again after the film.</string>
+    <string name="tv_update_refused_not_newer">Your TV already has this build or a newer one.</string>
+    <string name="tv_update_refused_install_blocked">Your TV needs one switch: on the TV, press OK on \'Allow Flick to install its updates\'.</string>
+    <string name="tv_update_refused_too_large">This build is too big for your TV to take.</string>
+    <string name="tv_update_storage">Your TV is short of space. Free some up, then try again.</string>
+    <string name="tv_update_refused_not_open">Open Flick on your TV, then try again.</string>
+    <string name="tv_update_failed_hash">The build was damaged on the way. Try again.</string>
+    <string name="tv_update_failed_parse">Your TV couldn\'t read the build. Try again.</string>
+    <string name="tv_update_failed_package">Your TV turned the build down: it isn\'t Flick for TV.</string>
+    <string name="tv_update_failed_signature">This build is signed differently from the Flick on your TV, so it can\'t install over it.</string>
+    <string name="tv_update_failed_version">Your TV turned the build down: its version didn\'t match.</string>
+    <string name="tv_update_failed_timeout">Sending took too long. Keep both on Wi-Fi and try again.</string>
+    <string name="tv_update_failed_cancelled">Update cancelled.</string>
+    <string name="tv_update_failed_install">Your TV didn\'t install the update. Try again.</string>
+    <string name="tv_update_failed_denied">Your TV doesn\'t recognise this phone. Pair again, then try again.</string>
+    <string name="tv_update_failed_lost">Lost touch with your TV. Try again.</string>
+    <string name="tv_update_failed_asset">This phone couldn\'t read the build it carries.</string>
+    <string name="tv_update_failed_not_installed">Your TV is back, but still on its old build. Try again.</string>
     <!-- The "Connect?" prompt (library contract §13.5). A heads-up shown on the lock screen
          too, so it names the TV and nothing else. -->
     <string name="tv_connect_channel_name">TV connection requests</string>

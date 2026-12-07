@@ -51,6 +51,23 @@ class JournalLineTest {
         assertEquals(JournalLine.INVALID, JournalLine.value(listOf("a")))
     }
 
+    @Test fun theUpdateChannelLinesAreRepresentable() {
+        assertEquals(
+            "2026-11-17T04:05:06.007Z update offer=1244 outcome=refused:not_newer",
+            JournalLine.format(STAMP_MS, "update", listOf("offer" to 1244L, "outcome" to "refused:not_newer")),
+        )
+        assertEquals(
+            "2026-11-17T04:05:06.007Z update replaced version=1244 relaunch=sent",
+            JournalLine.format(STAMP_MS, "update replaced", listOf("version" to 1244L, "relaunch" to "sent")),
+        )
+        for (raw in listOf("refused:", "refused:a:b", ":busy", "refused:Busy", "a:1b")) {
+            assertEquals(raw, JournalLine.INVALID, JournalLine.value(raw))
+        }
+        for (raw in listOf("update  replaced", "update replaced again", " update", "update Replaced")) {
+            assertEquals(raw, JournalLine.INVALID, JournalLine.event(raw))
+        }
+    }
+
     @Test fun eventsAndKeysOutsideTheGrammarAreInvalid() {
         assertEquals(
             "2026-11-17T04:05:06.007Z invalid invalid=1 ok=2",
