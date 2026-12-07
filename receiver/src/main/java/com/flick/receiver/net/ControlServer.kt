@@ -94,6 +94,8 @@ class ControlServer(
          * Written by the read loop, read by the state feed's coroutine.
          */
         val lastCommandAtMs: AtomicLong = AtomicLong(StateFeedCadence.NEVER),
+        /** Completed once this socket's session ends, which after a close is the phone's answer to it. */
+        val ended: Job = Job(),
     ) {
         /** A frame a later [closeGoingAway] must not overtake: a cast outcome the phone waits on. */
         fun emitBeforeClose(payload: String): Job = session.launchInCallOrder { runCatching { emit(payload) } }
@@ -101,6 +103,17 @@ class ControlServer(
         /** Callers bound their wait for the returned close; a peer that stopped reading never takes it. */
         fun closeGoingAway(reason: ControlLossReason): Job = session.launchBehindEmits(emitLock) {
             runCatching { session.close(CloseReason(CloseReason.Codes.GOING_AWAY, reason.wire)) }
+        }
+
+        /**
+         * [closeGoingAway], complete only once the phone has answered it. A returned
+         * `close()` leaves the frame in the engine's own pipeline, which a zero-grace stop
+         * discards; the phone's answering close ends this session, and proves it arrived.
+         * Waited on outside [emitLock], which the read loop may need to finish.
+         */
+        fun closeGoingAwayAnswered(reason: ControlLossReason): Job {
+            val close = closeGoingAway(reason)
+            return closeAnswered(close, ended)
         }
     }
 
@@ -240,7 +253,8 @@ class ControlServer(
      * and never as this server's own CLOSED.
      */
     suspend fun relisten(host: String, port: Int): Int = lifecycleLock.withLock {
-        val closing = revokeActive(ControlLossReason.DROPPED)
+        // The socket went with the address, so no answer to the close can come back.
+        val closing = revokeActive(ControlLossReason.DROPPED, awaitAnswer = false)
         startLocked(host, listOf(port), closing)
     }
 
@@ -300,7 +314,7 @@ class ControlServer(
     }
 
     /** Returns the close sent to the revoked lease's socket, or null when no socket held it. */
-    private fun revokeActive(reason: ControlLossReason): Job? {
+    private fun revokeActive(reason: ControlLossReason, awaitAnswer: Boolean = true): Job? {
         val lost = synchronized(serverLock) {
             val prior = active
             active = null
@@ -308,7 +322,7 @@ class ControlServer(
             ownership.invalidate()?.also { notifyControlLost(it, reason, prior?.keyId) }
             prior
         }
-        return lost?.closeGoingAway(reason)
+        return if (awaitAnswer) lost?.closeGoingAwayAnswered(reason) else lost?.closeGoingAway(reason)
     }
 
     /**
@@ -509,6 +523,7 @@ class ControlServer(
         }
 
         val emitLock = Mutex()
+        val ended = Job()
         // When the writer last ACCEPTED a frame, which is not when TCP flushed one:
         // Ktor's send suspends once the outgoing channel backs up behind a socket
         // that is not draining. A value that stops advancing is therefore a stalled
@@ -559,7 +574,7 @@ class ControlServer(
                 )
                 if (decision == LeaseAdmission.INSTALL || decision == LeaseAdmission.TAKEOVER) {
                     val next = counter.incrementAndGet()
-                    connection = Connection(this, token, next, auth.record.keyId, peer, emit, emitLock)
+                    connection = Connection(this, token, next, auth.record.keyId, peer, emit, emitLock, ended = ended)
                     displaced = if (decision == LeaseAdmission.TAKEOVER) {
                         ownership.takeOverController(token, next).displaced
                     } else {
@@ -683,6 +698,7 @@ class ControlServer(
             }
         } finally {
             resume.getAndSet(null)?.let(outstandingResumes::remove)
+            ended.complete()
         }
     }
 
@@ -1521,6 +1537,17 @@ internal fun CoroutineScope.launchInCallOrder(block: suspend CoroutineScope.() -
  */
 internal fun CoroutineScope.launchBehindEmits(emitLock: Mutex, close: suspend () -> Unit): Job =
     launchInCallOrder { emitLock.withLock { close() } }
+
+/**
+ * Completes once [close] has been handed over and [sessionEnded], so a stop that waits for it
+ * (bounded by [CLOSE_HANDOFF_MS]) does not cut off a close still in the engine's buffers.
+ * Its own job, never a child of the session: the session could not complete while it waited.
+ */
+internal fun closeAnswered(close: Job, sessionEnded: Job): Job =
+    CoroutineScope(Dispatchers.Unconfined).launch {
+        close.join()
+        sessionEnded.join()
+    }
 
 /**
  * Whether forgetting [forgottenKeyId] must end the live control session.
