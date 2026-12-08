@@ -390,7 +390,7 @@ stops while it is in a pocket — the moment the library is most needed.
 When the window would only lapse because nobody is watching, the phone keeps it — and with it
 the doorbell (§13) — for as long as all of these hold:
 
-- **Show my library on my TV** is on;
+- **Library on TV** is on;
 - a verified pairing exists (the last TV, not marked `needsRepair`);
 - media access is granted (checked against the platform's grant, not against whether the app
   has read the library yet in this process);
@@ -897,7 +897,7 @@ a volatile flag, a synchronized map):
 6. otherwise → `ask`.
 
 The setting lives in `flick_tv_library` as `connect_mode` (`ask`, the default, or `auto`) and is
-shown under **Show my library on my TV**, only while that is on. "Not now" is held in memory per
+shown under **Library on TV**, only while that is on. "Not now" is held in memory per
 tvId on `elapsedRealtime`; process death forgets it, which only means the next knock asks again.
 Starting a connect on open or prompt resume to that TV clears it: the person acted.
 

@@ -46,7 +46,7 @@ Accepted residual P2: v2 has `busy` but no positive `available` frame. After a v
 
 ## Library channel
 
-The TV library (phone Settings › **Show my library on my TV**, on by default) adds a second WebSocket, `/library`, on the TV's control port. The binding contract is [docs/design/library-channel.md](docs/design/library-channel.md). It grants the TV display data and exactly one action:
+The TV library (phone Settings › Your TV › **Library on TV**, on by default) adds a second WebSocket, `/library`, on the TV's control port. The binding contract is [docs/design/library-channel.md](docs/design/library-channel.md). It grants the TV display data and exactly one action:
 
 - **Same gates, separate budget.** The route applies `/control`'s binding, exact `Host` pin and private-IPv4 peer checks before reading a frame, and has its own pre-auth permit pool (two sockets, one per peer) and three-frame pre-auth budget, so it cannot starve pairing or control.
 - **Mutual proof, domain-separated.** Both ends prove the pairing key with HmacSHA256 over a length-prefixed transcript that starts `Flick-Library-V1` and binds role, `tvId`, `keyId`, both fresh nonces, the observed phone IP and the TV's bound host/port. A library proof can never be replayed as a control proof or the reverse. The phone dials only the endpoint control v2 last verified, checks that the echoed peer IP matches its authenticated control session, and verifies the TV's proof before sending any catalog byte. A library denial never changes or deletes a pairing.
@@ -58,7 +58,7 @@ The TV library (phone Settings › **Show my library on my TV**, on by default) 
 
 ## Update channel
 
-A paired phone can update Flick TV (phone Settings › **Flick on your TV** › **Update TV**) over a third WebSocket, `/update`, on the TV's control port. The binding contract is [docs/design/update-channel.md](docs/design/update-channel.md) and it is frozen: later builds may add frame types but never change one. It grants the phone exactly one action, offering one APK; the TV decides everything else.
+A paired phone can update Flick TV (phone Settings › Updates › Your TV › **Update TV**) over a third WebSocket, `/update`, on the TV's control port. The binding contract is [docs/design/update-channel.md](docs/design/update-channel.md) and it is frozen: later builds may add frame types but never change one. It grants the phone exactly one action, offering one APK; the TV decides everything else.
 
 - **Same gates, separate budget.** The route applies `/control`'s binding, exact `Host` pin and private-IPv4 peer checks before reading a frame, with its own pre-auth permit pool (two sockets, one per peer) and three-frame pre-auth budget. Only one offer exists at a time, process-wide.
 - **Mutual proof, domain-separated.** HmacSHA256 over a length-prefixed `Flick-Update-V1` transcript binding role, `tvId`, `keyId`, both nonces, the observed phone IP and the TV's bound host/port, exactly as the library channel but under its own label, so no proof crosses channels. The phone dials only the endpoint control v2 last verified, only while control v2 is authenticated, and verifies the TV's proof before sending anything.
@@ -71,7 +71,7 @@ A paired phone can update Flick TV (phone Settings › **Flick on your TV** › 
 
 ## TV setup from the phone
 
-Phone Settings › **Flick on your TV** › **Set up Flick on a TV** installs the TV build this phone carries on a TV that has no Flick yet (or an old one) by acting as an adb client over the TV's own **Wireless debugging**. The person turns that on in the TV's Developer options and chooses **Pair device with pairing code**; nothing on the TV is reachable for this until they do.
+Phone Settings › Your TV › **Set up Flick on a TV** installs the TV build this phone carries on a TV that has no Flick yet (or an old one) by acting as an adb client over the TV's own **Wireless debugging**. The person turns that on in the TV's Developer options and chooses **Pair device with pairing code**; nothing on the TV is reachable for this until they do.
 
 - **A fresh key every time, never stored.** Each setup generates a new RSA-2048 adb key and self-signed certificate in memory, pairs it, uses it, and drops it when setup ends however it ends. If connecting fails after pairing, the key is kept only while the person retypes the connect port, and is dropped when they cancel, leave the screen or the wait runs out. It is never written to disk, logged or reused, so the TV ends up holding a paired key that nobody has. The key's name on the TV is the fixed `flick-phone`, never the phone's model or owner.
 - **The pairing code is the trust anchor.** Pairing is adb's SPAKE2 exchange keyed by the 6-digit code the TV shows, bound to the TLS 1.3 session through RFC 5705 keying material (`adb-label\0`), so a relay or impostor without the code cannot complete it and a wrong code fails without revealing the key. The phone only dials private IPv4 addresses, found over mDNS or typed by the person.
