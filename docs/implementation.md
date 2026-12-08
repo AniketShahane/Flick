@@ -2216,15 +2216,23 @@ Security notes are in SECURITY.md, "TV setup from the phone".
   search starts the first time there is nothing else to try, runs once per setup and stops when
   the setup ends. It probes 32768..60999 first (Linux's default local range, where both ports
   are), then 1024..32767 and 61000..65535, 48 connects in flight until the TV has answered one
-  and 384 after, 900 ms each; ports left unanswered by a TV that answers others get one more
-  probe. 192 probes with no answer of any kind end it as "nothing there". A port that is not the
-  pairing server fails the TLS handshake or the first packet and the next is tried. adbd's
+  and doubling each round up to 384 after, 900 ms each; ports left unanswered by a TV that
+  answers others get one more probe (unless more than 16,384 are, which is a host dropping them
+  on purpose). 192 probes with no answer of any kind end it as "nothing there". The search also
+  stops once the phone has connected, so it never shares the TV's Wi-Fi with the install. A port
+  that is not the pairing server fails the TLS handshake or the first packet and the next is
+  tried, up to 16 searched ports for each of the two (`MAX_SCANNED_TRIES`), so a mistyped
+  address of a machine with many open ports cannot hold casts for minutes. A given port that
+  fails the way a Wi-Fi hiccup does (`timeout`, `io`) gets one more try. adbd's plain port
+  (5555 on many TVs) answers the adb greeting with a request for a key; that is another port,
+  not a refusal. adbd's
   pairing server keeps its port and code through failed connections but ends the pairing after
-  20 of them (`kMaxPairingAttempts`), and a bare probe counts as one. A setup therefore costs it
-  one probe at most, and after a wrong code the controller remembers where the pairing server
-  answered (`pairingServer`) so **Try again** goes straight there without another search.
-  Pairing with no port left ends as
-  `NO_PAIRING_CODE` when the TV answered a probe and `NOT_REACHABLE` when nothing did.
+  20 of them (`kMaxPairingAttempts`), and a bare probe counts as one. A search therefore costs
+  it one probe (two, if the first answer came after its 900 ms), and after a wrong code the
+  controller remembers where the pairing server answered (`pairingServer`) so **Try again** goes
+  straight there without another search. Pairing with no port left ends as `NO_PAIRING_CODE`
+  when anything at the address answered a probe or an attempt and `NOT_REACHABLE` when nothing
+  did.
 - **Retry.** After `WRONG_CODE`, `NO_PAIRING_CODE` or `NOT_PAIRED` the TV's pairing dialog may
   have been opened again on a new port, so **Try again** drops a typed port and keeps the
   address (`TvSetupInput.addressAfterRetry`, by `retryNeedsNewPairingPort`); the chosen TV stays
@@ -2236,9 +2244,10 @@ Security notes are in SECURITY.md, "TV setup from the phone".
 - **Manual port.** Only if neither discovery nor the search yields a port adbd answers at does
   the screen ask for the port shown under **IP address & Port** on the TV's Wireless debugging
   screen (`WaitingForConnectPort`); a connect service that turns up meanwhile on a port not yet
-  tried is still used. If connecting at a typed port fails (`NOT_REACHABLE`, or `NOT_PAIRED`
-  after the retries), the phase returns to `WaitingForConnectPort(retry = problem)` with a
-  message, with the same identity, until the person cancels or leaves the screen.
+  tried is still used. If the Wireless debugging port refused the key (`NOT_PAIRED` after the
+  retries), or connecting at a typed port fails (`NOT_REACHABLE`), the phase is
+  `WaitingForConnectPort(retry = problem)` with a message, with the same identity. Leaving the
+  screen while a port is asked for ends the setup.
 - **Time limits.** Waiting for a port (found or typed) ends after 10 minutes and the reinstall
   question after 5, as `TIMED_OUT`, so a forgotten setup stops holding casts and its connection.
   A pairing attempt has 5 s to connect and 6 s per read, and adbd's first answer at connect
@@ -2271,9 +2280,13 @@ Security notes are in SECURITY.md, "TV setup from the phone".
   replaced by `#` — never the code, keys, addresses, ports, service names or command output.
 - **Proof against a real adbd.** The unit tests replace TLS and NSD with fakes, so
   `WirelessDebuggingInteropTest` (`sender/src/androidTest`, workflow `wireless-debugging.yml`)
-  has an emulator pair with its own Wireless debugging through the platform TLS stack and
-  NsdManager: discovery, the port search, a wrong code, then pairing and connecting at every
-  open port in turn. `tools/tvsetup-probe` runs the same client classes from a computer against
+  has an emulator set itself up through its own Wireless debugging over the platform TLS stack:
+  it checks NsdManager discovery and the port search, then drives the real `TvSetupController`
+  with `PlatformTvSetupBackend`, the carried TV build and a discovery that says nothing, given
+  only the device's address: a wrong code, then the right one, through pairing, connecting, the
+  install, both permissions and turning Wireless debugging off. It runs on the emulator's own
+  address, so it proves the protocol and the flow, not behaviour over real Wi-Fi.
+  `tools/tvsetup-probe` runs the same client classes from a computer against
   a real TV (`scan <tv-ip>`, `pair <tv-ip> <pairing-port> <code> …`).
 
 ## Privacy and diagnostics

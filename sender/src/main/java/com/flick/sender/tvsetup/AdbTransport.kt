@@ -131,7 +131,8 @@ object AdbConnector {
             socket.soTimeout = handshakeTimeout
             when (first.command) {
                 AdbWire.STLS -> Unit
-                AdbWire.AUTH -> throw AdbNotPairedException("adb: device asked for key auth")
+                // adbd's plain port (5555 on many TVs): no key was offered, so nothing was refused.
+                AdbWire.AUTH -> throw IOException("adb: plain adb port, not Wireless debugging")
                 else -> throw IOException("adb: expected STLS")
             }
             AdbWire.write(rawOut, AdbWire.STLS, AdbWire.STLS_VERSION, 0)

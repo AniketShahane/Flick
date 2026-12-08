@@ -4182,7 +4182,10 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         },
         loadCarried = { withContext(Dispatchers.IO) { AssetCarriedTvBuild.load(appContext.assets) } },
         knownTvs = {
-            (listOfNotNull(store.last()).map { KnownTv(it.name, it.host) } + nsd.devices.value.map { KnownTv(it.name, it.host) })
+            val found = nsd.devices.value
+            // The address a TV announces now wins over the one its pairing was stored with.
+            val last = store.last()?.takeIf { pairing -> found.none { it.tvId == pairing.tvId } }
+            (found.map { KnownTv(it.name, it.host) } + listOfNotNull(last).map { KnownTv(it.name, it.host) })
                 .distinctBy { it.host }
         },
         log = { FlickLog.i("tvsetup", it) },

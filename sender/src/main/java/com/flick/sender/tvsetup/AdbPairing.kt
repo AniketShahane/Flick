@@ -98,6 +98,8 @@ object AdbPairing {
         try {
             writePacket(output, TYPE_SPAKE2_MSG, ourMessage)
             val theirMessage = readPacket(input, TYPE_SPAKE2_MSG)
+            // Setup offers this exchange to every open port; one that echoes bytes would agree on the key.
+            if (theirMessage.contentEquals(ourMessage)) return PairOutcome.Failed("echo")
             val keyMaterial = spake.processMessage(theirMessage) ?: return PairOutcome.Failed("spake2")
             cipher = PairingCipher(keyMaterial)
             keyMaterial.fill(0)

@@ -12,6 +12,7 @@ import javax.net.ssl.SSLException
 import javax.net.ssl.SSLHandshakeException
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -201,15 +202,17 @@ class AdbTransportTest {
         }
     }
 
-    @Test fun authInsteadOfStlsMeansNotPaired() {
+    @Test fun authInsteadOfStlsIsAnotherPortNotARefusal() {
         withDevice({ d ->
             d.expect(AdbWire.CNXN)
             d.send(AdbWire.AUTH, 1, 0, ByteArray(20))
         }) { endpoint, connector ->
             try {
                 AdbConnector.connect(endpoint, testIdentity, FakeTls(), connector)
-                fail("expected AdbNotPairedException")
-            } catch (_: AdbNotPairedException) {
+                fail("expected IOException")
+            } catch (e: IOException) {
+                // adbd's plain port asks for a key before any was offered; setup moves on to the next port.
+                assertFalse(e is AdbNotPairedException)
             }
         }
     }

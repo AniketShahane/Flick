@@ -280,12 +280,11 @@ internal class TvSetupController(
         publish()
     }
 
-    /** The setup screen left, by Back or with Settings. A setup waiting for a retyped port ends with it. */
+    /** The setup screen left, by Back or with Settings. A setup waiting for a typed port ends with it. */
     fun screenClosed() {
         screenOpen = false
         screenShown = false
-        val awaitingRetry = (phase as? TvSetupPhase.WaitingForConnectPort)?.retry != null
-        if (current != null && awaitingRetry) cancel()
+        if (current != null && phase is TvSetupPhase.WaitingForConnectPort) cancel()
         if (current == null) phase = TvSetupPhase.Choosing
         updateDiscovery()
         publish()
@@ -432,25 +431,42 @@ internal class TvSetupController(
 
         var pairedAt: Int? = null
         val pairingTried = HashSet<Int>()
-        while (pairedAt == null) {
+        val triedTwice = HashSet<Int>()
+        var scannedTries = 0
+        // Something at the address answered an attempt, whatever the search goes on to hear.
+        var reached = false
+        while (pairedAt == null && scannedTries < MAX_SCANNED_TRIES) {
             val remembered = pairingServer?.takeIf { it.host == host }?.port
             val candidate = nextCandidate(pairingTried, listOfNotNull(pairingPort, remembered), DiscoveredAdbService.Kind.PAIRING, host, search) ?: break
             pairingTried += candidate.port
+            if (candidate.source == SCANNED) scannedTries++
             val target = AdbEndpoint(host, candidate.port)
-            val outcome = blocking { network.pair(target, code, identity, run::track) }
-            if (pairingServer == target) pairingServer = null
-            when (outcome) {
-                PairOutcome.Paired -> pairedAt = candidate.port
+            when (val outcome = blocking { network.pair(target, code, identity, run::track) }) {
+                PairOutcome.Paired -> {
+                    pairedAt = candidate.port
+                    // A pairing ends its server, wherever it was.
+                    if (pairingServer?.host == host) pairingServer = null
+                }
                 PairOutcome.WrongCode -> {
                     pairingServer = target
                     return TvSetupPhase.Failed(TvSetupProblem.WRONG_CODE)
                 }
-                is PairOutcome.Failed -> log("pair failed port=${candidate.source} reason=${outcome.reason}${errorText(outcome.cause)}")
+                is PairOutcome.Failed -> {
+                    log("pair failed port=${candidate.source} reason=${outcome.reason}${errorText(outcome.cause)}")
+                    if (outcome.reason != REASON_CONNECT || refused(outcome.cause)) reached = true
+                    // Anything but a hiccup means no pairing server is there any more: the TV's
+                    // pairing screen was closed or opened again.
+                    if (pairingServer == target && outcome.reason !in PASSING_FAILURES) pairingServer = null
+                    // A port there was reason to believe in gets one more try after a failure that a Wi-Fi hiccup can cause.
+                    if (candidate.source == GIVEN && outcome.reason in PASSING_FAILURES && triedTwice.add(candidate.port)) {
+                        pairingTried -= candidate.port
+                    }
+                }
             }
         }
         if (pairedAt == null) {
-            // Only a probe the TV answered proves it is there; with none, nothing reached it.
-            val reachable = search.result.filterNotNull().first().answered
+            // Only an answer proves the TV is there; with none, nothing reached it.
+            val reachable = reached || scannedTries > 0 || search.result.filterNotNull().first().answered
             log("pairing not found tried=${pairingTried.size} reachable=$reachable")
             return TvSetupPhase.Failed(if (reachable) TvSetupProblem.NO_PAIRING_CODE else TvSetupProblem.NOT_REACHABLE)
         }
@@ -461,14 +477,16 @@ internal class TvSetupController(
         var retry: TvSetupProblem? = null
         // The pairing server has closed its port; nothing else answers there now.
         val connectTried = hashSetOf(pairedAt)
-        while (shell == null) {
+        scannedTries = 0
+        while (shell == null && scannedTries < MAX_SCANNED_TRIES) {
             val candidate = nextCandidate(connectTried, emptyList(), DiscoveredAdbService.Kind.CONNECT, host, search) ?: break
             connectTried += candidate.port
+            if (candidate.source == SCANNED) scannedTries++
             try {
                 shell = connectPatiently(run, network, AdbEndpoint(host, candidate.port), identity)
                 log("connect port source=${candidate.source}")
             } catch (e: ConnectFailure) {
-                // A refusal means adbd is at that port and turned this key down; anything else is another service.
+                // Only adbd's Wireless debugging port can turn this key down; anything else is another service.
                 if (e.problem == TvSetupProblem.NOT_PAIRED) retry = e.problem
             }
         }
@@ -496,6 +514,8 @@ internal class TvSetupController(
                 retry = e.problem
             }
         }
+        // The install shares the TV's Wi-Fi with whatever the search still has in flight.
+        search.stop()
         log("connected ms=${clock() - run.startedAt}")
         return steps(run, shell, build)
     }
@@ -518,13 +538,20 @@ internal class TvSetupController(
         val result = MutableStateFlow<PortScanResult?>(null)
         private var started = false
 
+        @Volatile private var stopped = false
+
+        /** Ends the search early: both ports are known. */
+        fun stop() {
+            stopped = true
+        }
+
         fun start() {
             if (started) return
             started = true
             val startedAt = clock()
             scope.launch(io + NonCancellable) {
                 val found = try {
-                    network.openPorts(host, { run.over }) { port -> open.update { it + port } }
+                    network.openPorts(host, { stopped || run.over }) { port -> open.update { it + port } }
                 } catch (e: Exception) {
                     log("scan broken${errorText(e)}")
                     PortScanResult(open.value, answered = open.value.isNotEmpty(), cancelled = true)
@@ -549,14 +576,15 @@ internal class TvSetupController(
     ): Candidate? {
         fun pick(services: List<DiscoveredAdbService>, open: List<Int>): Candidate? {
             val named = services.filter { it.kind == kind && it.endpoint.host == host }.map { it.endpoint.port }
-            return given.firstOrNull { it !in tried }?.let { Candidate(it, "given") }
+            return given.firstOrNull { it !in tried }?.let { Candidate(it, GIVEN) }
                 ?: named.firstOrNull { it !in tried }?.let { Candidate(it, "found") }
-                ?: open.firstOrNull { it !in tried }?.let { Candidate(it, "scanned") }
+                ?: open.firstOrNull { it !in tried }?.let { Candidate(it, SCANNED) }
         }
         pick(discovery.services.value, search.open.value)?.let { return it }
         search.start()
         return combine(discovery.services, search.open, search.result) { services, open, result ->
-            pick(services, open) ?: if (result != null) NO_CANDIDATE else null
+            // The result holds every port found; the list beside it can be one emission behind.
+            pick(services, result?.open ?: open) ?: if (result != null) NO_CANDIDATE else null
         }.filterNotNull().first().takeIf { it !== NO_CANDIDATE }
     }
 
@@ -707,7 +735,19 @@ internal class TvSetupController(
         const val NOT_PAIRED_RETRIES = 3
         const val NOT_PAIRED_RETRY_MS = 700L
 
+        /**
+         * Open ports from the search tried for each of the two ports. A TV has a handful open;
+         * a mistyped address can be a machine with hundreds, each worth seconds of held casts.
+         */
+        const val MAX_SCANNED_TRIES = 16
+
+        private const val GIVEN = "given"
+        private const val SCANNED = "scanned"
+        private const val REASON_CONNECT = "connect"
+        private val PASSING_FAILURES = setOf("timeout", "io")
         private val NO_CANDIDATE = Candidate(0, "none")
+
+        private fun refused(e: Throwable?): Boolean = e?.message?.contains("refused", ignoreCase = true) == true
 
         /**
          * The exception's class and message for the log, without digits: a connect failure's

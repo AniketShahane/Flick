@@ -103,6 +103,9 @@ class TvSetupControllerTest {
 
     private class FakeBackend(val shell: FakeShell) : TvSetupBackend {
         var pairOutcome: PairOutcome = PairOutcome.Paired
+
+        /** Outcomes for the next pairings at a pairing server, before [pairOutcome] applies. */
+        val pairOutcomes = ArrayDeque<PairOutcome>()
         var connectError: IOException? = null
         val connectErrors = ArrayDeque<IOException>()
         val identities = mutableListOf<AdbIdentity>()
@@ -139,7 +142,7 @@ class TvSetupControllerTest {
             if (pairingPorts?.contains(endpoint.port) == false) {
                 return PairOutcome.Failed("tls", IOException("not TLS at /${endpoint.host}:${endpoint.port}"))
             }
-            return pairOutcome
+            return pairOutcomes.removeFirstOrNull() ?: pairOutcome
         }
 
         override fun connect(endpoint: AdbEndpoint, identity: AdbIdentity, onSocket: (Socket) -> Unit): AdbShell {
@@ -623,6 +626,8 @@ class TvSetupControllerTest {
     fun aPairingThatBreaksLooksForThePairingPortBeforeGivingUp() = runTest {
         val r = rig()
         r.backend.pairOutcome = PairOutcome.Failed("tls")
+        // A search that hears nothing does not undo the answer the named port gave.
+        r.backend.scanAnswered = false
         r.controller.pairWith(pairingTv, "123456")
         runCurrent()
         // The port the TV named was tried once, then the search had nothing else to offer.
@@ -631,12 +636,97 @@ class TvSetupControllerTest {
         assertEquals(TvSetupPhase.Failed(TvSetupProblem.NO_PAIRING_CODE), r.phase)
 
         r.controller.reset()
-        r.backend.pairOutcome = PairOutcome.Failed("connect")
-        r.backend.scanAnswered = false
+        r.backend.pairOutcome = PairOutcome.Failed("connect", java.net.ConnectException("Connection refused"))
+        r.controller.pairWith(pairingTv, "123456")
+        runCurrent()
+        assertEquals(TvSetupPhase.Failed(TvSetupProblem.NO_PAIRING_CODE), r.phase)
+
+        r.controller.reset()
+        r.backend.pairOutcome = PairOutcome.Failed("connect", java.net.SocketTimeoutException("connect timed out"))
         r.controller.pairWith(pairingTv, "123456")
         runCurrent()
         assertEquals(TvSetupPhase.Failed(TvSetupProblem.NOT_REACHABLE), r.phase)
-        assertEquals(2, r.backend.identities.size)
+        assertEquals(3, r.backend.identities.size)
+    }
+
+    @Test
+    fun aPortThereWasReasonToBelieveInGetsOneMoreTryAfterAHiccup() = runTest {
+        val r = rig(advertised = false)
+        r.backend.scanOpen = listOf(41000)
+        r.backend.adbPorts = setOf(41000)
+        r.backend.pairOutcomes += PairOutcome.Failed("timeout")
+        r.controller.pairManually("192.168.1.20", "37000", "123456")
+        runCurrent()
+        assertEquals(listOf(37000, 37000), r.backend.pairedAt.map { it.port })
+        assertTrue(r.phase is TvSetupPhase.Done)
+
+        // Twice is the limit, and a searched-for port gets no second try at all.
+        r.controller.reset()
+        r.shell.closed = false
+        r.backend.pairedAt.clear()
+        r.backend.scanOpen = listOf(41000, 37000)
+        r.backend.pairOutcome = PairOutcome.Failed("io")
+        r.controller.pairManually("192.168.1.20", "37000", "123456")
+        runCurrent()
+        assertEquals(listOf(37000, 37000, 41000), r.backend.pairedAt.map { it.port })
+        assertEquals(TvSetupPhase.Failed(TvSetupProblem.NO_PAIRING_CODE), r.phase)
+    }
+
+    @Test
+    fun aRememberedPairingServerSurvivesAHiccup() = runTest {
+        val r = rig(advertised = false)
+        r.backend.scanOpen = listOf(37000, 41000)
+        r.backend.pairingPorts = setOf(37000)
+        r.backend.adbPorts = setOf(41000)
+        r.backend.pairOutcome = PairOutcome.WrongCode
+        r.controller.pairManually("192.168.1.20", "", "111111")
+        runCurrent()
+        assertEquals(TvSetupPhase.Failed(TvSetupProblem.WRONG_CODE), r.phase)
+
+        r.controller.reset()
+        r.backend.pairOutcome = PairOutcome.Failed("io")
+        r.controller.pairManually("192.168.1.20", "", "222222")
+        runCurrent()
+        assertEquals(TvSetupPhase.Failed(TvSetupProblem.NO_PAIRING_CODE), r.phase)
+
+        r.controller.reset()
+        r.backend.pairedAt.clear()
+        r.backend.searchesAtPair.clear()
+        r.backend.pairOutcome = PairOutcome.Paired
+        val searchesBefore = r.backend.scannedHosts.size
+        r.controller.pairManually("192.168.1.20", "", "333333")
+        runCurrent()
+        assertEquals(listOf(37000), r.backend.pairedAt.map { it.port })
+        assertEquals(listOf(searchesBefore), r.backend.searchesAtPair)
+        assertTrue(r.phase is TvSetupPhase.Done)
+    }
+
+    @Test
+    fun onlySoManySearchedPortsAreTried() = runTest {
+        val r = rig(advertised = false)
+        // Not a TV: a machine with a great many open ports, none of them a pairing server.
+        r.backend.scanOpen = (40000 until 40100).toList()
+        r.backend.pairingPorts = emptySet()
+        r.controller.pairManually("192.168.1.20", "", "123456")
+        runCurrent()
+        assertEquals(TvSetupController.MAX_SCANNED_TRIES, r.backend.pairedAt.size)
+        assertEquals(TvSetupPhase.Failed(TvSetupProblem.NO_PAIRING_CODE), r.phase)
+        assertFalse(r.controller.holdsCasts())
+    }
+
+    @Test
+    fun theSearchStopsOnceBothPortsAreKnown() = runTest {
+        val r = rig(advertised = false)
+        r.backend.scanOpen = listOf(37000, 41000)
+        r.backend.pairingPorts = setOf(37000)
+        r.backend.adbPorts = setOf(41000)
+        var stoppedByInstall: Boolean? = null
+        r.shell.duringInstall = { stoppedByInstall = r.backend.scanCancelled?.invoke() }
+        r.controller.pairManually("192.168.1.20", "", "123456")
+        runCurrent()
+        // The setup was still running then, so it was the connection that stopped the search.
+        assertEquals(true, stoppedByInstall)
+        assertTrue(r.phase is TvSetupPhase.Done)
     }
 
     @Test
@@ -954,10 +1044,13 @@ class TvSetupControllerTest {
 
     @Test
     fun discoveryFollowsTheScreenAndARunningSetup() = runTest {
-        val r = rig(connectAdvertised = false)
+        val r = rig()
+        r.shell.installAnswers.clear()
+        r.shell.installAnswers += "Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE]"
         assertTrue(r.discovery.running)
         r.controller.pairWith(pairingTv, "123456")
         runCurrent()
+        assertEquals(TvSetupPhase.ConfirmReinstall, r.phase)
         r.controller.screenClosed()
         assertTrue(r.discovery.running)
         assertTrue(r.controller.holdsCasts())
@@ -974,18 +1067,35 @@ class TvSetupControllerTest {
 
     @Test
     fun aScreenRequestedButNeverShownDoesNotKeepDiscoveryRunning() = runTest {
-        val r = rig(connectAdvertised = false)
+        val r = rig()
+        r.shell.installAnswers.clear()
+        r.shell.installAnswers += listOf("Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE]", "Success")
         r.controller.pairWith(pairingTv, "123456")
         runCurrent()
+        assertEquals(TvSetupPhase.ConfirmReinstall, r.phase)
         // Settings leaves composition; then a refused cast asks for the screen while the app is in the background.
         r.controller.screenClosed()
         r.controller.openScreen()
         assertTrue(r.controller.state.value.screenOpen)
-        r.discovery.flow.value = listOf(connectTv)
+        r.controller.confirmReinstall()
         runCurrent()
         assertTrue(r.phase is TvSetupPhase.Done)
         assertFalse(r.discovery.running)
         assertTrue(r.controller.state.value.screenOpen)
+    }
+
+    @Test
+    fun leavingTheScreenWhileThePortIsAskedForEndsTheSetup() = runTest {
+        val r = rig(connectAdvertised = false)
+        r.controller.pairWith(pairingTv, "123456")
+        runCurrent()
+        assertEquals(TvSetupPhase.WaitingForConnectPort(), r.phase)
+        r.controller.screenClosed()
+        runCurrent()
+        assertFalse(r.controller.holdsCasts())
+        assertFalse(r.controller.holdsIdentity)
+        assertFalse(r.discovery.running)
+        assertEquals(TvSetupPhase.Choosing, r.phase)
     }
 
     @Test

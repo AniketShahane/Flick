@@ -183,10 +183,16 @@ class WirelessDebuggingInteropTest {
     private fun wirelessDebuggingOn() = shell("settings get global adb_wifi_enabled").trim() == "1"
 
     private fun openWirelessDebuggingScreen() {
-        device.pressHome()
         shell("cmd statusbar collapse")
-        shell("am start -a android.settings.APPLICATION_DEVELOPMENT_SETTINGS")
-        device.wait(Until.hasObject(By.pkg(SETTINGS_PACKAGE)), 15_000)
+        // No Home press first: up to Android 14 that holds back every other activity start for five seconds.
+        var shown = false
+        repeat(3) {
+            if (!shown) {
+                shell("am start -a android.settings.APPLICATION_DEVELOPMENT_SETTINGS")
+                shown = device.wait(Until.hasObject(By.pkg(SETTINGS_PACKAGE)), 20_000) == true
+            }
+        }
+        if (!shown) fail("Developer options did not open")
         val row = scrollTo(WIRELESS_DEBUGGING)
         if (row == null) fail("no '$WIRELESS_DEBUGGING' row")
         row!!.click()

@@ -495,7 +495,7 @@
     <string name="tv_setup_done_close">Done</string>
     <string name="tv_setup_retry">Try again</string>
     <string name="tv_setup_failed_wrong_code">That code didn\'t match. Check the code on the TV and try again. If the TV closed its pairing screen, open it again and use the new code.</string>
-    <string name="tv_setup_failed_no_pairing_code">Your TV isn\'t showing a pairing code. On the TV, open Wireless debugging, choose Pair device with pairing code and leave that screen open, then try again with the code it shows.</string>
+    <string name="tv_setup_failed_no_pairing_code">That TV isn\'t showing a pairing code. On the TV, open Wireless debugging, choose Pair device with pairing code and leave that screen open, then try again with the code it shows. If the code is on a different TV, choose that one instead.</string>
     <string name="tv_setup_failed_not_reachable">Couldn\'t reach your TV. Check that it\'s on, that it\'s on the same Wi-Fi as this phone, and that the address is right.</string>
     <string name="tv_setup_failed_not_paired">Your TV didn\'t accept this phone. Pair again with a new code.</string>
     <string name="tv_setup_failed_tv_newer">Your TV already has a newer Flick than this phone carries. Update Flick on this phone first.</string>

@@ -193,10 +193,13 @@ private fun ChoosingContent(state: TvSetupState, form: SetupForm, actions: TvSet
 
     val choices = tvChoices(state)
     val typing = form.manual || choices.isEmpty()
-    // Unpicked, the one TV showing a pairing code is the one meant; failing that, the only TV known.
-    val selected = choices.firstOrNull { it.host == form.chosen }
-        ?: choices.singleOrNull { it.service != null }
-        ?: choices.singleOrNull()
+    // Unpicked, only the one TV showing a pairing code is taken as meant. A TV known from casting
+    // is never picked for the person: the one being set up may be new, and invisible to this phone.
+    val selected = if (form.chosen != null) {
+        choices.firstOrNull { it.host == form.chosen }
+    } else {
+        choices.singleOrNull { it.service != null }
+    }
 
     fun submit() {
         noTarget = false
@@ -252,7 +255,12 @@ private fun ChoosingContent(state: TvSetupState, form: SetupForm, actions: TvSet
             Text(stringResource(R.string.tv_setup_manual_hint), style = FlickText.bodyMedium.copy(color = colors.onSurfaceDim))
             OutlinedTextField(
                 value = form.address,
-                onValueChange = { form.address = it.filter { c -> c.isDigit() || c == '.' || c == ':' }.take(21); error = null },
+                onValueChange = {
+                    form.address = it.filter { c -> c.isDigit() || c == '.' || c == ':' }.take(21)
+                    // A TV turning up in the list must not take the field away mid-entry.
+                    form.manual = true
+                    error = null
+                },
                 label = { Text(stringResource(R.string.tv_setup_manual_address)) },
                 singleLine = true,
                 isError = error == TvSetupInputError.ADDRESS,

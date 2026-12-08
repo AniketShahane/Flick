@@ -34,9 +34,9 @@ internal object AdbPortScan {
     const val CONNECT_TIMEOUT_MS = 900L
 
     /**
-     * Probes in flight until the host has answered one. A dozing TV's access point holds only a
-     * few dozen frames for it, and the phone's own address lookup queues fewer still, so a full
-     * burst sent first would mostly be lost.
+     * Probes in flight until the host has answered one; from there the window doubles each
+     * round. A dozing TV's access point holds only a few dozen frames for it, and the phone's
+     * own address lookup queues fewer still, so a full burst sent first would mostly be lost.
      */
     const val WARM_UP_IN_FLIGHT = 48
 
@@ -100,6 +100,7 @@ internal object AdbPortScan {
 
         private var active = 0
         private var silent = 0
+        private var window = minOf(maxInFlight, WARM_UP_IN_FLIGHT)
 
         /** Probes [ports]; returns the ones that neither connected nor refused within [timeoutMs]. */
         fun run(ports: Iterator<Int>, timeoutMs: Long): List<Int> {
@@ -113,7 +114,7 @@ internal object AdbPortScan {
                         cancelled = true
                         break
                     }
-                    val window = if (answered) maxInFlight else minOf(maxInFlight, WARM_UP_IN_FLIGHT)
+                    if (answered) window = minOf(maxInFlight, window * 2)
                     // Probes that settle at once never count as in flight, so each round is also bounded by count.
                     var started = 0
                     while (active < window && started < window && ports.hasNext() && (answered || silent < giveUpAfter)) {
