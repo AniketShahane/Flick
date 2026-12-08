@@ -9,9 +9,15 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
-import androidx.test.uiautomator.UiScrollable
-import androidx.test.uiautomator.UiSelector
+import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
+import com.flick.sender.update.AssetCarriedTvBuild
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -22,10 +28,11 @@ import java.net.Inet4Address
 import java.util.regex.Pattern
 
 /**
- * The phone's adb client against a real adbd: this device pairs with its own Wireless debugging
- * and connects to it, through the platform's TLS stack and NsdManager, which the JVM tests replace
- * with fakes. Runs only with `-e flickWirelessDebugging true`, because it drives the Settings app
- * and leaves a paired "flick-phone" key behind.
+ * TV setup against a real adbd: this device sets itself up through its own Wireless debugging,
+ * given only its address and the pairing code, over the platform's TLS stack and NsdManager,
+ * which the JVM tests replace with fakes. Runs only with `-e flickWirelessDebugging true`,
+ * because it drives the Settings app, installs Flick TV on this device, turns Wireless debugging
+ * off and leaves a paired "flick-phone" key behind.
  */
 @RunWith(AndroidJUnit4::class)
 class WirelessDebuggingInteropTest {
@@ -35,9 +42,11 @@ class WirelessDebuggingInteropTest {
     private val report = ArrayList<String>()
     private val failures = ArrayList<String>()
     private var discovery: NsdAdbDiscovery? = null
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     @After
     fun tidy() {
+        scope.cancel()
         discovery?.stop()
         device.pressHome()
     }
@@ -85,65 +94,55 @@ class WirelessDebuggingInteropTest {
         check("the scan finds the pairing port", shownPairing.port in scan.open)
         check("the scan finds the connect port", shownConnect.port in scan.open)
 
-        val backend = PlatformTvSetupBackend()
-        val identity = backend.newIdentity()
-        val wrong = backend.pair(shownPairing, if (code == "000000") "111111" else "000000", identity) {}
-        note("wrong code outcome=$wrong cause=${(wrong as? PairOutcome.Failed)?.cause}")
-        check("a wrong code is told apart", wrong == PairOutcome.WrongCode)
-
-        // As setup pairs when nothing names the port: every open port in turn, until one is the pairing server.
-        var pairedAt: Int? = null
-        for (port in scan.open) {
-            val started = System.currentTimeMillis()
-            val outcome = backend.pair(AdbEndpoint(wifi, port), code, identity) {}
-            note("pair at open port ${scan.open.indexOf(port) + 1}/${scan.open.size} pairing=${port == shownPairing.port} outcome=$outcome cause=${(outcome as? PairOutcome.Failed)?.cause} ms=${System.currentTimeMillis() - started}")
-            if (outcome == PairOutcome.Paired) {
-                pairedAt = port
-                break
-            }
-            check("a port that is not the pairing server does not look like a wrong code", outcome != PairOutcome.WrongCode)
+        // The whole setup as the phone runs it when nothing names a port: this address and the code.
+        val controller = onMain {
+            TvSetupController(
+                scope = scope,
+                backend = PlatformTvSetupBackend(),
+                // Discovery is checked above; here it says nothing, so the search has to find both ports.
+                discovery = object : AdbServiceDiscovery {
+                    override val services = MutableStateFlow<List<DiscoveredAdbService>>(emptyList())
+                    override fun start() = Unit
+                    override fun stop() = Unit
+                },
+                phone = object : TvSetupPhone {
+                    override fun castBusy() = false
+                    override fun tvUpdateBusy() = false
+                },
+                loadCarried = { withContext(Dispatchers.IO) { AssetCarriedTvBuild.load(context.assets) } },
+                log = { note("setup: $it") },
+            )
         }
-        check("pairing succeeds at the pairing port after probes and a wrong code", pairedAt == shownPairing.port)
-
-        val foundConnect = awaitService(browse, DiscoveredAdbService.Kind.CONNECT, shownConnect)
-        check("discovery finds the connect service", foundConnect != null)
-
-        if (pairedAt != null) {
-            // As setup connects when nothing names the port: every other open port in turn, until one is adbd.
-            var connectedAt: Int? = null
-            for (port in scan.open - pairedAt) {
-                val started = System.currentTimeMillis()
-                try {
-                    connectPatiently(backend, AdbEndpoint(wifi, port), identity).use { shell ->
-                        val sdk = shell.exec("getprop ro.build.version.sdk").trim()
-                        note("connected at the connect port=${port == shownConnect.port} ms=${System.currentTimeMillis() - started} exec getprop sdk=$sdk")
-                        check("a command runs over the connection", sdk == Build.VERSION.SDK_INT.toString())
-                        note("installed receiver=${TvSetupSteps.installedVersion(shell)}")
-                    }
-                    connectedAt = port
-                    break
-                } catch (e: Exception) {
-                    note("connect at another open port failed ms=${System.currentTimeMillis() - started}: $e")
-                }
+        val carried = awaitOrNull(15_000) { controller.state.value.takeIf { it.available } }
+        check("this build carries a TV build to install", carried != null)
+        if (carried != null) {
+            onMain {
+                controller.openScreen()
+                controller.screenShown()
+                controller.setOpenWhenDone(false)
             }
-            check("connecting succeeds at the connect port", connectedAt == shownConnect.port)
+
+            val wrongCode = if (code == "000000") "111111" else "000000"
+            check("the wrong code is accepted as input", onMain { controller.pairManually(wifi, "", wrongCode) } == null)
+            val afterWrong = awaitOrNull(180_000) { controller.state.value.phase.takeIf { !isRunning(it) && it != TvSetupPhase.Choosing } }
+            note("after a wrong code: $afterWrong")
+            check("a wrong code is told apart, with no port given", afterWrong == TvSetupPhase.Failed(TvSetupProblem.WRONG_CODE))
+
+            onMain { controller.reset() }
+            check("the right code is accepted as input", onMain { controller.pairManually(wifi, "", code) } == null)
+            val end = awaitOrNull(600_000) { controller.state.value.phase.takeIf { !isRunning(it) && it != TvSetupPhase.Choosing } }
+            note("after the right code: $end")
+            val result = (end as? TvSetupPhase.Done)?.result
+            check("setup finishes with only the address and the code", result != null)
+            if (result != null) {
+                check("the TV build was installed", result.installed)
+                check("both permissions read back as allowed", result.permissionsGranted)
+                check("Wireless debugging was turned off at the end", result.wirelessDebuggingOff == true && !wirelessDebuggingOn())
+                check("the TV app is on the device", shell("pm list packages ${TvSetupCommands.PACKAGE}").contains(TvSetupCommands.PACKAGE))
+            }
         }
 
         assertTrue("\n" + report.joinToString("\n"), failures.isEmpty())
-    }
-
-    private fun connectPatiently(backend: TvSetupBackend, endpoint: AdbEndpoint, identity: AdbIdentity): AdbShell {
-        var last: AdbNotPairedException? = null
-        repeat(4) { attempt ->
-            try {
-                return backend.connect(endpoint, identity) {}
-            } catch (e: AdbNotPairedException) {
-                note("connect attempt ${attempt + 1} refused: $e")
-                last = e
-                Thread.sleep(700)
-            }
-        }
-        throw last!!
     }
 
     /** The service of [kind] at [expected]'s host, or null when the browse never reports one. */
@@ -184,12 +183,29 @@ class WirelessDebuggingInteropTest {
     private fun wirelessDebuggingOn() = shell("settings get global adb_wifi_enabled").trim() == "1"
 
     private fun openWirelessDebuggingScreen() {
+        device.pressHome()
+        shell("cmd statusbar collapse")
         shell("am start -a android.settings.APPLICATION_DEVELOPMENT_SETTINGS")
-        val list = UiScrollable(UiSelector().scrollable(true))
-        list.setMaxSearchSwipes(60)
-        list.scrollTextIntoView(WIRELESS_DEBUGGING)
-        device.wait(Until.findObject(By.text(WIRELESS_DEBUGGING)), 5_000)?.click() ?: fail("no '$WIRELESS_DEBUGGING' row")
+        device.wait(Until.hasObject(By.pkg(SETTINGS_PACKAGE)), 15_000)
+        val row = scrollTo(WIRELESS_DEBUGGING)
+        if (row == null) fail("no '$WIRELESS_DEBUGGING' row")
+        row!!.click()
         if (device.wait(Until.hasObject(By.text(PAIR_WITH_CODE)), 15_000) != true) fail("Wireless debugging screen did not open")
+    }
+
+    /**
+     * Drags the list up until [text] shows. Mid-screen and upward only: a downward drag from the
+     * top of a full-screen list pulls the notification shade over Settings, and a fling would
+     * carry the row past.
+     */
+    private fun scrollTo(text: String): UiObject2? {
+        val x = device.displayWidth / 2
+        repeat(40) {
+            device.findObject(By.text(text))?.let { return it }
+            device.swipe(x, device.displayHeight * 7 / 10, x, device.displayHeight * 3 / 10, 60)
+            device.waitForIdle(1_500)
+        }
+        return device.findObject(By.text(text))
     }
 
     private fun shownEndpoints(): List<AdbEndpoint> =
@@ -227,6 +243,22 @@ class WirelessDebuggingInteropTest {
         throw AssertionError("no $what after $timeoutMs ms\n" + report.joinToString("\n"))
     }
 
+    private fun <T : Any> awaitOrNull(timeoutMs: Long, read: () -> T?): T? {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            read()?.let { return it }
+            Thread.sleep(250)
+        }
+        return null
+    }
+
+    /** The controller is main-confined. */
+    private fun <T> onMain(block: () -> T): T {
+        var value: Result<T>? = null
+        instrumentation.runOnMainSync { value = runCatching(block) }
+        return value!!.getOrThrow()
+    }
+
     private fun check(what: String, ok: Boolean) {
         note("${if (ok) "PASS" else "FAIL"}: $what")
         if (!ok) failures += what
@@ -241,6 +273,7 @@ class WirelessDebuggingInteropTest {
 
     private companion object {
         const val TAG = "FlickInterop"
+        const val SETTINGS_PACKAGE = "com.android.settings"
         const val WIRELESS_DEBUGGING = "Wireless debugging"
         const val PAIR_WITH_CODE = "Pair device with pairing code"
         const val DISCOVERY_WAIT_MS = 20_000L
