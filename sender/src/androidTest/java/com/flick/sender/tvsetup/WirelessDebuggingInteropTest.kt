@@ -184,20 +184,50 @@ class WirelessDebuggingInteropTest {
 
     private fun openWirelessDebuggingScreen() {
         shell("cmd statusbar collapse")
+        showDeveloperOptions()
         // No Home press first: up to Android 14 that holds back every other activity start for five seconds.
-        var shown = false
-        repeat(3) {
-            if (!shown) {
-                shell("am start -a android.settings.APPLICATION_DEVELOPMENT_SETTINGS")
-                shown = device.wait(Until.hasObject(By.pkg(SETTINGS_PACKAGE)), 20_000) == true
-            }
-        }
-        if (!shown) fail("Developer options did not open")
+        shell("am start -a $DEVELOPER_OPTIONS")
+        awaitOrNull(20_000) { DEVELOPER_OPTIONS_SCREEN.takeIf { it in resumedActivities() } }
         val row = scrollTo(WIRELESS_DEBUGGING)
-        if (row == null) fail("no '$WIRELESS_DEBUGGING' row")
+        if (row == null) fail("no '$WIRELESS_DEBUGGING' row; resumed=${resumedActivities()}")
         row!!.click()
         if (device.wait(Until.hasObject(By.text(PAIR_WITH_CODE)), 15_000) != true) fail("Wireless debugging screen did not open")
     }
+
+    /**
+     * Settings keeps its Developer options screen disabled, with a no-op one answering the same
+     * action, until the setting is on and one of its own screens has resumed since. A fresh
+     * emulator image can start with the setting off.
+     */
+    private fun showDeveloperOptions() {
+        var resolved = resolvedDeveloperOptions()
+        note("developer options setting=${shell("settings get global development_settings_enabled").trim()} screen=${resolved.substringAfterLast('.')}")
+        if (NO_DEVELOPER_OPTIONS !in resolved) return
+        shell("settings put global development_settings_enabled 1")
+        val deadline = System.currentTimeMillis() + 60_000
+        var nudgedAt = 0L
+        while (System.currentTimeMillis() < deadline) {
+            if (System.currentTimeMillis() - nudgedAt > 15_000) {
+                shell("am start -a android.settings.DEVICE_INFO_SETTINGS")
+                nudgedAt = System.currentTimeMillis()
+            }
+            Thread.sleep(500)
+            resolved = resolvedDeveloperOptions()
+            if (resolved.isNotEmpty() && NO_DEVELOPER_OPTIONS !in resolved) {
+                note("developer options screen=${resolved.substringAfterLast('.')}")
+                return
+            }
+        }
+        fail("Developer options stayed off: $resolved")
+    }
+
+    /** The component that answers the Developer options action, or empty when none does. */
+    private fun resolvedDeveloperOptions(): String =
+        shell("cmd package resolve-activity --brief -a $DEVELOPER_OPTIONS").lineSequence()
+            .map { it.trim() }.lastOrNull { it.startsWith("$SETTINGS_PACKAGE/") }.orEmpty()
+
+    private fun resumedActivities(): String =
+        shell("dumpsys activity activities").lineSequence().filter { "esumedActivity" in it }.joinToString(" ") { it.trim() }
 
     /**
      * Drags the list up until [text] shows. Mid-screen and upward only: a downward drag from the
@@ -280,6 +310,9 @@ class WirelessDebuggingInteropTest {
     private companion object {
         const val TAG = "FlickInterop"
         const val SETTINGS_PACKAGE = "com.android.settings"
+        const val DEVELOPER_OPTIONS = "android.settings.APPLICATION_DEVELOPMENT_SETTINGS"
+        const val DEVELOPER_OPTIONS_SCREEN = "DevelopmentSettingsDashboardActivity"
+        const val NO_DEVELOPER_OPTIONS = "DevelopmentSettingsDisabledActivity"
         const val WIRELESS_DEBUGGING = "Wireless debugging"
         const val PAIR_WITH_CODE = "Pair device with pairing code"
         const val DISCOVERY_WAIT_MS = 20_000L
