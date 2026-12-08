@@ -5,6 +5,7 @@ import com.flick.sender.tvsetup.AdbEndpoint
 import com.flick.sender.tvsetup.AdbIdentity
 import com.flick.sender.tvsetup.AdbNotPairedException
 import com.flick.sender.tvsetup.AdbPairing
+import com.flick.sender.tvsetup.AdbPortScan
 import com.flick.sender.tvsetup.AdbShell
 import com.flick.sender.tvsetup.AdbTls
 import com.flick.sender.tvsetup.AdbTlsConnection
@@ -18,7 +19,10 @@ import java.net.Socket
 import kotlin.system.exitProcess
 
 private const val USAGE = """usage:
+  scan <tv-ip>
   pair <tv-ip> <pairing-port> <code> [--connect-port N] [--apk FILE] [--grant] [--exec CMD]...
+
+scan lists the TCP ports the TV has open, as the phone looks for them.
 
 Pairs a fresh, in-memory identity with the TV's "Pair device with pairing code" dialog, exactly
 as the phone does. With --connect-port it then connects as that identity and reads what Flick
@@ -26,6 +30,12 @@ the TV has. --apk installs that file with the phone's own install step; --grant 
 permission step; each --exec runs one command. Nothing is opened and nothing is turned off."""
 
 fun main(args: Array<String>) {
+    if (args.size == 2 && args[0] == "scan") {
+        val started = System.nanoTime()
+        val result = AdbPortScan.scan(args[1]) { port -> println("[${(System.nanoTime() - started) / 1_000_000} ms] open $port") }
+        println("[${(System.nanoTime() - started) / 1_000_000} ms] scan done: open=${result.open} answered=${result.answered}")
+        return
+    }
     if (args.size < 4 || args[0] != "pair") {
         System.err.println(USAGE)
         exitProcess(2)

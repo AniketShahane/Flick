@@ -6,7 +6,6 @@ import android.net.NetworkCapabilities
 import android.os.Build
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
@@ -29,7 +28,6 @@ import java.util.regex.Pattern
  * and leaves a paired "flick-phone" key behind.
  */
 @RunWith(AndroidJUnit4::class)
-@SdkSuppress(minSdkVersion = Build.VERSION_CODES.R)
 class WirelessDebuggingInteropTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val device = UiDevice.getInstance(instrumentation)
@@ -47,6 +45,8 @@ class WirelessDebuggingInteropTest {
     @Test
     fun pairsWithAndConnectsToThisDevicesOwnWirelessDebugging() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("flickWirelessDebugging") == "true")
+        // Wireless debugging arrived with Android 11.
+        assumeTrue(Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
         try {
             run()
         } catch (e: Throwable) {
@@ -78,12 +78,23 @@ class WirelessDebuggingInteropTest {
         val foundPairing = awaitService(browse, DiscoveredAdbService.Kind.PAIRING, shownPairing)
         check("discovery finds the pairing service", foundPairing != null)
 
+        // Setup finds both ports itself where discovery does not; the probes must leave the dialog up.
+        val scanStarted = System.currentTimeMillis()
+        val scan = AdbPortScan.scan(wifi) {}
+        note("scan open=${scan.open} answered=${scan.answered} ms=${System.currentTimeMillis() - scanStarted}")
+        check("the scan finds the pairing port", shownPairing.port in scan.open)
+        check("the scan finds the connect port", shownConnect.port in scan.open)
+
         val backend = PlatformTvSetupBackend()
         val identity = backend.newIdentity()
+        val wrong = backend.pair(shownPairing, if (code == "000000") "111111" else "000000", identity) {}
+        note("wrong code outcome=$wrong cause=${(wrong as? PairOutcome.Failed)?.cause}")
+        check("a wrong code is told apart", wrong == PairOutcome.WrongCode)
+
         val outcome = backend.pair(foundPairing ?: shownPairing, code, identity) {}
         note("pair outcome=$outcome cause=${(outcome as? PairOutcome.Failed)?.cause}")
         (outcome as? PairOutcome.Failed)?.cause?.let { Log.w(TAG, "pair failure", it) }
-        check("pairing succeeds", outcome == PairOutcome.Paired)
+        check("pairing succeeds after probes and a wrong code", outcome == PairOutcome.Paired)
 
         val foundConnect = awaitService(browse, DiscoveredAdbService.Kind.CONNECT, shownConnect)
         check("discovery finds the connect service", foundConnect != null)
