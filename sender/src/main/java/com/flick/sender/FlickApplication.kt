@@ -1,20 +1,12 @@
 package com.flick.sender
 
-import android.app.Activity
 import android.app.Application
-import android.content.ComponentCallbacks2
-import android.content.res.Configuration
-import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import com.flick.sender.media.releaseInheritedUriGrants
 import com.flick.sender.media.releaseRetiredSubtitleFolder
 import com.flick.sender.net.ApiKeys
 import com.flick.sender.net.CastCoordinator
 import com.flick.sender.net.FilmDetailsStore
 import com.flick.sender.net.FilmPosters
-import com.flick.sender.ui.components.HiddenUiTrimTimer
-import com.flick.sender.ui.components.trimVideoImageMemory
 import com.flick.sender.util.IncidentJournal
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -55,36 +47,5 @@ class FlickApplication : Application() {
         applicationScope.launch { releaseInheritedUriGrants(applicationContext) }
         // The detail page reads this cache on its first frame, while the card is in flight.
         FilmDetailsStore.warm(applicationContext)
-        watchHiddenUi()
-    }
-
-    /**
-     * A foreground service — a cast, or the TV library's ready mode, on by default — keeps this
-     * process alive for hours with no screen showing, and with it up to 96 MB of decoded art
-     * that Coil would only drop at TRIM_MEMORY_BACKGROUND, which such a process is rarely sent.
-     */
-    private fun watchHiddenUi() {
-        val main = Handler(Looper.getMainLooper())
-        val timer = HiddenUiTrimTimer(
-            post = { task, delayMs -> main.postDelayed(task, delayMs) },
-            cancel = { task -> main.removeCallbacks(task) },
-            trim = ::trimVideoImageMemory,
-        )
-        registerComponentCallbacks(object : ComponentCallbacks2 {
-            override fun onTrimMemory(level: Int) = timer.onTrimMemory(level)
-            override fun onConfigurationChanged(newConfig: Configuration) = Unit
-            @Deprecated("Deprecated in Java")
-            override fun onLowMemory() = Unit
-        })
-        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
-            override fun onActivityStarted(activity: Activity) = timer.onUiStarted()
-            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
-            override fun onActivityResumed(activity: Activity) = Unit
-            override fun onActivityPaused(activity: Activity) = Unit
-            override fun onActivityStopped(activity: Activity) =
-                timer.onUiStopped(activity.isChangingConfigurations)
-            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
-            override fun onActivityDestroyed(activity: Activity) = Unit
-        })
     }
 }
