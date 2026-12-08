@@ -157,13 +157,16 @@ class WirelessDebuggingInteropTest {
         assertTrue("\n" + report.joinToString("\n"), failures.isEmpty())
     }
 
-    /** The service of [kind] at [expected]'s host, or null when the browse never reports one. */
+    /**
+     * The service of [kind] on [expected]'s port, or null when the browse never reports one. The
+     * emulator has two addresses and Settings does not always show the one discovery resolves.
+     */
     private fun awaitService(browse: NsdAdbDiscovery, kind: DiscoveredAdbService.Kind, expected: AdbEndpoint): AdbEndpoint? {
         val started = System.currentTimeMillis()
         var seen: List<DiscoveredAdbService> = emptyList()
         while (System.currentTimeMillis() - started < DISCOVERY_WAIT_MS) {
             seen = browse.services.value
-            seen.firstOrNull { it.kind == kind && it.endpoint.host == expected.host }?.let {
+            seen.firstOrNull { it.kind == kind && it.endpoint.port == expected.port }?.let {
                 note("discovery ${kind.name.lowercase()}=${it.endpoint.host}:${it.endpoint.port} after ${System.currentTimeMillis() - started} ms (settings shows ${expected.port})")
                 return it.endpoint
             }
