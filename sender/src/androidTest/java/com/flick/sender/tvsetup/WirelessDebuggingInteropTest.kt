@@ -79,11 +79,16 @@ class WirelessDebuggingInteropTest {
         val shownConnect = awaitNotNull("connect address on the Wireless debugging screen", 20_000) { shownEndpoints().firstOrNull() }
         note("settings shows connect=${shownConnect.host}:${shownConnect.port}")
 
-        // What a TV that has not stored the pairing yet, or has forgotten it, answers at its connect port.
+        // What a device answers at its connect port to a key it was never paired with. A debuggable
+        // image with ro.adb.secure off takes any key, so only a locked one shows a TV's answer.
         val backend = PlatformTvSetupBackend()
         val turnedAway = runCatching { backend.connect(shownConnect, backend.newIdentity()) {}.close() }.exceptionOrNull()
-        note("unpaired key at the connect port: ${turnedAway?.javaClass?.simpleName} cause=${turnedAway?.cause?.javaClass?.simpleName}")
-        check("a key the device does not know is turned down as not paired", turnedAway is AdbNotPairedException)
+        note("unpaired key at the connect port: ${turnedAway?.javaClass?.simpleName ?: "accepted"} build=${Build.TYPE} secure=${shell("getprop ro.adb.secure").trim()}")
+        if (InstrumentationRegistry.getArguments().getString("flickAdbAuth") == "required") {
+            check("a key the device was never paired with is turned down as not paired", turnedAway is AdbNotPairedException)
+        } else {
+            check("a key the device was never paired with is accepted or turned down as not paired", turnedAway == null || turnedAway is AdbNotPairedException)
+        }
 
         device.wait(Until.findObject(By.text(PAIR_WITH_CODE)), 10_000)?.click() ?: fail("no '$PAIR_WITH_CODE' row")
         val code = awaitNotNull("pairing code", 15_000) { device.findObject(By.text(CODE))?.text }

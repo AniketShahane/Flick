@@ -122,6 +122,9 @@ class TvSetupControllerTest {
         /** The only ports adbd answers at; null, every port is one. */
         var adbPorts: Set<Int>? = null
 
+        /** Ports that take a connection and close it before answering. */
+        var hangUpPorts: Set<Int> = emptySet()
+
         /** What a search of the TV's ports finds, in the order found. */
         var scanOpen: List<Int> = emptyList()
         var scanAnswered = true
@@ -149,6 +152,7 @@ class TvSetupControllerTest {
             connectedAt += endpoint
             connectIdentities += identity
             Socket().also { sockets += it; onSocket(it) }
+            if (endpoint.port in hangUpPorts) throw AdbHungUpException("closed")
             if (adbPorts?.contains(endpoint.port) == false) {
                 throw IOException("failed to connect to /${endpoint.host} (port ${endpoint.port})")
             }
@@ -770,6 +774,38 @@ class TvSetupControllerTest {
         assertTrue(r.phase is TvSetupPhase.Done)
         // The port that spoke adb and broke is the one tried again; the search's next port is not.
         assertEquals(listOf(41000, 41000, 41000), r.backend.connectedAt.map { it.port })
+    }
+
+    @Test
+    fun aPortThatHangsUpOnTheGreetingIsTriedAgain() = runTest {
+        val r = rig(advertised = false)
+        r.backend.pairingPorts = setOf(37000)
+        r.backend.scanOpen = listOf(37000, 41000, 52000)
+        r.backend.adbPorts = setOf(41000)
+        // adbd turning a connection away because the search's probe of the port is still being taken down.
+        r.backend.connectErrors += AdbHungUpException("closed")
+        r.controller.pairManually("192.168.1.20", "", "123456")
+        runCurrent()
+        assertEquals(TvSetupPhase.Connecting, r.phase)
+        advanceTimeBy(TvSetupController.HUNG_UP_RETRY_MS.first() + 1)
+        runCurrent()
+        assertTrue(r.phase is TvSetupPhase.Done)
+        assertEquals(listOf(41000, 41000), r.backend.connectedAt.map { it.port })
+    }
+
+    @Test
+    fun aPortThatKeepsHangingUpIsLeftForTheNext() = runTest {
+        val r = rig(advertised = false)
+        r.backend.pairingPorts = setOf(37000)
+        r.backend.scanOpen = listOf(37000, 40000, 41000)
+        r.backend.hangUpPorts = setOf(40000)
+        r.controller.pairManually("192.168.1.20", "", "123456")
+        runCurrent()
+        advanceTimeBy(TvSetupController.HUNG_UP_RETRY_MS.sum() + 1)
+        runCurrent()
+        assertTrue(r.phase is TvSetupPhase.Done)
+        val tries = 1 + TvSetupController.HUNG_UP_RETRY_MS.size
+        assertEquals(List(tries) { 40000 } + 41000, r.backend.connectedAt.map { it.port })
     }
 
     @Test

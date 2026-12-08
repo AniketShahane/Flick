@@ -599,9 +599,13 @@ internal class TvSetupController(
      * A port that answers as adbd's Wireless debugging and then turns the key down or drops the
      * connection is the right port at a bad moment: the TV stores a new pairing a moment after
      * it confirms it, and Wi-Fi drops packets. It is tried again there rather than given up on.
+     * So, briefly, is a port that hangs up on adb's greeting: adbd names a connection after its
+     * socket number and turns a new one away while an older one of that number is still being
+     * taken down, which is what the search's own touch of the port leaves behind.
      */
     private suspend fun connectPatiently(run: Run, network: TvSetupBackend, target: AdbEndpoint, identity: AdbIdentity): AdbShell {
         var attempt = 0
+        var hangUps = 0
         while (true) {
             val turnedAway: IOException = try {
                 return blocking { network.connect(target, identity, run::track).also(run::adopt) }
@@ -609,14 +613,21 @@ internal class TvSetupController(
                 e
             } catch (e: AdbWirelessPortException) {
                 e
+            } catch (e: AdbHungUpException) {
+                e
             } catch (e: IOException) {
                 log("connect failed${errorText(e)}")
                 throw ConnectFailure(TvSetupProblem.NOT_REACHABLE)
             }
-            val refused = turnedAway is AdbNotPairedException
-            log("connect ${if (refused) "refused" else "broke"} attempt=${attempt + 1}${if (refused) "" else errorText(turnedAway.cause)}")
-            val wait = RIGHT_PORT_RETRY_MS.getOrNull(attempt++)
-                ?: throw ConnectFailure(if (refused) TvSetupProblem.NOT_PAIRED else TvSetupProblem.NOT_REACHABLE)
+            val wait = if (turnedAway is AdbHungUpException) {
+                log("connect hung up attempt=${hangUps + 1}")
+                HUNG_UP_RETRY_MS.getOrNull(hangUps++) ?: throw ConnectFailure(TvSetupProblem.NOT_REACHABLE)
+            } else {
+                val refused = turnedAway is AdbNotPairedException
+                log("connect ${if (refused) "refused" else "broke"} attempt=${attempt + 1}${if (refused) "" else errorText(turnedAway.cause)}")
+                RIGHT_PORT_RETRY_MS.getOrNull(attempt++)
+                    ?: throw ConnectFailure(if (refused) TvSetupProblem.NOT_PAIRED else TvSetupProblem.NOT_REACHABLE)
+            }
             delay(wait)
         }
     }
@@ -750,6 +761,12 @@ internal class TvSetupController(
          * slower for a busy TV or a Wi-Fi drop. About 15 s in all.
          */
         val RIGHT_PORT_RETRY_MS: List<Long> = listOf(700L, 700L, 1_500L, 1_500L, 3_000L, 3_000L, 4_000L)
+
+        /**
+         * Waits between tries at a port that hung up on adb's greeting. adbd is past its old
+         * connection in a few milliseconds; any other service that hangs up costs these once.
+         */
+        val HUNG_UP_RETRY_MS: List<Long> = listOf(300L, 1_000L)
 
         /**
          * Open ports from the search tried for each of the two ports. A TV has a handful open;

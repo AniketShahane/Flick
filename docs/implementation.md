@@ -2203,7 +2203,10 @@ Security notes are in SECURITY.md, "TV setup from the phone".
   connects (a port that answers as Wireless debugging and then turns the key down, or drops the
   connection before it is up, is tried again there with the same identity for about 15 s
   (`RIGHT_PORT_RETRY_MS`): adbd answers the pairing before the framework stores the key, and it
-  is the right port either way, so a refusal also ends the search for other ports) → reads the installed
+  is the right port either way, so a refusal also ends the search for other ports; a port that
+  hangs up on adb's greeting gets two more tries, 0.3 s and 1 s later (`HUNG_UP_RETRY_MS`),
+  because adbd names a connection after its socket number and turns a new one away while the
+  search's own touch of the port is still being taken down) → reads the installed
   version → if the TV's is newer, stops (`TV_NEWER`); if equal, skips the install; otherwise
   streams the carried APK into `cmd package install -r -S <size>` with progress → grants "Install
   unknown apps" and "Display over other apps" with `appops` and reads both back → opens Flick TV
@@ -2285,8 +2288,12 @@ Security notes are in SECURITY.md, "TV setup from the phone".
   it checks NsdManager discovery and the port search, then drives the real `TvSetupController`
   with `PlatformTvSetupBackend`, the carried TV build and a discovery that says nothing, given
   only the device's address: a wrong code, then the right one, through pairing, connecting, the
-  install, both permissions and turning Wireless debugging off. It also checks that a key the
-  device has never seen is turned down at the connect port as `AdbNotPairedException`. It runs on the emulator's own
+  install, both permissions and turning Wireless debugging off. The `google_apis` images are
+  debuggable builds whose adbd takes any key (`adbd_tls_verify_cert: auth not required`), so
+  on them a connect proves the protocol but not that the pairing registered the key. The Play
+  Store image in the matrix is a locked build: there a key that was never paired must be
+  turned down as `AdbNotPairedException`, and the setup's connect succeeds only because it
+  paired. It runs on the emulator's own
   address, so it proves the protocol and the flow, not behaviour over real Wi-Fi.
   `tools/tvsetup-probe` runs the same client classes from a computer against
   a real TV (`scan <tv-ip>`, `pair <tv-ip> <pairing-port> <code> …`).

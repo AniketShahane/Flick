@@ -3,10 +3,12 @@ package com.flick.sender.tvsetup
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.DataInputStream
+import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.Socket
+import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -124,10 +126,16 @@ object AdbConnector {
             val rawIn = DataInputStream(socket.getInputStream())
             val rawOut = socket.getOutputStream()
             val banner = BANNER.toByteArray(Charsets.US_ASCII)
-            AdbWire.write(rawOut, AdbWire.CNXN, AdbWire.VERSION, AdbWire.MAX_PAYLOAD, banner)
             val handshakeTimeout = socket.soTimeout
-            if (handshakeTimeout == 0 || handshakeTimeout > FIRST_REPLY_TIMEOUT_MS) socket.soTimeout = FIRST_REPLY_TIMEOUT_MS
-            val first = AdbWire.read(rawIn, AdbWire.MAX_PAYLOAD)
+            val first = try {
+                AdbWire.write(rawOut, AdbWire.CNXN, AdbWire.VERSION, AdbWire.MAX_PAYLOAD, banner)
+                if (handshakeTimeout == 0 || handshakeTimeout > FIRST_REPLY_TIMEOUT_MS) socket.soTimeout = FIRST_REPLY_TIMEOUT_MS
+                AdbWire.read(rawIn, AdbWire.MAX_PAYLOAD)
+            } catch (e: EOFException) {
+                throw AdbHungUpException("adb: closed before answering", e)
+            } catch (e: SocketException) {
+                throw AdbHungUpException("adb: closed before answering", e)
+            }
             socket.soTimeout = handshakeTimeout
             when (first.command) {
                 AdbWire.STLS -> Unit

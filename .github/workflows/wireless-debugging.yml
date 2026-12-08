@@ -19,13 +19,19 @@ concurrency:
 
 jobs:
   emulator:
-    name: Pair with a real adbd (API ${{ matrix.api }})
+    name: Pair with a real adbd (API ${{ matrix.api }}${{ matrix.auth == 'required' && ', keys enforced' || '' }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        api: [33, 34, 36]
+        include:
+          - { api: 33, image: google_apis, auth: any }
+          - { api: 34, image: google_apis, auth: any }
+          - { api: 36, image: google_apis, auth: any }
+          # The images above are debuggable builds whose adbd takes any key. A Play Store image is
+          # a locked build: its adbd turns away a key that was never paired, as a TV's does.
+          - { api: 34, image: google_apis_playstore, auth: required }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -56,7 +62,7 @@ jobs:
         timeout-minutes: 20
         run: |
           SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
-          IMAGE="system-images;android-${{ matrix.api }};google_apis;x86_64"
+          IMAGE="system-images;android-${{ matrix.api }};${{ matrix.image }};x86_64"
           echo "$SDK/platform-tools" >> "$GITHUB_PATH"
           export PATH="$SDK/platform-tools:$PATH"
           yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
@@ -88,7 +94,7 @@ jobs:
           adb install -r -t sender/build/outputs/apk/debug/sender-debug.apk
           adb install -r -t sender/build/outputs/apk/androidTest/debug/sender-debug-androidTest.apk
           adb logcat -c
-          adb shell am instrument -w -e flickWirelessDebugging true \
+          adb shell am instrument -w -e flickWirelessDebugging true -e flickAdbAuth ${{ matrix.auth }} \
             -e class com.flick.sender.tvsetup.WirelessDebuggingInteropTest \
             com.flick.sender.test/androidx.test.runner.AndroidJUnitRunner | tee instrument.log
           adb logcat -d > logcat.txt

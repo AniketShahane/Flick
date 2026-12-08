@@ -20,9 +20,12 @@ import org.junit.Test
 class AdbTransportTest {
 
     /** The device end of one connection: plain TCP, with the fake TLS keeping the same streams. */
-    private class Device(socket: Socket) {
+    private class Device(private val socket: Socket) {
         val input = DataInputStream(socket.getInputStream())
         val output: OutputStream = socket.getOutputStream()
+
+        /** Ends the device's side, so the client's next read meets the end of the stream. */
+        fun hangUp() = socket.shutdownOutput()
 
         fun read(): AdbWire.Message {
             val header = ByteArray(24).also { input.readFully(it) }
@@ -217,12 +220,26 @@ class AdbTransportTest {
         }
     }
 
+    @Test fun aPortThatClosesBeforeAnsweringHungUp() {
+        withDevice({ d ->
+            d.expect(AdbWire.CNXN)
+            d.hangUp()
+        }) { endpoint, connector ->
+            try {
+                AdbConnector.connect(endpoint, testIdentity, FakeTls(), connector)
+                fail("expected AdbHungUpException")
+            } catch (_: AdbHungUpException) {
+            }
+        }
+    }
+
     @Test fun aConnectionLostAfterStlsIsTheRightPortBreaking() {
         withDevice({ d ->
             d.expect(AdbWire.CNXN)
             d.send(AdbWire.STLS, AdbWire.STLS_VERSION, 0)
             d.expect(AdbWire.STLS)
-            // The device hangs up here: the fake TLS passes bytes through, so the client's first read ends.
+            // The fake TLS passes bytes through, so the client's first read after it meets the end.
+            d.hangUp()
         }) { endpoint, connector ->
             try {
                 AdbConnector.connect(endpoint, testIdentity, FakeTls(), connector)

@@ -78,6 +78,9 @@ interface AdbShell : Closeable {
 /** adbd refused this identity at connect: it was never paired, or the pairing was forgotten. */
 class AdbNotPairedException(message: String) : IOException(message)
 
+/** The port took the connection and closed it before answering adb's greeting. */
+class AdbHungUpException(message: String, cause: Throwable? = null) : IOException(message, cause)
+
 /** adbd's Wireless debugging port answered as itself, and the connection then broke before it was up. */
 class AdbWirelessPortException(message: String, cause: Throwable? = null) : IOException(message, cause)
 
