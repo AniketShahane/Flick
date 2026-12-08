@@ -4,6 +4,8 @@ import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.ext.SdkExtensions
 import androidx.annotation.RequiresExtension
 import com.flick.sender.net.PairLaunch
@@ -33,6 +35,7 @@ internal class NsdAdbDiscovery(context: Context) : AdbServiceDiscovery {
     override val services: StateFlow<List<DiscoveredAdbService>> = _services.asStateFlow()
 
     private val lock = Any()
+    private val handler = Handler(Looper.getMainLooper())
 
     // Moves on every start and stop, so a callback from an earlier browse changes nothing.
     private var generation = 0L
@@ -107,10 +110,19 @@ internal class NsdAdbDiscovery(context: Context) : AdbServiceDiscovery {
         if (resolving) return
         val (kind, info) = pending.pollFirst() ?: return
         resolving = true
-        val gen = generation
+        resolve(kind, info, generation, attempt = 1)
+    }
+
+    /** Callers hold [lock] and have set [resolving]. */
+    private fun resolve(kind: DiscoveredAdbService.Kind, info: NsdServiceInfo, gen: Long, attempt: Int) {
         val listener = object : NsdManager.ResolveListener {
             override fun onResolveFailed(serviceInfo: NsdServiceInfo?, errorCode: Int) {
                 synchronized(lock) {
+                    // The app's cast discovery shares this NsdManager client and its one legacy resolve.
+                    if (errorCode == NsdManager.FAILURE_ALREADY_ACTIVE && attempt < RESOLVE_ATTEMPTS && gen == generation) {
+                        handler.postDelayed({ retryResolve(kind, info, gen, attempt + 1) }, RESOLVE_BACKOFF_MS * attempt)
+                        return
+                    }
                     resolving = false
                     pumpResolve()
                 }
@@ -128,6 +140,17 @@ internal class NsdAdbDiscovery(context: Context) : AdbServiceDiscovery {
         runCatching { nsd.resolveService(info, listener) }.onFailure {
             resolving = false
             pumpResolve()
+        }
+    }
+
+    private fun retryResolve(kind: DiscoveredAdbService.Kind, info: NsdServiceInfo, gen: Long, attempt: Int) {
+        synchronized(lock) {
+            if (gen == generation) {
+                resolve(kind, info, gen, attempt)
+            } else {
+                resolving = false
+                pumpResolve()
+            }
         }
     }
 
@@ -225,6 +248,8 @@ internal class NsdAdbDiscovery(context: Context) : AdbServiceDiscovery {
         const val CONNECT_TYPE = "_adb-tls-connect._tcp."
         const val MONITOR_EXT = 7
         const val MAX_MONITORS = 8
+        const val RESOLVE_ATTEMPTS = 6
+        const val RESOLVE_BACKOFF_MS = 250L
 
         fun typeOf(kind: DiscoveredAdbService.Kind) = when (kind) {
             DiscoveredAdbService.Kind.PAIRING -> PAIRING_TYPE

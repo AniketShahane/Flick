@@ -33,9 +33,9 @@ class AdbPairingTest {
         out.flush()
     }
 
-    private enum class Peer { Honest, SendsPeerInfoAnyway, ShortPeerInfo }
+    private enum class Peer { Honest, ShortPeerInfo, HangsUpBeforePeerInfo }
 
-    /** adbd's server side: Bob, with [code] as the code it shows. */
+    /** adbd's server side: Bob, with [code] as the code it shows. Like adbd, it sends its PeerInfo first. */
     private fun fakeAdbd(code: String, peer: Peer = Peer.Honest, seen: MutableList<ByteArray>? = null): (Socket) -> Unit = fakeAdbd@{ socket ->
         val input = DataInputStream(socket.getInputStream())
         val output = socket.getOutputStream()
@@ -46,6 +46,11 @@ class AdbPairingTest {
         val bob = Spake2(Spake2.Role.Bob, AdbPairing.SERVER_NAME, AdbPairing.CLIENT_NAME)
         AdbPairing.writePacket(output, 0, bob.generateMessage(code.toByteArray() + FIXED_EKM))
         val cipher = PairingCipher(bob.processMessage(theirs.payload)!!)
+        when (peer) {
+            Peer.Honest -> AdbPairing.writePacket(output, 1, cipher.encrypt(ByteArray(8192).also { it[0] = 1 }))
+            Peer.ShortPeerInfo -> AdbPairing.writePacket(output, 1, cipher.encrypt(ByteArray(100)))
+            Peer.HangsUpBeforePeerInfo -> Unit
+        }
         val info = readPacket(input)
         assertEquals(1, info.type)
         assertEquals(8192 + 16, info.payload.size)
@@ -55,12 +60,8 @@ class AdbPairingTest {
             null
         }
         if (plain != null) seen?.add(plain)
-        // adbd hangs up on a PeerInfo it cannot decrypt; everything we sent has been read.
-        if (plain == null && peer == Peer.Honest) return@fakeAdbd
-        when {
-            peer == Peer.ShortPeerInfo -> AdbPairing.writePacket(output, 1, cipher.encrypt(ByteArray(100)))
-            else -> AdbPairing.writePacket(output, 1, cipher.encrypt(ByteArray(8192).also { it[0] = 1 }))
-        }
+        // Everything the client sent has been read, so closing now cannot reset its reads.
+        if (peer == Peer.HangsUpBeforePeerInfo) return@fakeAdbd
         drainToEof(input)
     }
 
@@ -85,12 +86,13 @@ class AdbPairingTest {
         assertTrue((end until info.size).all { info[it] == 0.toByte() })
     }
 
-    @Test fun wrongCodeWhenAdbdHangsUpAfterOurPeerInfo() {
+    @Test fun wrongCodeWhenTheirPeerInfoFailsToDecrypt() {
         assertEquals(PairOutcome.WrongCode, pairWith(fakeAdbd("654321")))
     }
 
-    @Test fun wrongCodeWhenTheirPeerInfoFailsToDecrypt() {
-        assertEquals(PairOutcome.WrongCode, pairWith(fakeAdbd("654321", Peer.SendsPeerInfoAnyway)))
+    @Test fun aConnectionLostBeforeTheirPeerInfoIsANetworkFailure() {
+        assertEquals(PairOutcome.Failed("io"), pairWith(fakeAdbd("123456", Peer.HangsUpBeforePeerInfo)))
+        assertEquals(PairOutcome.Failed("io"), pairWith(fakeAdbd("654321", Peer.HangsUpBeforePeerInfo)))
     }
 
     @Test fun peerInfoOfTheWrongSizeFails() {

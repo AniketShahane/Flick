@@ -83,6 +83,9 @@ class TvSetupCommandsTest {
             "Failure [lowercase_code]",
             "Failure [INSTALL_FAILED_<script>]",
             "Failure [" + "A".repeat(65) + "]",
+            "Failure [SOME_PEER_TOKEN]",
+            "Failure [INSTALL_]",
+            "Failure [INSTALL_" + "A".repeat(57) + "]",
             "Failure [-110]",
             "Failure INSTALL_FAILED_ABORTED",
             "Exception occurred while executing 'install':\njava.lang.SecurityException: Failure [x]",
@@ -115,6 +118,20 @@ class TvSetupCommandsTest {
         assertFalse(C.parseAppOpAllowed("No operations.\n", op))
         assertFalse(C.parseAppOpAllowed("Error: Unknown operation string: REQUEST_INSTALL_PACKAGES: allow?", op))
         assertTrue(C.parseAppOpAllowed("SYSTEM_ALERT_WINDOW: allow\n", C.OP_OVERLAY))
+    }
+
+    @Test fun aUidLevelRefusalOverridesAPackageAllow() {
+        val op = C.OP_INSTALL_PACKAGES
+        // Android 14 prints the uid mode first, then the package mode with its access times.
+        for (mode in listOf("deny", "ignore", "errored")) {
+            assertFalse(mode, C.parseAppOpAllowed("Uid mode: REQUEST_INSTALL_PACKAGES: $mode\nREQUEST_INSTALL_PACKAGES: allow; time=+3m12s ago\n", op))
+            assertFalse(mode, C.parseAppOpAllowed("REQUEST_INSTALL_PACKAGES: allow\nUid mode: REQUEST_INSTALL_PACKAGES: $mode\n", op))
+            assertFalse(mode, C.parseAppOpAllowed("Uid mode: REQUEST_INSTALL_PACKAGES: allow\nREQUEST_INSTALL_PACKAGES: $mode; rejectTime=+1d2h ago\n", op))
+        }
+        assertTrue(C.parseAppOpAllowed("Uid mode: REQUEST_INSTALL_PACKAGES: allow\nREQUEST_INSTALL_PACKAGES: allow; time=+1s ago\n", op))
+        assertTrue(C.parseAppOpAllowed("Uid mode: SYSTEM_ALERT_WINDOW: allow\n", C.OP_OVERLAY))
+        assertFalse(C.parseAppOpAllowed("Uid mode: SYSTEM_ALERT_WINDOW: deny\nSYSTEM_ALERT_WINDOW: allow\n", C.OP_OVERLAY))
+        assertFalse(C.parseAppOpAllowed("Uid mode: REQUEST_INSTALL_PACKAGES: deny\n", op))
     }
 
     @Test fun openFlickFailsOnAnyError() {

@@ -29,7 +29,7 @@ object TvSetupCommands {
 
     private val VERSION_LINE = Regex("""package:${Regex.escape(PACKAGE)} versionCode:([0-9]{1,19})""")
     private val INSTALL_CODE = Regex("""\[([^\]:\s]*)""")
-    private val TOKEN = Regex("[A-Z_]{1,64}")
+    private val TOKEN = Regex("INSTALL_[A-Z_]{1,56}")
 
     /** The receiver's versionCode, or null when it is not installed (or the output is unreadable). */
     fun parseInstalledVersion(output: String): Long? =
@@ -53,14 +53,25 @@ object TvSetupCommands {
 
     fun parseUninstall(output: String): Boolean = hasSuccessLine(output)
 
-    /** True only when `appops get` reports [op] as allowed. */
+    /**
+     * True only when `appops get` reports [op] as allowed and no line for it, package or
+     * `Uid mode:`, denies it: a uid-level deny overrides a package allow.
+     */
     fun parseAppOpAllowed(output: String, op: String): Boolean {
-        val prefix = "$op: allow"
-        return output.lineSequence().map { it.trim() }.any { line ->
-            line.startsWith(prefix) && (line.length == prefix.length || line[prefix.length] == ';' ||
-                line[prefix.length].isWhitespace())
+        val prefix = "$op:"
+        var allowed = false
+        for (raw in output.lineSequence()) {
+            val line = raw.trim().removePrefix(UID_MODE).trim()
+            if (!line.startsWith(prefix)) continue
+            when (line.substring(prefix.length).trim().takeWhile { it != ';' && !it.isWhitespace() }) {
+                "allow" -> allowed = true
+                "deny", "ignore", "errored" -> return false
+            }
         }
+        return allowed
     }
+
+    private const val UID_MODE = "Uid mode:"
 
     fun parseOpenFlick(output: String): Boolean = !output.contains("Error")
 

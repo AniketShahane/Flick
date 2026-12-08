@@ -2093,7 +2093,9 @@ Security notes are in SECURITY.md, "TV setup from the phone".
 - **Requirements.** Phone on Android 10 or later (RFC 5705 export, `SSLSockets`, is public API
   from 29); TV on Android TV 13 or later, which has Wireless debugging. Both on the same Wi-Fi.
   The entry is hidden when the build carries no TV build (`AssetCarriedTvBuild.load` returns
-  null: Play, benchmark and profile builds) or the phone is below Android 10.
+  null: Play, benchmark and profile builds) or the phone is below Android 10. Play builds set
+  `BuildConfig.TV_SETUP = false` (sender `build.gradle.kts`), so `FlickController` never builds
+  `PlatformTvSetupBackend` and R8 strips the adb client and its trust-all TLS from them.
 - **Where things live** (`sender/.../tvsetup/`). `TvSetupApi.kt` holds the interfaces.
   `AdbIdentities.kt` (`newAdbIdentity`), `Spake2.kt` and `AdbPairing.kt` implement `adb pair`;
   `AdbTransport.kt` (`AdbConnector`) the connect handshake and one-at-a-time `exec:` streams;
@@ -2101,14 +2103,20 @@ Security notes are in SECURITY.md, "TV setup from the phone".
   holds `AndroidAdbTls` (platform TLS 1.3, client certificate from the setup's identity, any
   server certificate) and `PlatformTvSetupBackend`. `NsdAdbDiscovery.kt` browses
   `_adb-tls-pairing._tcp` and `_adb-tls-connect._tcp` (API 34+ `registerServiceInfoCallback`,
-  otherwise serialized `resolveService`), keeping private IPv4 hosts only, while the setup screen
-  is open or a setup runs. `TvSetupController.kt` is the state machine, owned by `FlickController`.
+  otherwise serialized `resolveService`, retried up to 6 times with a growing 250 ms backoff on
+  `FAILURE_ALREADY_ACTIVE`, since cast discovery shares the app's one NsdManager client), keeping
+  private IPv4 hosts only, while the setup screen is composed or a setup runs. A refused cast only
+  asks Settings to show the screen (`openScreen`); discovery starts when the screen composes
+  (`screenShown`) and its disposal ends it. The list shows each TV as "TV at address:port", never
+  its mDNS instance name, which the TV chooses. `TvSetupController.kt` is the state machine, owned by `FlickController`.
   The UI is `ui/screens/TvSetupScreen.kt`, shown inside Settings from the **Set up Flick on a TV**
   row under **Flick on your TV**.
 - **Flow.** The person turns on Developer options and Wireless debugging on the TV and chooses
   **Pair device with pairing code**, picks the TV from the list (or types its IPv4 address and
   port) and types the 6-digit code. The controller then: creates a fresh identity → pairs →
-  finds the connect service on the same host (up to 10 s) → connects → reads the installed
+  finds the connect service on the same host (up to 10 s) → connects (an `AdbNotPairedException`
+  is retried 3 times, 700 ms apart, with the same identity, since adbd answers the pairing before
+  the framework stores the key) → reads the installed
   version → if the TV's is newer, stops (`TV_NEWER`); if equal, skips the install; otherwise
   streams the carried APK into `cmd package install -r -S <size>` with progress → grants "Install
   unknown apps" and "Display over other apps" with `appops` and reads both back → opens Flick TV
@@ -2119,17 +2127,35 @@ Security notes are in SECURITY.md, "TV setup from the phone".
   uninstalls and installs again, decline ends the setup with the TV untouched.
 - **Manual port.** If no connect service on the pairing host appears within 10 s, the screen asks
   for the port shown under **IP address & Port** on the TV's Wireless debugging screen; a service
-  that turns up meanwhile is still used.
+  that turns up meanwhile is still used. If connecting then fails (`NOT_REACHABLE`, or
+  `NOT_PAIRED` after the retries), the phase returns to `WaitingForConnectPort(askPort = true,
+  retry = problem)` with a message and only a typed port is tried, with the same identity, until
+  the person cancels or leaves the screen.
+- **Time limits.** Waiting for a port (found or typed) ends after 10 minutes and the reinstall
+  question after 5, as `TIMED_OUT`, so a forgotten setup stops holding casts and its connection.
+  The connect handshake (CNXN, STLS, TLS, the device's CNXN) uses a 15 s read timeout; after that
+  each message waits up to 180 s, each command has an overall deadline (60 s, 10 minutes for the
+  install) and may receive at most 1 MiB before the connection is dropped.
+- **Threads.** Every socket and shell close runs on the IO dispatcher under `NonCancellable`:
+  closing a TLS socket sends close_notify, which Android refuses on the main thread with a
+  `RuntimeException`. Pairing and connecting hand their raw socket to the run before blocking, so
+  Cancel closes it and the blocked IO thread returns at once (a cancelled pairing cannot finish on
+  the TV). The screen stays on while a setup runs, so the phone cannot freeze the install by sleeping.
 - **Holds.** Setup refuses to start while a cast is live, queued, starting or reattaching
   (`BUSY`) or while a TV update holds casts (`UPDATING`). From pairing until it ends,
   `holdsCasts()` makes the phone refuse casts exactly as a TV update does (the tap lands on the
   setup screen) and keeps **Update TV** from being offered. Cancel closes the connection, which
   makes an install in progress fail on the TV with nothing installed.
-- **Failures.** Wrong code, pairing failed, not reachable, not paired, TV newer, no space, install
-  failed, kept the differently signed build, connection lost, cancelled: each one fixed sentence
-  and **Try again**, which pairs afresh. Steps are idempotent, so a retry after a lost connection
+- **Failures.** Wrong code (the TV allows many attempts with one code, so the person rechecks it),
+  pairing failed, not reachable, TV newer, no space, install failed, kept the differently signed
+  build, connection lost, cancelled, timed out: each one fixed sentence and **Try again**, which
+  pairs afresh. Failures after a connection add that Wireless debugging is still on. A break while
+  reading the TV's PeerInfo is a network failure; only an AES-GCM failure on it is a wrong code. Steps are idempotent, so a retry after a lost connection
   skips an install that already landed.
-- **Logging.** Area `tvsetup`: phases, byte counts, version codes, `INSTALL_*` tokens and timings
+- **Done.** The done screen also says the phone still pairs with the new Flick TV the usual way
+  (scan its QR or enter its details) before updates from the phone work.
+- **Logging.** Area `tvsetup`: phases, byte counts, version codes, `INSTALL_*` tokens
+  (`INSTALL_[A-Z_]{1,56}`, anything else is `unknown`) and timings
   only — never the code, keys, addresses, service names or command output.
 
 ## Privacy and diagnostics

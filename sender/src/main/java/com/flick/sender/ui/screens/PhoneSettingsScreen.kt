@@ -120,6 +120,7 @@ fun PhoneSettingsScreen(
             actions = remember(controller) {
                 TvSetupActions(
                     onBack = controller::closeTvSetup,
+                    onShown = controller::tvSetupShown,
                     onLeave = controller::closeTvSetup,
                     onOpenWhenDone = controller::setTvSetupOpenWhenDone,
                     onTurnOffWhenDone = controller::setTvSetupTurnOffWhenDone,

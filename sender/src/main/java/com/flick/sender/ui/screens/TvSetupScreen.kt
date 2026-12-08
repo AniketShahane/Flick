@@ -46,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
@@ -77,6 +78,7 @@ private class SetupForm {
 /** Everything the setup screen can ask of the controller. */
 internal class TvSetupActions(
     val onBack: () -> Unit,
+    val onShown: () -> Unit,
     val onLeave: () -> Unit,
     val onOpenWhenDone: (Boolean) -> Unit,
     val onTurnOffWhenDone: (Boolean) -> Unit,
@@ -95,8 +97,19 @@ internal fun TvSetupScreen(state: TvSetupState, actions: TvSetupActions, bottomC
     val colors = LocalFlickColors.current
     val form = remember { SetupForm() }
     BackHandler(onBack = actions.onBack)
-    // Leaving Settings by any other way also ends the screen, so discovery never outlives it.
-    DisposableEffect(Unit) { onDispose(actions.onLeave) }
+    // Discovery runs only while this is composed; leaving Settings by any other way also ends the screen.
+    DisposableEffect(Unit) {
+        actions.onShown()
+        onDispose(actions.onLeave)
+    }
+    // A sleeping phone can freeze the process mid-install.
+    if (state.running) {
+        val view = LocalView.current
+        DisposableEffect(view) {
+            view.keepScreenOn = true
+            onDispose { view.keepScreenOn = false }
+        }
+    }
 
     Column(
         Modifier
@@ -126,7 +139,7 @@ internal fun TvSetupScreen(state: TvSetupState, actions: TvSetupActions, bottomC
             when (val phase = state.phase) {
                 TvSetupPhase.Choosing -> ChoosingContent(state, form, actions)
                 is TvSetupPhase.Done -> DoneContent(phase.result, actions.onBack)
-                is TvSetupPhase.Failed -> FailedContent(phase.problem, actions.onRetry)
+                is TvSetupPhase.Failed -> FailedContent(phase, actions.onRetry)
                 else -> ProgressContent(phase, actions)
             }
         }
@@ -283,13 +296,11 @@ private fun ServiceRow(service: DiscoveredAdbService, selected: Boolean, onSelec
     ) {
         RadioButton(selected = selected, onClick = null)
         Spacer(Modifier.width(12.dp))
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(service.instanceName, style = FlickText.bodyLarge.copy(color = colors.onSurface))
-            Text(
-                stringResource(R.string.tv_setup_tv_address, service.endpoint.host, service.endpoint.port),
-                style = FlickText.bodyMedium.copy(color = colors.onSurfaceDim),
-            )
-        }
+        // The mDNS instance name is the TV's to choose, so only the address it resolved to is shown.
+        Text(
+            stringResource(R.string.tv_setup_tv_address, service.endpoint.host, service.endpoint.port),
+            style = FlickText.bodyLarge.copy(color = colors.onSurface),
+        )
     }
 }
 
@@ -334,8 +345,12 @@ private fun ProgressContent(phase: TvSetupPhase, actions: TvSetupActions) {
         }
     }
     if (phase is TvSetupPhase.WaitingForConnectPort && phase.askPort) {
+        phase.retry?.let {
+            Text(stringResource(connectRetryMessage(it)), style = FlickText.bodyMedium.copy(color = colors.caution))
+        }
         ConnectPortEntry(actions.onConnectPort)
     }
+    Text(stringResource(R.string.tv_setup_keep_open), style = FlickText.bodyMedium.copy(color = colors.onSurfaceDim))
     TextButton(onClick = actions.onCancel, modifier = Modifier.heightIn(min = 48.dp)) {
         Text(stringResource(R.string.tv_setup_cancel), style = FlickText.labelMedium.copy(color = colors.primary))
     }
@@ -384,6 +399,7 @@ private fun DoneContent(result: TvSetupResult, onClose: () -> Unit) {
             add(stringResource(if (it) R.string.tv_setup_done_off else R.string.tv_setup_done_not_off))
         }
         if (result.wirelessDebuggingOff == null) add(stringResource(R.string.tv_setup_done_not_off))
+        add(stringResource(R.string.tv_setup_done_pair))
         add(stringResource(R.string.tv_setup_done_next))
     }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -394,9 +410,12 @@ private fun DoneContent(result: TvSetupResult, onClose: () -> Unit) {
 }
 
 @Composable
-private fun FailedContent(problem: TvSetupProblem, onRetry: () -> Unit) {
+private fun FailedContent(failed: TvSetupPhase.Failed, onRetry: () -> Unit) {
     val colors = LocalFlickColors.current
-    Text(stringResource(setupProblemMessage(problem)), style = FlickText.bodyLarge.copy(color = colors.onSurface))
+    Text(stringResource(setupProblemMessage(failed.problem)), style = FlickText.bodyLarge.copy(color = colors.onSurface))
+    if (failed.wirelessDebuggingOn) {
+        Text(stringResource(R.string.tv_setup_done_not_off), style = FlickText.bodyMedium.copy(color = colors.onSurfaceDim))
+    }
     PrimaryButton(text = stringResource(R.string.tv_setup_retry), onClick = onRetry)
 }
 
@@ -454,6 +473,13 @@ private fun setupProblemMessage(problem: TvSetupProblem): Int = when (problem) {
     TvSetupProblem.BUSY -> R.string.tv_setup_failed_busy
     TvSetupProblem.UPDATING -> R.string.tv_setup_failed_updating
     TvSetupProblem.CANCELLED -> R.string.tv_setup_failed_cancelled
+    TvSetupProblem.TIMED_OUT -> R.string.tv_setup_failed_timed_out
+}
+
+@StringRes
+private fun connectRetryMessage(problem: TvSetupProblem): Int = when (problem) {
+    TvSetupProblem.NOT_PAIRED -> R.string.tv_setup_retry_not_paired
+    else -> R.string.tv_setup_retry_not_reachable
 }
 
 /** The settings row that opens setup. */

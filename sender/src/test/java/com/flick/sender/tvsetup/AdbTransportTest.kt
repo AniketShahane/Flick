@@ -300,6 +300,58 @@ class AdbTransportTest {
         assertEquals("uid=2000(shell)", out)
     }
 
+    private fun <T> limitedSession(limits: AdbShellLimits, device: (Device) -> Unit, block: (AdbShell) -> T): T =
+        withDevice(device) { endpoint, connector ->
+            AdbConnector.connect(endpoint, testIdentity, FakeTls(), limits, connector).use(block)
+        }
+
+    /** Sends WRTE after WRTE until the client hangs up; returns how many bytes it acknowledged. */
+    private fun Device.flood(local: Int, chunk: Int): Long {
+        var acknowledged = 0L
+        try {
+            while (true) {
+                send(AdbWire.WRTE, 77, local, ByteArray(chunk))
+                expect(AdbWire.OKAY)
+                acknowledged += chunk
+            }
+        } catch (_: IOException) {
+        }
+        return acknowledged
+    }
+
+    @Test fun endlessOutputIsCutOffAtTheCap() {
+        var acknowledged = 0L
+        limitedSession(AdbShellLimits(maxStreamBytes = 10_000L), { d ->
+            d.handshake()
+            val local = d.acceptOpen("yes")
+            acknowledged = d.flood(local, chunk = 1000)
+        }) { shell ->
+            expectIo { shell.exec("yes") }
+            expectIo { shell.exec("id") }
+        }
+        assertEquals(10_000L, acknowledged)
+    }
+
+    @Test fun aCommandThatNeverEndsHitsItsDeadline() {
+        val started = System.nanoTime()
+        limitedSession(AdbShellLimits(execDeadlineMs = 300L), { d ->
+            d.handshake()
+            val local = d.acceptOpen("slow")
+            // Each message arrives well inside the read timeout, so only the deadline can end it.
+            try {
+                while (true) {
+                    d.send(AdbWire.WRTE, 77, local, ByteArray(1))
+                    d.expect(AdbWire.OKAY)
+                    Thread.sleep(50)
+                }
+            } catch (_: IOException) {
+            }
+        }) { shell ->
+            expectIo { shell.exec("slow") }
+        }
+        assertTrue((System.nanoTime() - started) / 1_000_000L < 5_000L)
+    }
+
     @Test fun closeIsIdempotentAndEndsTheShell() {
         session({ d -> d.handshake() }) { shell ->
             shell.close()

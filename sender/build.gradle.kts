@@ -1,6 +1,7 @@
 // Imported rather than written as `java.util.Properties`: inside a Kotlin build script
 // `java` resolves to Gradle's own java extension, not to the package root, so the
 // qualified name does not compile here.
+import com.android.build.api.variant.BuildConfigField
 import groovy.json.JsonOutput
 import groovy.json.JsonSlurper
 import java.net.URI
@@ -376,8 +377,14 @@ val carriedTvApks: Map<String, Configuration> = listOf("debug", "release").assoc
 
 androidComponents {
     onVariants { variant ->
+        val playStore = rootProject.extra["flickPlayStore"] as Boolean
+        // False compiles the adb client out: Play flags its trust-all TrustManager on sight.
+        variant.buildConfigFields?.put(
+            "TV_SETUP",
+            BuildConfigField("boolean", (!playStore).toString(), "Set up Flick on a TV over Wireless debugging"),
+        )
         val carried = carriedTvApks[variant.buildType] ?: return@onVariants
-        if (rootProject.extra["flickPlayStore"] as Boolean) return@onVariants
+        if (playStore) return@onVariants
         val carry = tasks.register<CarryTvBuild>("carryTvBuild${variant.name.replaceFirstChar(Char::uppercase)}") {
             tvApkDirectory.from(carried)
         }

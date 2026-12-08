@@ -393,7 +393,7 @@
     <string name="tv_setup_step_3">3. Open Wireless debugging and choose Pair device with pairing code. Leave that screen open while you finish here.</string>
     <string name="tv_setup_tvs_title">Your TV</string>
     <string name="tv_setup_tvs_searching">Looking for a TV showing a pairing code…</string>
-    <string name="tv_setup_tv_address">%1$s:%2$d</string>
+    <string name="tv_setup_tv_address">TV at %1$s:%2$d</string>
     <string name="tv_setup_manual_toggle">Type the address instead</string>
     <string name="tv_setup_manual_hide">Choose from the list instead</string>
     <string name="tv_setup_manual_hint">Type the IP address and port shown under the pairing code on the TV.</string>
@@ -415,6 +415,9 @@
     <string name="tv_setup_finding">Paired. Finding your TV…</string>
     <string name="tv_setup_ask_port">This phone can\'t find your TV\'s connection by itself. On the TV\'s Wireless debugging screen, look under IP address &amp; Port and type the number after the colon.</string>
     <string name="tv_setup_connect_port_action">Connect</string>
+    <string name="tv_setup_retry_not_reachable">Couldn\'t connect to your TV at that port. Check the number after the colon under IP address &amp; Port on the TV and type it again.</string>
+    <string name="tv_setup_retry_not_paired">Your TV didn\'t accept this phone at that port. Check the number after the colon under IP address &amp; Port on the TV and type it again.</string>
+    <string name="tv_setup_keep_open">Keep Flick open on this phone until setup finishes.</string>
     <string name="tv_setup_connecting">Connecting to your TV…</string>
     <string name="tv_setup_checking">Checking what\'s on your TV…</string>
     <string name="tv_setup_installing">Installing Flick on your TV… %1$d%%</string>
@@ -434,10 +437,11 @@
     <string name="tv_setup_done_not_opened">Open Flick on your TV from its apps.</string>
     <string name="tv_setup_done_off">Wireless debugging is off again.</string>
     <string name="tv_setup_done_not_off">Wireless debugging is still on. You can turn it off on the TV in Developer options.</string>
-    <string name="tv_setup_done_next">From now on, this phone updates Flick on your TV over Wi-Fi from Settings.</string>
+    <string name="tv_setup_done_pair">Next, pair this phone with Flick on your TV the usual way: scan the QR on the TV, or enter the details shown on screen.</string>
+    <string name="tv_setup_done_next">Once paired, this phone updates Flick on your TV over Wi-Fi from Settings.</string>
     <string name="tv_setup_done_close">Done</string>
     <string name="tv_setup_retry">Try again</string>
-    <string name="tv_setup_failed_wrong_code">That code didn\'t match. On the TV, choose Pair device with pairing code again and type the new code.</string>
+    <string name="tv_setup_failed_wrong_code">That code didn\'t match. Check the code shown on the TV and try again.</string>
     <string name="tv_setup_failed_pairing">Pairing didn\'t finish. On the TV, choose Pair device with pairing code again and try once more.</string>
     <string name="tv_setup_failed_not_reachable">Couldn\'t reach your TV. Check that both are on the same Wi-Fi and that Wireless debugging is still on.</string>
     <string name="tv_setup_failed_not_paired">Your TV didn\'t accept this phone. Pair again with a new code.</string>
@@ -451,6 +455,7 @@
     <string name="tv_setup_failed_busy">Stop casting first, then set up the TV.</string>
     <string name="tv_setup_failed_updating">Wait for the TV update to finish, then try again.</string>
     <string name="tv_setup_failed_cancelled">Setup cancelled.</string>
+    <string name="tv_setup_failed_timed_out">Setup stopped because it waited too long for you, and nothing more was changed on the TV. Try again when you\'re ready.</string>
     <!-- The "Connect?" prompt (library contract §13.5). A heads-up shown on the lock screen
          too, so it names the TV and nothing else. -->
     <string name="tv_connect_channel_name">TV connection requests</string>

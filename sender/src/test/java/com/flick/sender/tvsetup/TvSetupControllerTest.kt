@@ -2,6 +2,7 @@ package com.flick.sender.tvsetup
 
 import com.flick.sender.update.CarriedTvBuild
 import com.flick.sender.update.CarriedTvManifest
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -18,6 +19,8 @@ import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.io.InputStream
+import java.net.Socket
+import kotlin.coroutines.CoroutineContext
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class TvSetupControllerTest {
@@ -42,8 +45,20 @@ class TvSetupControllerTest {
         override fun open(): InputStream = ByteArrayInputStream(ByteArray(manifest.size.toInt()))
     }
 
+    /** Marks the blocks it runs, so a test can tell where a close happened. */
+    private class IoDispatcher(private val inner: CoroutineDispatcher) : CoroutineDispatcher() {
+        private var depth = 0
+        val active: Boolean get() = depth > 0
+
+        override fun dispatch(context: CoroutineContext, block: Runnable) =
+            inner.dispatch(context, Runnable {
+                depth++
+                try { block.run() } finally { depth-- }
+            })
+    }
+
     /** Answers the fixed commands from a script and records what ran, in order. */
-    private class FakeShell : AdbShell {
+    private class FakeShell(private val onIo: () -> Boolean) : AdbShell {
         val commands = mutableListOf<String>()
         var installed: Long? = null
         val installAnswers = ArrayDeque(listOf("Success"))
@@ -52,6 +67,7 @@ class TvSetupControllerTest {
         var openAnswer = "Starting: Intent { cmp=com.flick.receiver/.MainActivity }"
         var duringInstall: (() -> Unit)? = null
         var closed = false
+        var closedOnIo: Boolean? = null
 
         override fun exec(command: String, limitBytes: Int): String {
             if (closed) throw IOException("closed")
@@ -79,30 +95,45 @@ class TvSetupControllerTest {
             return installAnswers.removeFirst()
         }
 
-        override fun close() { closed = true }
+        override fun close() {
+            closed = true
+            if (closedOnIo == null) closedOnIo = onIo()
+        }
     }
 
     private class FakeBackend(val shell: FakeShell) : TvSetupBackend {
         var pairOutcome: PairOutcome = PairOutcome.Paired
         var connectError: IOException? = null
+        val connectErrors = ArrayDeque<IOException>()
         val identities = mutableListOf<AdbIdentity>()
+        val connectIdentities = mutableListOf<AdbIdentity>()
         val pairedAt = mutableListOf<AdbEndpoint>()
         val connectedAt = mutableListOf<AdbEndpoint>()
         val codes = mutableListOf<String>()
+        val sockets = mutableListOf<Socket>()
+        var duringPair: ((onSocket: (Socket) -> Unit) -> Unit)? = null
 
-        override fun newIdentity(): AdbIdentity = testIdentity.also { identities += it }
+        override fun newIdentity(): AdbIdentity = newAdbIdentityStub().also { identities += it }
 
-        override fun pair(endpoint: AdbEndpoint, code: String, identity: AdbIdentity): PairOutcome {
+        override fun pair(endpoint: AdbEndpoint, code: String, identity: AdbIdentity, onSocket: (Socket) -> Unit): PairOutcome {
             pairedAt += endpoint
             codes += code
+            Socket().also { sockets += it; onSocket(it) }
+            duringPair?.invoke(onSocket)
             return pairOutcome
         }
 
-        override fun connect(endpoint: AdbEndpoint, identity: AdbIdentity): AdbShell {
+        override fun connect(endpoint: AdbEndpoint, identity: AdbIdentity, onSocket: (Socket) -> Unit): AdbShell {
             connectedAt += endpoint
+            connectIdentities += identity
+            Socket().also { sockets += it; onSocket(it) }
+            connectErrors.removeFirstOrNull()?.let { throw it }
             connectError?.let { throw it }
             return shell
         }
+
+        /** A distinct identity per setup, sharing the one test key. */
+        private fun newAdbIdentityStub() = AdbIdentity(testIdentity.keyPair, testIdentity.certificate, "id-${identities.size}")
     }
 
     private class FakePhone : TvSetupPhone {
@@ -121,6 +152,7 @@ class TvSetupControllerTest {
         val discovery: FakeDiscovery,
         val phone: FakePhone,
         val logs: MutableList<String>,
+        val io: IoDispatcher,
     ) {
         val phase get() = controller.state.value.phase
     }
@@ -130,7 +162,8 @@ class TvSetupControllerTest {
         supported: Boolean = true,
         connectAdvertised: Boolean = true,
     ): Rig {
-        val shell = FakeShell()
+        val io = IoDispatcher(StandardTestDispatcher(testScheduler))
+        val shell = FakeShell { io.active }
         val backend = FakeBackend(shell)
         val discovery = FakeDiscovery()
         if (connectAdvertised) discovery.flow.value = listOf(pairingTv, connectTv)
@@ -143,12 +176,13 @@ class TvSetupControllerTest {
             discovery = discovery,
             phone = phone,
             loadCarried = { build },
-            io = StandardTestDispatcher(testScheduler),
+            io = io,
             log = { logs += it },
         )
         runCurrent()
-        controller.screenOpened()
-        return Rig(controller, backend, shell, discovery, phone, logs)
+        controller.openScreen()
+        controller.screenShown()
+        return Rig(controller, backend, shell, discovery, phone, logs, io)
     }
 
     private val tailCommands = listOf(
@@ -180,6 +214,7 @@ class TvSetupControllerTest {
             r.phase,
         )
         assertTrue(r.shell.closed)
+        assertEquals(true, r.shell.closedOnIo)
         assertFalse(r.controller.holdsCasts())
         assertFalse(r.controller.holdsIdentity)
         assertEquals(1, r.backend.identities.size)
@@ -199,6 +234,8 @@ class TvSetupControllerTest {
             r.phase,
         )
         assertTrue(r.shell.closed)
+        // The shell was still open when the job ended: its close must not run on the job's thread.
+        assertEquals(true, r.shell.closedOnIo)
     }
 
     @Test
@@ -242,7 +279,7 @@ class TvSetupControllerTest {
         r.shell.installed = 101L
         r.controller.pairWith(pairingTv, "123456")
         runCurrent()
-        assertEquals(TvSetupPhase.Failed(TvSetupProblem.TV_NEWER), r.phase)
+        assertEquals(TvSetupPhase.Failed(TvSetupProblem.TV_NEWER, wirelessDebuggingOn = true), r.phase)
         assertEquals(listOf(TvSetupCommands.INSTALLED_VERSION), r.shell.commands)
         assertTrue(r.shell.closed)
         assertFalse(r.controller.holdsIdentity)
@@ -255,7 +292,7 @@ class TvSetupControllerTest {
         r.shell.installAnswers += "Failure [INSTALL_FAILED_VERSION_DOWNGRADE]"
         r.controller.pairWith(pairingTv, "123456")
         runCurrent()
-        assertEquals(TvSetupPhase.Failed(TvSetupProblem.TV_NEWER), r.phase)
+        assertEquals(TvSetupPhase.Failed(TvSetupProblem.TV_NEWER, wirelessDebuggingOn = true), r.phase)
     }
 
     @Test
@@ -265,14 +302,14 @@ class TvSetupControllerTest {
         r.shell.installAnswers += "Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]"
         r.controller.pairWith(pairingTv, "123456")
         runCurrent()
-        assertEquals(TvSetupPhase.Failed(TvSetupProblem.NO_SPACE), r.phase)
+        assertEquals(TvSetupPhase.Failed(TvSetupProblem.NO_SPACE, wirelessDebuggingOn = true), r.phase)
 
         r.controller.reset()
         r.shell.closed = false
         r.shell.installAnswers += "Failure [INSTALL_PARSE_FAILED_NO_CERTIFICATES]"
         r.controller.pairWith(pairingTv, "123456")
         runCurrent()
-        assertEquals(TvSetupPhase.Failed(TvSetupProblem.INSTALL_FAILED), r.phase)
+        assertEquals(TvSetupPhase.Failed(TvSetupProblem.INSTALL_FAILED, wirelessDebuggingOn = true), r.phase)
         assertTrue(r.logs.any { it.contains("INSTALL_PARSE_FAILED_NO_CERTIFICATES") })
     }
 
@@ -313,9 +350,10 @@ class TvSetupControllerTest {
         assertEquals(TvSetupPhase.ConfirmReinstall, r.phase)
         r.controller.declineReinstall()
         runCurrent()
-        assertEquals(TvSetupPhase.Failed(TvSetupProblem.SIGNED_DIFFERENTLY), r.phase)
+        assertEquals(TvSetupPhase.Failed(TvSetupProblem.SIGNED_DIFFERENTLY, wirelessDebuggingOn = true), r.phase)
         assertFalse(r.shell.commands.contains(TvSetupCommands.UNINSTALL))
         assertTrue(r.shell.closed)
+        assertEquals(true, r.shell.closedOnIo)
         assertFalse(r.controller.holdsIdentity)
     }
 
@@ -329,7 +367,7 @@ class TvSetupControllerTest {
         runCurrent()
         r.controller.confirmReinstall()
         runCurrent()
-        assertEquals(TvSetupPhase.Failed(TvSetupProblem.INSTALL_FAILED), r.phase)
+        assertEquals(TvSetupPhase.Failed(TvSetupProblem.INSTALL_FAILED, wirelessDebuggingOn = true), r.phase)
     }
 
     @Test
@@ -360,19 +398,161 @@ class TvSetupControllerTest {
     }
 
     @Test
-    fun notPairedAndUnreachableAtConnect() = runTest {
+    fun aRefusalRightAfterPairingIsRetriedWithTheSameIdentity() = runTest {
+        val r = rig()
+        r.backend.connectErrors += listOf(AdbNotPairedException("refused"), AdbNotPairedException("refused"))
+        r.controller.pairWith(pairingTv, "123456")
+        runCurrent()
+        assertEquals(TvSetupPhase.Connecting, r.phase)
+        advanceTimeBy(TvSetupController.NOT_PAIRED_RETRY_MS * 2 + 1)
+        runCurrent()
+        assertTrue(r.phase is TvSetupPhase.Done)
+        assertEquals(3, r.backend.connectedAt.size)
+        assertEquals(1, r.backend.identities.size)
+        assertEquals(List(3) { r.backend.identities.single() }, r.backend.connectIdentities)
+    }
+
+    @Test
+    fun notPairedAtConnectAsksForThePortAgainKeepingThePairing() = runTest {
         val r = rig()
         r.backend.connectError = AdbNotPairedException("refused")
         r.controller.pairWith(pairingTv, "123456")
         runCurrent()
-        assertEquals(TvSetupPhase.Failed(TvSetupProblem.NOT_PAIRED), r.phase)
-        assertFalse(r.controller.holdsIdentity)
+        advanceTimeBy(TvSetupController.NOT_PAIRED_RETRY_MS * TvSetupController.NOT_PAIRED_RETRIES + 1)
+        runCurrent()
+        assertEquals(TvSetupPhase.WaitingForConnectPort(askPort = true, retry = TvSetupProblem.NOT_PAIRED), r.phase)
+        assertEquals(1 + TvSetupController.NOT_PAIRED_RETRIES, r.backend.connectedAt.size)
+        assertTrue(r.controller.holdsIdentity)
+        assertTrue(r.controller.holdsCasts())
 
-        r.controller.reset()
+        // A discovered service alone does not trigger another attempt: only a typed port does.
+        r.discovery.flow.value = listOf(connectTv)
+        runCurrent()
+        assertEquals(1 + TvSetupController.NOT_PAIRED_RETRIES, r.backend.connectedAt.size)
+
+        r.backend.connectError = null
+        assertNull(r.controller.enterConnectPort("41002"))
+        runCurrent()
+        assertTrue(r.phase is TvSetupPhase.Done)
+        assertEquals(AdbEndpoint("192.168.1.20", 41002), r.backend.connectedAt.last())
+        assertEquals(1, r.backend.pairedAt.size)
+        assertEquals(1, r.backend.identities.size)
+        assertFalse(r.controller.holdsIdentity)
+    }
+
+    @Test
+    fun aWrongPortCanBeRetypedUntilItWorks() = runTest {
+        val r = rig(connectAdvertised = false)
         r.backend.connectError = IOException("refused")
         r.controller.pairWith(pairingTv, "123456")
         runCurrent()
-        assertEquals(TvSetupPhase.Failed(TvSetupProblem.NOT_REACHABLE), r.phase)
+        advanceTimeBy(TvSetupController.CONNECT_PORT_WAIT_MS + 1)
+        runCurrent()
+        r.controller.enterConnectPort("41009")
+        runCurrent()
+        assertEquals(TvSetupPhase.WaitingForConnectPort(askPort = true, retry = TvSetupProblem.NOT_REACHABLE), r.phase)
+        r.controller.enterConnectPort("41008")
+        runCurrent()
+        assertEquals(TvSetupPhase.WaitingForConnectPort(askPort = true, retry = TvSetupProblem.NOT_REACHABLE), r.phase)
+        assertEquals(2, r.backend.connectedAt.size)
+        assertTrue(r.controller.holdsIdentity)
+
+        r.controller.cancel()
+        runCurrent()
+        assertEquals(TvSetupPhase.Failed(TvSetupProblem.CANCELLED), r.phase)
+        assertFalse(r.controller.holdsIdentity)
+        assertEquals(1, r.backend.pairedAt.size)
+    }
+
+    @Test
+    fun leavingTheScreenWhileARetryWaitsEndsTheSetup() = runTest {
+        val r = rig()
+        r.backend.connectError = IOException("refused")
+        r.controller.pairWith(pairingTv, "123456")
+        runCurrent()
+        assertEquals(TvSetupPhase.WaitingForConnectPort(askPort = true, retry = TvSetupProblem.NOT_REACHABLE), r.phase)
+        r.controller.screenClosed()
+        runCurrent()
+        assertFalse(r.controller.holdsCasts())
+        assertFalse(r.controller.holdsIdentity)
+        assertFalse(r.discovery.running)
+    }
+
+    @Test
+    fun waitingForAPortGivesUpAfterTheLimit() = runTest {
+        val r = rig(connectAdvertised = false)
+        r.controller.pairWith(pairingTv, "123456")
+        runCurrent()
+        advanceTimeBy(TvSetupController.PORT_WAIT_LIMIT_MS + 1)
+        runCurrent()
+        assertEquals(TvSetupPhase.Failed(TvSetupProblem.TIMED_OUT), r.phase)
+        assertFalse(r.controller.holdsCasts())
+        assertFalse(r.controller.holdsIdentity)
+    }
+
+    @Test
+    fun theReinstallQuestionGivesUpAfterTheLimit() = runTest {
+        val r = rig()
+        r.shell.installAnswers.clear()
+        r.shell.installAnswers += "Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE]"
+        r.controller.pairWith(pairingTv, "123456")
+        runCurrent()
+        assertEquals(TvSetupPhase.ConfirmReinstall, r.phase)
+        advanceTimeBy(TvSetupController.REINSTALL_ANSWER_LIMIT_MS + 1)
+        runCurrent()
+        assertEquals(TvSetupPhase.Failed(TvSetupProblem.TIMED_OUT, wirelessDebuggingOn = true), r.phase)
+        assertFalse(r.shell.commands.contains(TvSetupCommands.UNINSTALL))
+        assertTrue(r.shell.closed)
+        assertFalse(r.controller.holdsCasts())
+    }
+
+    @Test
+    fun cancelClosesTheConnectionOnIoNotOnTheCaller() = runTest {
+        val r = rig()
+        r.shell.installAnswers.clear()
+        r.shell.installAnswers += "Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE]"
+        r.controller.pairWith(pairingTv, "123456")
+        runCurrent()
+        assertEquals(TvSetupPhase.ConfirmReinstall, r.phase)
+        r.controller.cancel()
+        assertFalse("closed inline on the caller", r.shell.closed)
+        assertEquals(TvSetupPhase.Failed(TvSetupProblem.CANCELLED, wirelessDebuggingOn = true), r.phase)
+        runCurrent()
+        assertTrue(r.shell.closed)
+        assertEquals(true, r.shell.closedOnIo)
+    }
+
+    @Test
+    fun cancelWhilePairingClosesTheSocket() = runTest {
+        val r = rig()
+        var lateSocketRefused = false
+        r.backend.duringPair = { onSocket ->
+            r.controller.cancel()
+            try {
+                onSocket(Socket())
+            } catch (_: IOException) {
+                lateSocketRefused = true
+            }
+        }
+        r.controller.pairWith(pairingTv, "123456")
+        runCurrent()
+        assertEquals(TvSetupPhase.Failed(TvSetupProblem.CANCELLED), r.phase)
+        assertTrue(r.backend.sockets.single().isClosed)
+        assertTrue(lateSocketRefused)
+        assertTrue(r.backend.connectedAt.isEmpty())
+        assertFalse(r.controller.holdsIdentity)
+    }
+
+    @Test
+    fun unreachableAtConnectAsksForThePort() = runTest {
+        val r = rig()
+        r.backend.connectError = IOException("refused")
+        r.controller.pairWith(pairingTv, "123456")
+        runCurrent()
+        assertEquals(TvSetupPhase.WaitingForConnectPort(askPort = true, retry = TvSetupProblem.NOT_REACHABLE), r.phase)
+        assertEquals(1, r.backend.connectedAt.size)
+        assertTrue(r.controller.holdsIdentity)
+        r.controller.cancel()
     }
 
     @Test
@@ -382,7 +562,7 @@ class TvSetupControllerTest {
         r.shell.duringInstall = { r.shell.closed = true }
         r.controller.pairWith(pairingTv, "123456")
         runCurrent()
-        assertEquals(TvSetupPhase.Failed(TvSetupProblem.CONNECTION_LOST), r.phase)
+        assertEquals(TvSetupPhase.Failed(TvSetupProblem.CONNECTION_LOST, wirelessDebuggingOn = true), r.phase)
         assertFalse(r.controller.holdsIdentity)
     }
 
@@ -428,7 +608,7 @@ class TvSetupControllerTest {
         r.shell.duringInstall = { r.controller.cancel() }
         r.controller.pairWith(pairingTv, "123456")
         runCurrent()
-        assertEquals(TvSetupPhase.Failed(TvSetupProblem.CANCELLED), r.phase)
+        assertEquals(TvSetupPhase.Failed(TvSetupProblem.CANCELLED, wirelessDebuggingOn = true), r.phase)
         assertTrue(r.shell.closed)
         assertFalse(r.shell.commands.contains(TvSetupCommands.ALLOW_INSTALL_PACKAGES))
         assertFalse(r.controller.holdsCasts())
@@ -540,11 +720,29 @@ class TvSetupControllerTest {
         assertTrue(r.controller.holdsCasts())
         r.controller.cancel()
         assertFalse(r.discovery.running)
-        r.controller.screenOpened()
+        r.controller.openScreen()
+        assertFalse(r.discovery.running)
+        r.controller.screenShown()
         assertTrue(r.discovery.running)
         r.controller.screenClosed()
         assertFalse(r.discovery.running)
         assertEquals(TvSetupPhase.Choosing, r.phase)
+    }
+
+    @Test
+    fun aScreenRequestedButNeverShownDoesNotKeepDiscoveryRunning() = runTest {
+        val r = rig(connectAdvertised = false)
+        r.controller.pairWith(pairingTv, "123456")
+        runCurrent()
+        // Settings leaves composition; then a refused cast asks for the screen while the app is in the background.
+        r.controller.screenClosed()
+        r.controller.openScreen()
+        assertTrue(r.controller.state.value.screenOpen)
+        r.discovery.flow.value = listOf(connectTv)
+        runCurrent()
+        assertTrue(r.phase is TvSetupPhase.Done)
+        assertFalse(r.discovery.running)
+        assertTrue(r.controller.state.value.screenOpen)
     }
 
     @Test

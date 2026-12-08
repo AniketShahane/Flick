@@ -1,12 +1,10 @@
 package com.flick.sender.tvsetup
 
 import java.io.DataInputStream
-import java.io.EOFException
 import java.io.IOException
 import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
-import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -74,8 +72,8 @@ object AdbPairing {
             return PairOutcome.Failed("crypto")
         } finally {
             peerInfo.fill(0)
-            try { connection?.close() } catch (_: IOException) {}
-            try { socket.close() } catch (_: IOException) {}
+            closeQuietly(connection)
+            closeQuietly(socket)
         }
     }
 
@@ -103,14 +101,9 @@ object AdbPairing {
             keyMaterial.fill(0)
 
             writePacket(output, TYPE_PEER_INFO, cipher.encrypt(peerInfo))
-            val theirPeerInfo = try {
-                readPacket(input, TYPE_PEER_INFO)
-            } catch (_: EOFException) {
-                // adbd drops the connection when our PeerInfo fails to decrypt: different keys.
-                return PairOutcome.WrongCode
-            } catch (_: SocketException) {
-                return PairOutcome.WrongCode
-            }
+            // adbd sends its PeerInfo before reading ours, so a wrong code shows up as a tag
+            // failure below; a connection that breaks while reading it is a network loss.
+            val theirPeerInfo = readPacket(input, TYPE_PEER_INFO)
             val plain = try {
                 cipher.decrypt(theirPeerInfo)
             } catch (_: AEADBadTagException) {
@@ -213,10 +206,19 @@ internal fun hkdfSha256(ikm: ByteArray, salt: ByteArray?, info: ByteArray, lengt
     return out
 }
 
-/** A plain TCP socket to [endpoint] with Nagle off, a bounded connect and a read timeout. */
-internal fun openAdbSocket(endpoint: AdbEndpoint, connectTimeoutMs: Int, readTimeoutMs: Int): Socket {
+/**
+ * A plain TCP socket to [endpoint] with Nagle off, a bounded connect and a read timeout.
+ * [onCreated] sees the socket before the connect blocks.
+ */
+internal fun openAdbSocket(
+    endpoint: AdbEndpoint,
+    connectTimeoutMs: Int,
+    readTimeoutMs: Int,
+    onCreated: (Socket) -> Unit = {},
+): Socket {
     val socket = Socket()
     try {
+        onCreated(socket)
         socket.tcpNoDelay = true
         socket.soTimeout = readTimeoutMs
         socket.connect(InetSocketAddress(endpoint.host, endpoint.port), connectTimeoutMs)

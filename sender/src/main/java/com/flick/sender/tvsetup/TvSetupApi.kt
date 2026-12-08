@@ -75,12 +75,16 @@ interface TvSetupBackend {
     /** A fresh identity for one setup. */
     fun newIdentity(): AdbIdentity
 
-    /** Pairs [identity] with the TV's pairing port using the 6-digit [code]. Blocking. */
-    fun pair(endpoint: AdbEndpoint, code: String, identity: AdbIdentity): PairOutcome
+    /**
+     * Pairs [identity] with the TV's pairing port using the 6-digit [code]. Blocking.
+     * [onSocket] gets the raw socket before anything blocks on it, so a cancel can close it;
+     * it may throw [IOException] to abandon the attempt.
+     */
+    fun pair(endpoint: AdbEndpoint, code: String, identity: AdbIdentity, onSocket: (Socket) -> Unit): PairOutcome
 
-    /** Connects to the TV's connect port as [identity]. Blocking. */
+    /** Connects to the TV's connect port as [identity]. Blocking. [onSocket] as for [pair]. */
     @Throws(IOException::class)
-    fun connect(endpoint: AdbEndpoint, identity: AdbIdentity): AdbShell
+    fun connect(endpoint: AdbEndpoint, identity: AdbIdentity, onSocket: (Socket) -> Unit): AdbShell
 }
 
 /** One adb service a TV advertises over mDNS. */

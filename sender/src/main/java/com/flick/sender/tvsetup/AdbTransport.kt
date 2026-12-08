@@ -1,11 +1,13 @@
 package com.flick.sender.tvsetup
 
 import java.io.ByteArrayOutputStream
+import java.io.Closeable
 import java.io.DataInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicBoolean
@@ -72,12 +74,22 @@ internal object AdbWire {
     val EMPTY = ByteArray(0)
 }
 
+/** How long an adb connection waits for the device, per message and per command. */
+internal data class AdbShellLimits(
+    /** Long enough for the TV to verify and optimise an APK before `cmd package install` answers. */
+    val readTimeoutMs: Int = 180_000,
+    val execDeadlineMs: Long = 60_000L,
+    val inputDeadlineMs: Long = 10 * 60_000L,
+    /** Bytes one command may send back in all; [LimitedBuffer] keeps less, this ends a flood. */
+    val maxStreamBytes: Long = 1024L * 1024L,
+)
+
 /** Opens adb-over-TLS connections to a TV that has already paired the identity. */
 object AdbConnector {
     const val CONNECT_TIMEOUT_MS = 10_000
 
-    /** Long enough for the TV to verify and optimise an APK before `cmd package install` answers. */
-    const val READ_TIMEOUT_MS = 180_000
+    /** Until the device's CNXN arrives over TLS, so a wrong port fails quickly. */
+    const val HANDSHAKE_TIMEOUT_MS = 15_000
 
     // adbd changes behaviour only for host features it shares; none of these alter the plain
     // exec: stream flow control used here (delayed_ack, which would, is deliberately absent).
@@ -89,7 +101,15 @@ object AdbConnector {
         endpoint: AdbEndpoint,
         identity: AdbIdentity,
         tls: AdbTls,
-        connect: (AdbEndpoint) -> Socket = { openAdbSocket(it, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS) },
+        connect: (AdbEndpoint) -> Socket = { openAdbSocket(it, CONNECT_TIMEOUT_MS, HANDSHAKE_TIMEOUT_MS) },
+    ): AdbShell = connect(endpoint, identity, tls, AdbShellLimits(), connect)
+
+    internal fun connect(
+        endpoint: AdbEndpoint,
+        identity: AdbIdentity,
+        tls: AdbTls,
+        limits: AdbShellLimits,
+        connect: (AdbEndpoint) -> Socket,
     ): AdbShell {
         val socket = connect(endpoint)
         var connection: AdbTlsConnection? = null
@@ -128,10 +148,10 @@ object AdbConnector {
             }
             if (cnxn.arg1 <= 0) throw IOException("adb: bad max payload")
             val maxPayload = minOf(AdbWire.MAX_PAYLOAD, cnxn.arg1)
-            return AdbTlsShell(socket, tlsConnection, input, maxPayload)
+            return AdbTlsShell(socket, tlsConnection, input, maxPayload, limits)
         } catch (e: Throwable) {
-            try { connection?.close() } catch (_: IOException) {}
-            try { socket.close() } catch (_: IOException) {}
+            closeQuietly(connection)
+            closeQuietly(socket)
             throw e
         }
     }
@@ -143,6 +163,7 @@ internal class AdbTlsShell(
     private val connection: AdbTlsConnection,
     private val input: DataInputStream,
     internal val maxPayload: Int,
+    private val limits: AdbShellLimits = AdbShellLimits(),
 ) : AdbShell {
     private val output = connection.output
     private val closed = AtomicBoolean(false)
@@ -150,12 +171,16 @@ internal class AdbTlsShell(
 
     private class Stream(val localId: Int, val remoteId: Int, limit: Int) {
         val out = LimitedBuffer(limit)
+        var received = 0L
         var closed = false
     }
 
+    // Per command: every message resets the read timeout, so only this bounds a device that never stops.
+    private var deadline = 0L
+
     @Synchronized
     override fun exec(command: String, limitBytes: Int): String = guarded {
-        val stream = open(command, limitBytes)
+        val stream = open(command, limitBytes, limits.execDeadlineMs)
         while (!stream.closed) receive(stream)
         stream.out.text()
     }
@@ -164,7 +189,7 @@ internal class AdbTlsShell(
     override fun execWithInput(command: String, source: InputStream, size: Long, onSent: (Long) -> Unit): String =
         guarded {
             require(size >= 0)
-            val stream = open(command, AdbShell.DEFAULT_OUTPUT_LIMIT)
+            val stream = open(command, AdbShell.DEFAULT_OUTPUT_LIMIT, limits.inputDeadlineMs)
             val chunk = ByteArray(minOf(maxPayload.toLong(), maxOf(size, 1L)).toInt())
             var sent = 0L
             while (sent < size && !stream.closed) {
@@ -185,8 +210,8 @@ internal class AdbTlsShell(
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
-        try { connection.close() } catch (_: IOException) {}
-        try { socket.close() } catch (_: IOException) {}
+        closeQuietly(connection)
+        closeQuietly(socket)
     }
 
     private inline fun <T> guarded(block: () -> T): T {
@@ -200,12 +225,13 @@ internal class AdbTlsShell(
         }
     }
 
-    private fun open(command: String, limitBytes: Int): Stream {
+    private fun open(command: String, limitBytes: Int, deadlineMs: Long): Stream {
         require(command.isNotEmpty() && '\u0000' !in command)
         val localId = nextLocalId++
+        deadline = System.nanoTime() + deadlineMs * 1_000_000L
         AdbWire.write(output, AdbWire.OPEN, localId, 0, "exec:$command\u0000".toByteArray(Charsets.UTF_8))
         while (true) {
-            val m = AdbWire.read(input, maxPayload)
+            val m = readMessage()
             when (m.command) {
                 AdbWire.OKAY -> if (m.arg1 == localId) return Stream(localId, m.arg0, limitBytes)
                 AdbWire.CLSE -> if (m.arg1 == localId) throw AdbStreamRefusedException()
@@ -216,11 +242,13 @@ internal class AdbTlsShell(
 
     /** Handles one message; returns true when it is the device's OKAY for [stream]. */
     private fun receive(stream: Stream): Boolean {
-        val m = AdbWire.read(input, maxPayload)
+        val m = readMessage()
         // Local ids are never reused on a connection, so arg1 alone names the stream.
         val mine = m.arg1 == stream.localId
         when {
             mine && m.command == AdbWire.WRTE -> {
+                stream.received += m.payload.size
+                if (stream.received > limits.maxStreamBytes) throw IOException("adb: too much output")
                 stream.out.write(m.payload)
                 AdbWire.write(output, AdbWire.OKAY, stream.localId, stream.remoteId)
             }
@@ -232,6 +260,14 @@ internal class AdbTlsShell(
             else -> stray(m)
         }
         return false
+    }
+
+    /** One message, waiting no longer than the read timeout or what is left of the command's deadline. */
+    private fun readMessage(): AdbWire.Message {
+        val left = (deadline - System.nanoTime()) / 1_000_000L
+        if (left <= 0L) throw SocketTimeoutException("adb: command deadline")
+        socket.soTimeout = minOf(limits.readTimeoutMs.toLong(), left).toInt()
+        return AdbWire.read(input, maxPayload)
     }
 
     private fun stray(m: AdbWire.Message) {
@@ -250,6 +286,15 @@ internal class AdbTlsShell(
             n += r
         }
         return n
+    }
+}
+
+/** Closes [c], which may be on its way out already; a TLS close can throw more than [IOException]. */
+internal fun closeQuietly(c: Closeable?) {
+    try {
+        c?.close()
+    } catch (_: IOException) {
+    } catch (_: RuntimeException) {
     }
 }
 

@@ -33,7 +33,7 @@ class AndroidAdbTls : AdbTls {
             if (!SSLSockets.isSupportedSocket(tls)) throw IOException("tls: keying material export unsupported")
             return PlatformConnection(tls)
         } catch (e: Throwable) {
-            try { tls.close() } catch (_: IOException) {}
+            closeQuietly(tls)
             throw e
         }
     }
@@ -46,7 +46,8 @@ class AndroidAdbTls : AdbTls {
             SSLSockets.exportKeyingMaterial(socket, label, null, length)
                 ?: throw IOException("tls: no keying material")
 
-        override fun close() = socket.close()
+        // Conscrypt sends close_notify under a network StrictMode guard that throws a RuntimeException on the main thread.
+        override fun close() = closeQuietly(socket)
     }
 
     /** Offers the setup's one certificate whatever the server asks for; adbd checks the key itself. */
@@ -87,11 +88,15 @@ class PlatformTvSetupBackend : TvSetupBackend {
 
     override fun newIdentity(): AdbIdentity = newAdbIdentity(IDENTITY_NAME)
 
-    override fun pair(endpoint: AdbEndpoint, code: String, identity: AdbIdentity): PairOutcome =
-        AdbPairing.pair(endpoint, code, identity, tls)
+    override fun pair(endpoint: AdbEndpoint, code: String, identity: AdbIdentity, onSocket: (Socket) -> Unit): PairOutcome =
+        AdbPairing.pair(endpoint, code, identity, tls) {
+            openAdbSocket(it, AdbPairing.CONNECT_TIMEOUT_MS, AdbPairing.READ_TIMEOUT_MS, onSocket)
+        }
 
-    override fun connect(endpoint: AdbEndpoint, identity: AdbIdentity): AdbShell =
-        AdbConnector.connect(endpoint, identity, tls)
+    override fun connect(endpoint: AdbEndpoint, identity: AdbIdentity, onSocket: (Socket) -> Unit): AdbShell =
+        AdbConnector.connect(endpoint, identity, tls) {
+            openAdbSocket(it, AdbConnector.CONNECT_TIMEOUT_MS, AdbConnector.HANDSHAKE_TIMEOUT_MS, onSocket)
+        }
 
     private companion object {
         /** What the TV lists under paired devices; fixed so it never names this phone or its owner. */

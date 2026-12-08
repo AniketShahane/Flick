@@ -8,6 +8,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -18,7 +19,10 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.Closeable
 import java.io.IOException
+import java.net.Socket
 
 /** The two choices offered before setup starts; both default on. */
 data class TvSetupOptions(val openWhenDone: Boolean = true, val turnOffWhenDone: Boolean = true)
@@ -38,8 +42,11 @@ sealed interface TvSetupPhase {
     data object Choosing : TvSetupPhase
     data object Pairing : TvSetupPhase
 
-    /** Paired; looking for the TV's connect port. [askPort]: the search ran out and the person may type it. */
-    data class WaitingForConnectPort(val askPort: Boolean) : TvSetupPhase
+    /**
+     * Paired; looking for the TV's connect port. [askPort]: the search ran out and the person may
+     * type it. [retry]: connecting failed, so only a typed port is tried, with the same pairing.
+     */
+    data class WaitingForConnectPort(val askPort: Boolean, val retry: TvSetupProblem? = null) : TvSetupPhase
     data object Connecting : TvSetupPhase
     data object Checking : TvSetupPhase
     data class Installing(val sent: Long, val total: Long) : TvSetupPhase
@@ -51,7 +58,9 @@ sealed interface TvSetupPhase {
     data object Opening : TvSetupPhase
     data object TurningOff : TvSetupPhase
     data class Done(val result: TvSetupResult) : TvSetupPhase
-    data class Failed(val problem: TvSetupProblem) : TvSetupPhase
+
+    /** [wirelessDebuggingOn]: setup had connected, so Wireless debugging was left on. */
+    data class Failed(val problem: TvSetupProblem, val wirelessDebuggingOn: Boolean = false) : TvSetupPhase
 }
 
 enum class TvSetupProblem {
@@ -70,6 +79,9 @@ enum class TvSetupProblem {
     /** A TV update from this phone is running. */
     UPDATING,
     CANCELLED,
+
+    /** Nobody answered a question or typed a port in time. */
+    TIMED_OUT,
 }
 
 /** Why typed input was not accepted; nothing starts. */
@@ -78,6 +90,7 @@ enum class TvSetupInputError { CODE, ADDRESS, PORT }
 data class TvSetupState(
     /** Whether the entry may be offered at all: a carried TV build and Android 10 or later. */
     val available: Boolean = false,
+    /** Settings should show the setup screen rather than its own list. */
     val screenOpen: Boolean = false,
     val phase: TvSetupPhase = TvSetupPhase.Choosing,
     /** TVs showing a pairing code right now. */
@@ -139,6 +152,7 @@ internal class TvSetupController(
     private var phase: TvSetupPhase = TvSetupPhase.Choosing
     private var options = TvSetupOptions()
     private var screenOpen = false
+    private var screenShown = false
     private var discovering = false
     private var current: Run? = null
     private var lastRun: Run? = null
@@ -147,16 +161,43 @@ internal class TvSetupController(
     /** One setup's secrets and connection; closed when it ends however it ends. */
     private class Run(val token: Long, val options: TvSetupOptions, val startedAt: Long) {
         @Volatile var identity: AdbIdentity? = null
-        @Volatile var shell: AdbShell? = null
+
+        /** A connection was made, so Wireless debugging stays on if the setup fails from here. */
+        @Volatile var connected = false
         val manualPort = MutableStateFlow<Int?>(null)
         var reinstall: CompletableDeferred<Boolean>? = null
         var job: Job? = null
+        private var ended = false
+        private var socket: Socket? = null
+        private var shell: AdbShell? = null
 
-        fun close() {
-            val open = shell
-            shell = null
+        /** Keeps [raw] closable by a cancel; a run that has ended refuses it. On the io dispatcher. */
+        @Synchronized
+        fun track(raw: Socket) {
+            if (ended) throw IOException("setup ended")
+            socket = raw
+        }
+
+        /** Takes [open] into the run; a run that has ended closes it. On the io dispatcher. */
+        @Synchronized
+        fun adopt(open: AdbShell) {
+            if (ended) {
+                closeQuietly(open)
+                throw IOException("setup ended")
+            }
+            shell = open
+            connected = true
+        }
+
+        /** Ends the run and hands back what is still open, for closing off the main thread. */
+        @Synchronized
+        fun end(): List<Closeable> {
+            ended = true
             identity = null
-            try { open?.close() } catch (_: IOException) {}
+            val open = listOfNotNull(shell, socket)
+            shell = null
+            socket = null
+            return open
         }
     }
 
@@ -174,14 +215,26 @@ internal class TvSetupController(
     /** No cast may start while this is true. */
     fun holdsCasts(): Boolean = current != null
 
-    fun screenOpened() {
+    /** Asks Settings to show the setup screen; discovery waits until it is actually shown. */
+    fun openScreen() {
         screenOpen = true
+        publish()
+    }
+
+    /** The setup screen is on screen. */
+    fun screenShown() {
+        screenOpen = true
+        screenShown = true
         updateDiscovery()
         publish()
     }
 
+    /** The setup screen left, by Back or with Settings. A setup waiting for a retyped port ends with it. */
     fun screenClosed() {
         screenOpen = false
+        screenShown = false
+        val awaitingRetry = (phase as? TvSetupPhase.WaitingForConnectPort)?.retry != null
+        if (current != null && awaitingRetry) cancel()
         if (current == null) phase = TvSetupPhase.Choosing
         updateDiscovery()
         publish()
@@ -284,16 +337,27 @@ internal class TvSetupController(
                 log("broken step=${phaseName(phase)} error=${e.javaClass.simpleName}")
                 TvSetupPhase.Failed(TvSetupProblem.CONNECTION_LOST)
             } finally {
-                run.close()
+                close(run)
             }
             finish(run, end)
         }
     }
 
-    private fun finish(run: Run, end: TvSetupPhase) {
-        run.close()
+    /**
+     * Ends [run]'s connection. Closing a TLS socket writes to the network, which Android
+     * forbids on the main thread, so the close runs on [io] and survives the run's cancel.
+     */
+    private fun close(run: Run) {
+        val open = run.end()
+        if (open.isEmpty()) return
+        scope.launch(io + NonCancellable) { open.forEach(::closeQuietly) }
+    }
+
+    private fun finish(run: Run, outcome: TvSetupPhase) {
+        close(run)
         if (current !== run) return
         current = null
+        val end = if (outcome is TvSetupPhase.Failed && run.connected) outcome.copy(wirelessDebuggingOn = true) else outcome
         phase = end
         log("ended phase=${phaseName(end)} ms=${clock() - run.startedAt}")
         publish()
@@ -309,7 +373,7 @@ internal class TvSetupController(
         code: String,
     ): TvSetupPhase {
         val identity = blocking { network.newIdentity().also { run.identity = it } }
-        when (val paired = blocking { network.pair(pairing, code, identity) }) {
+        when (val paired = blocking { network.pair(pairing, code, identity, run::track) }) {
             PairOutcome.Paired -> log("paired ms=${clock() - run.startedAt}")
             PairOutcome.WrongCode -> return TvSetupPhase.Failed(TvSetupProblem.WRONG_CODE)
             is PairOutcome.Failed -> {
@@ -321,20 +385,54 @@ internal class TvSetupController(
         }
 
         moveTo(run, TvSetupPhase.WaitingForConnectPort(askPort = false))
-        val target = awaitConnectEndpoint(run, pairing.host)
+        var target = withTimeoutOrNull(PORT_WAIT_LIMIT_MS) { awaitConnectEndpoint(run, pairing.host) }
+            ?: return timedOut()
 
-        moveTo(run, TvSetupPhase.Connecting)
-        val shell = try {
-            blocking { network.connect(target, identity).also { run.shell = it } }
-        } catch (e: AdbNotPairedException) {
-            log("connect refused")
-            return TvSetupPhase.Failed(TvSetupProblem.NOT_PAIRED)
-        } catch (e: IOException) {
-            log("connect failed error=${e.javaClass.simpleName}")
-            return TvSetupPhase.Failed(TvSetupProblem.NOT_REACHABLE)
+        // The pairing stays good after a failed connect, so the person retypes the port instead of pairing again.
+        while (true) {
+            moveTo(run, TvSetupPhase.Connecting)
+            val problem = try {
+                val shell = connectPatiently(run, network, target, identity)
+                log("connected ms=${clock() - run.startedAt}")
+                return steps(run, shell, build)
+            } catch (e: ConnectFailure) {
+                e.problem
+            }
+            run.manualPort.value = null
+            moveTo(run, TvSetupPhase.WaitingForConnectPort(askPort = true, retry = problem))
+            val port = withTimeoutOrNull(PORT_WAIT_LIMIT_MS) { run.manualPort.filterNotNull().first() }
+                ?: return timedOut()
+            log("connect port source=manual retry")
+            target = AdbEndpoint(pairing.host, port)
         }
-        log("connected ms=${clock() - run.startedAt}")
-        return steps(run, shell, build)
+    }
+
+    private class ConnectFailure(val problem: TvSetupProblem) : Exception()
+
+    /**
+     * Connects as [identity]. adbd answers the pairing before the framework has stored the key,
+     * so a refusal right after pairing is retried a few times before it counts.
+     */
+    private suspend fun connectPatiently(run: Run, network: TvSetupBackend, target: AdbEndpoint, identity: AdbIdentity): AdbShell {
+        var refusals = 0
+        while (true) {
+            try {
+                return blocking { network.connect(target, identity, run::track).also(run::adopt) }
+            } catch (e: AdbNotPairedException) {
+                refusals++
+                log("connect refused attempt=$refusals")
+                if (refusals > NOT_PAIRED_RETRIES) throw ConnectFailure(TvSetupProblem.NOT_PAIRED)
+                delay(NOT_PAIRED_RETRY_MS)
+            } catch (e: IOException) {
+                log("connect failed error=${e.javaClass.simpleName}")
+                throw ConnectFailure(TvSetupProblem.NOT_REACHABLE)
+            }
+        }
+    }
+
+    private fun timedOut(): TvSetupPhase {
+        log("timed out step=${phaseName(phase)}")
+        return TvSetupPhase.Failed(TvSetupProblem.TIMED_OUT)
     }
 
     /** The TV's connect service on the pairing host, or the port the person types. */
@@ -371,7 +469,7 @@ internal class TvSetupController(
                     val answer = CompletableDeferred<Boolean>()
                     run.reinstall = answer
                     moveTo(run, TvSetupPhase.ConfirmReinstall)
-                    val yes = answer.await()
+                    val yes = withTimeoutOrNull(REINSTALL_ANSWER_LIMIT_MS) { answer.await() } ?: return timedOut()
                     run.reinstall = null
                     log("reinstall answer=${if (yes) "remove" else "keep"}")
                     if (!yes) return TvSetupPhase.Failed(TvSetupProblem.SIGNED_DIFFERENTLY)
@@ -446,9 +544,9 @@ internal class TvSetupController(
         publish()
     }
 
-    /** Discovery runs while the screen is open and while a setup may still need the connect port. */
+    /** Discovery runs while the screen is shown and while a setup may still need the connect port. */
     private fun updateDiscovery() {
-        val want = screenOpen || current != null
+        val want = screenShown || current != null
         if (want == discovering) return
         discovering = want
         if (want) discovery.start() else discovery.stop()
@@ -469,6 +567,15 @@ internal class TvSetupController(
     companion object {
         /** How long to look for the connect service before asking the person for its port. */
         const val CONNECT_PORT_WAIT_MS = 10_000L
+
+        /** How long a setup, which holds casts, waits for a port to be found or typed. */
+        const val PORT_WAIT_LIMIT_MS = 10 * 60_000L
+
+        /** How long a setup, which holds casts and a connection, waits for the reinstall answer. */
+        const val REINSTALL_ANSWER_LIMIT_MS = 5 * 60_000L
+
+        const val NOT_PAIRED_RETRIES = 3
+        const val NOT_PAIRED_RETRY_MS = 700L
 
         private fun phaseName(phase: TvSetupPhase): String = when (phase) {
             TvSetupPhase.Choosing -> "choosing"

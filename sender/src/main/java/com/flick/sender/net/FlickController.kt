@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
+import com.flick.sender.BuildConfig
 import com.flick.sender.CastServerService
 import com.flick.sender.CastTransportCommands
 import com.flick.sender.CastTransportSnapshot
@@ -4159,10 +4160,13 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
     private fun tvWorkBlockedByCast(): Boolean = currentCastId != null || pendingCast != null || castProbeRunning() ||
         reattachCastId != null || reattachJob?.isActive == true || castStartInFlight()
 
-    /** Setting up a TV over Wireless debugging. Hidden when this build carries no TV build. */
+    /**
+     * Setting up a TV over Wireless debugging. Hidden when this build carries no TV build.
+     * Play builds never construct the backend, so R8 drops the adb client and its trust-all TLS.
+     */
     private val tvSetup: TvSetupController = TvSetupController(
         scope = scope,
-        backend = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) PlatformTvSetupBackend() else null,
+        backend = if (BuildConfig.TV_SETUP && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) PlatformTvSetupBackend() else null,
         discovery = NsdAdbDiscovery(appContext),
         phone = object : TvSetupPhone {
             override fun castBusy() = tvWorkBlockedByCast()
@@ -4175,7 +4179,9 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
 
     val tvSetupState: StateFlow<TvSetupState> = tvSetup.state
 
-    fun openTvSetup() = tvSetup.screenOpened()
+    fun openTvSetup() = tvSetup.openScreen()
+
+    fun tvSetupShown() = tvSetup.screenShown()
 
     fun closeTvSetup() = tvSetup.screenClosed()
 
@@ -4207,7 +4213,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         if (tvSetup.holdsCasts()) {
             FlickLog.i("cast", "start refused reason=tv_setup")
             openSettings()
-            tvSetup.screenOpened()
+            tvSetup.openScreen()
             return true
         }
         if (!tvUpdate.holdsCasts()) return false
