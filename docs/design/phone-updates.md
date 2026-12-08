@@ -132,11 +132,11 @@ updates it.
 - **When.** A JobScheduler job every 12 hours (unmetered network, battery not low, persisted;
   rescheduled only when the pending job's shape differs, since rescheduling restarts the
   period); when the Settings section comes on screen or Flick resumes under it, at most once
-  per 10 minutes; and on **Check now**. None runs while a committed install waits for Android
+  per 10 minutes; and on **Check for updates**. None runs while a committed install waits for Android
   (at most 10 minutes: §6).
 - **Downloading.** The job and the panel download only on an unmetered network and only when
   the phone is not busy (§6) and the TV is not using it: control connected, the library link
-  open, or a dial or silent resume running. **Check now** downloads on an unmetered network
+  open, or a dial or silent resume running. **Check for updates** downloads on an unmetered network
   even then. Anything else leaves the build **Available** with a **Download (20 MB)** button,
   so mobile data is spent only on an explicit tap.
 
@@ -155,7 +155,7 @@ every install, from disk (`SelfUpdateVerification.verify`), in order:
 
 A failure deletes the download. A PARSE, PACKAGE, SIGNATURE or VERSION failure also records the
 build's `(versionCode, sha256)` in `flick_selfupdate`, and the job and the panel never download
-those bytes again; **Check now** may retry them. Android then enforces the signature and
+those bytes again; **Check for updates** may retry them. Android then enforces the signature and
 refuses a downgrade on its own.
 
 ## 6. Installing
@@ -166,7 +166,7 @@ refuses a downgrade on its own.
 explicit, mutable `PendingIntent` (mutable so Android can add the status extras). Stale sessions
 of this app are abandoned before a new one is staged.
 
-- **Automatically** (switch **Install updates automatically**, default on): only when
+- **Automatically** (switch **Update this phone automatically**, default on): only when
   "Install unknown apps" is granted, no cast is live, queued, starting or reattaching, no TV
   update or TV setup runs, the TV is not using the phone (§4), and Flick is not in the
   foreground. Otherwise the next job run tries
@@ -211,15 +211,16 @@ key, nothing needs sealing.
 
 ## 8. The person's view
 
-Settings › **Flick updates**: this phone's build, the latest build, one status line (Checking,
-Up to date, a new build is out, Downloading NN%, Ready to install, Installing, "Builds on GitHub
-are signed with a different key than this copy of Flick, so it can't update itself", or
-"Failed:" with the reason), **Check now**, **Download (size)** while a build is available but
-not downloaded, **Update now** when a verified download is ready, the automatic switch, and,
-while "Install unknown apps" is off, **Allow Flick to install updates**, which opens that
-Android page for Flick. Android 11 kills an app when that grant is given (later versions only on
-revoke), so the row is hidden during a cast, TV update or TV setup, on Android 11 also while
-the TV uses the phone, and on Android 11 it says Flick restarts. The grant is read on resume
+Settings › **Updates**, one card shared with the TV's row: **This phone** with one status line
+(the build and "not checked yet" or "Up to date", "Build N is out", Downloading NN%, "Build N is
+ready to install", Installing, "Builds on GitHub are signed with a different key than this copy of
+Flick, so it can't update itself", or "Failed:" with the reason) and under it **Download (size)**
+while a build is available but not downloaded or **Update now** when a verified download is
+ready; while "Install unknown apps" is off, **Allow Flick to install updates**, which opens that
+Android page for Flick; the automatic switch; and **Check for updates**. Android 11 kills an
+app when that grant is given (later versions only on revoke), so the row is hidden during a
+cast, TV update or TV setup, on Android 11 also while the TV uses the phone, and on Android 11
+it says Flick restarts. The grant is read on resume
 and when the section shows, not on every state change.
 
 Outside Flick the person sees at most two notifications, both id 44 on `flick_updates`, each

@@ -309,7 +309,6 @@
 
     <!-- S11 · Advisories. -->
     <string name="advisories_title">Two quick tune-ups</string>
-    <string name="advisories_sub">Optional — but they make zero-buffer a guarantee.</string>
     <string name="advisory_band_title">You\'re on 2.4 GHz Wi-Fi.</string>
     <string name="advisory_band_body">4K peaks can outrun this band. Switch this phone to 5 GHz for zero buffering.</string>
     <string name="advisory_band_primary">Switch network</string>
@@ -321,30 +320,28 @@
          lists. So the copy has to name the extra step — a card that says "Allow" and then
          hands over a list of every app on the phone reads as the button having failed. -->
     <string name="advisory_battery_body">Find Flick in battery settings and choose Don\'t optimise. Android won\'t pause your stream.</string>
-    <string name="settings_video_names_title">Readable video names</string>
-    <string name="settings_video_names_summary">Tidy up release names and hide file extensions. Display only — your files are never renamed.</string>
+    <string name="advisory_battery_body_tv">Find Flick in battery settings and choose Don\'t optimise. Android won\'t pause your casts, and your TV can wake Flick.</string>
+    <string name="settings_video_names_title">Readable names</string>
+    <string name="settings_video_names_summary">Tidy release names. Your files are never renamed.</string>
     <string name="settings_video_names_a11y">%1$s. %2$s</string>
     <string name="settings_video_names_on">On</string>
     <string name="settings_video_names_off">Off</string>
     <!-- Says what leaves the phone, because this is the one setting that sends anything about
          the user's files off it. The notice is TMDB's required wording, verbatim. -->
     <string name="settings_film_posters_title">Film posters</string>
-    <string name="settings_film_posters_summary">Show each film\'s real poster and synopsis. Only the title, year and season number from its name are sent to TMDB — never the file.</string>
+    <string name="settings_film_posters_summary">Posters and synopses from TMDB. Only names are looked up, never files.</string>
     <string name="settings_film_posters_tmdb">TMDB</string>
     <string name="settings_film_posters_notice">This product uses the TMDB API but is not endorsed or certified by TMDB.</string>
-    <string name="settings_tv_library_title">Show my library on my TV</string>
-    <string name="settings_tv_library_summary">Browse and play this phone\'s videos from your TV while the two are connected.</string>
-    <string name="settings_tv_library_wake">Your TV can wake Flick when you open it. For that, set Flick\'s battery use to Unrestricted (on Samsung, also add Flick to Never sleeping apps).</string>
+    <string name="settings_tv_library_title">Library on TV</string>
+    <string name="settings_tv_library_summary">Browse and play this phone\'s videos from the TV.</string>
+    <!-- Shown only on Samsung phones: "Never sleeping apps" is Samsung's own list, apart from
+         Android's battery optimisation, and Android cannot report whether Flick is on it. -->
+    <string name="settings_tv_library_samsung">On Samsung, also add Flick to Never sleeping apps so your TV can wake it.</string>
     <string name="settings_tv_connect_title">When your TV opens Flick</string>
     <string name="settings_tv_connect_ask">Ask me first</string>
     <string name="settings_tv_connect_auto">Automatic</string>
     <string name="settings_tv_connect_a11y">%1$s: %2$s</string>
     <!-- Flick on your TV (update contract §9): the phone hands the TV the TV build it carries. -->
-    <string name="tv_update_title">Flick on your TV</string>
-    <string name="tv_update_summary">This phone carries the matching Flick for your TV and can update it over Wi-Fi.</string>
-    <string name="tv_update_tv_build">TV: build %1$d</string>
-    <string name="tv_update_tv_unknown">TV: not checked yet</string>
-    <string name="tv_update_carried_build">This phone carries: build %1$d</string>
     <string name="tv_update_action">Update TV</string>
     <string name="tv_update_cancel">Cancel</string>
     <string name="tv_update_not_connected">Connect to your TV to check its Flick.</string>
@@ -362,6 +359,12 @@
     <string name="tv_update_restarting">Installed. Flick is restarting on your TV…</string>
     <string name="tv_update_reopen">Flick hasn\'t come back on your TV since the update. Open Flick on your TV to finish. If you use Open when you cast, this also turns it back on.</string>
     <string name="tv_update_done">Your TV now has build %1$d.</string>
+    <!-- Settings > Updates rows: one per app, each with a one-line status. -->
+    <string name="update_row_phone">This phone</string>
+    <string name="update_row_tv">Your TV</string>
+    <string name="update_up_to_date_build">Up to date · build %1$d</string>
+    <!-- %1$d is the build this phone carries for the TV, %2$d the one the TV runs. -->
+    <string name="tv_update_ready_builds">Build %1$d ready · your TV has %2$d</string>
     <string name="tv_update_refused_busy">Your TV is playing something. Try again after the film.</string>
     <string name="tv_update_refused_not_newer">Your TV already has this build or a newer one.</string>
     <string name="tv_update_refused_install_blocked">Your TV needs one switch: on the TV, press OK on \'Allow Flick to install its updates\'.</string>
@@ -383,12 +386,10 @@
     <string name="tv_update_failed_unfinished">Your TV didn\'t finish installing. Try again.</string>
     <!-- Flick updates (phone-updates.md): this phone updating itself from GitHub Releases.
          "Install unknown apps" is Android's own name for the permission. -->
-    <string name="self_update_title">Flick updates</string>
-    <string name="self_update_summary">New builds of Flick for this phone, from the project\'s GitHub releases.</string>
-    <string name="self_update_installed">This phone: build %1$d</string>
-    <string name="self_update_latest">Latest: build %1$d</string>
-    <string name="self_update_latest_unknown">Latest: not checked yet</string>
     <string name="self_update_checking">Checking for updates…</string>
+    <string name="self_update_not_checked">Build %1$d · not checked yet</string>
+    <string name="self_update_available_build">Build %1$d is out. It downloads by itself on Wi-Fi while your TV isn\'t using this phone.</string>
+    <string name="self_update_ready_build">Build %1$d is ready to install.</string>
     <string name="self_update_up_to_date">Up to date.</string>
     <string name="self_update_available">A new build is out. It downloads by itself on Wi-Fi while your TV isn\'t using this phone.</string>
     <string name="self_update_signed_differently">Builds on GitHub are signed with a different key than this copy of Flick, so it can\'t update itself.</string>
@@ -411,10 +412,10 @@
     <string name="self_update_failed_signature">Failed: the download isn\'t signed like this Flick.</string>
     <string name="self_update_failed_version">Failed: the download isn\'t newer than this Flick.</string>
     <string name="self_update_failed_install">Failed: Android didn\'t install the update.</string>
-    <string name="self_update_check_now">Check now</string>
+    <string name="self_update_check_now">Check for updates</string>
     <string name="self_update_update_now">Update now</string>
-    <string name="self_update_auto_title">Install updates automatically</string>
-    <string name="self_update_auto_summary">While Flick isn\'t open and your TV isn\'t using this phone.</string>
+    <string name="self_update_auto_title">Update this phone automatically</string>
+    <string name="self_update_auto_summary">While Flick is closed and the TV isn\'t using it.</string>
     <string name="self_update_allow_title">Allow Flick to install updates</string>
     <string name="self_update_allow_summary">Turn on Install unknown apps for Flick.</string>
     <string name="self_update_allow_restarts">Android restarts Flick once you allow this.</string>
@@ -533,8 +534,6 @@
     <string name="advisory_battery_secondary">Later</string>
     <!-- Plural rather than "Both": a third card can now stand here, and a footer that
          counts wrong is the one line on this screen nobody would forgive. -->
-    <string name="advisories_footer">They\'re one-time. Flick never asks twice.</string>
-    <string name="advisories_alltuned">You\'re all tuned up.</string>
     <!-- In-app diagnostics log (the phone-side channel; adb logcat is not available to users). -->
     <string name="diagnostics_title">Diagnostics</string>
     <string name="diagnostics_sub">The last 200 lines Flick recorded on this phone. Nothing secret is logged.</string>
@@ -876,7 +875,13 @@
          a prompt is definitely on screen. -->
     <string name="pair_confirm_wait">Look at your TV — confirm this phone there.</string>
 
-    <string name="settings_heading">Signal\n&amp; setup.</string>
+    <string name="settings_heading">Settings</string>
+    <!-- Settings group titles; each names one card of rows. -->
+    <string name="settings_group_library">Library</string>
+    <string name="settings_group_tv">Your TV</string>
+    <string name="settings_group_updates">Updates</string>
+    <string name="settings_group_about">About</string>
+    <string name="settings_diagnostics_summary">Flick\'s recent log, for troubleshooting.</string>
 
     <!-- Optional one-time tips appear only when every hosted checkout URL is configured. -->
     <string name="support_sheet_title">Keep Flick moving.</string>
@@ -900,7 +905,6 @@
     <!-- Appearance. "Match system" is the default because following the platform is what
          a user who has never opened this row already expects. -->
     <string name="settings_appearance_title">Appearance</string>
-    <string name="settings_appearance_summary">How Flick looks on this phone</string>
     <string name="settings_theme_system">Match system</string>
     <string name="settings_theme_light">Light</string>
     <string name="settings_theme_dark">Dark</string>
@@ -908,9 +912,8 @@
     <!-- Now Playing, Connecting and the quality sheet are dark by design, not by
          preference — a light chrome around a film competes with the film. Said here so a
          viewer who picks Light and then opens the remote reads it as intent, not a bug. -->
-    <string name="settings_theme_note">The remote and connecting screens stay dark either way, so nothing competes with your film.</string>
+    <string name="settings_theme_note">The remote and connecting screens always stay dark.</string>
     <!-- Singular of advisories_footer, for the one-card state. -->
-    <string name="advisories_footer_one">It\'s one-time. Flick never asks twice.</string>
     <!-- MediaAccess.NONE: the gallery is not empty, Flick has simply not been let into it. -->
     <string name="empty_locked_title">Flick can\'t see your videos yet</string>
     <string name="empty_locked_body">Allow access and your videos show up here. Nothing is uploaded — it all stays on your Wi-Fi.</string>

@@ -1,5 +1,6 @@
 package com.flick.sender.ui.screens
 
+import android.os.Build
 import androidx.annotation.StringRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -27,9 +28,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ButtonGroup
 import androidx.compose.material3.ButtonGroupDefaults
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -47,12 +46,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.flick.sender.BuildConfig
 import com.flick.sender.R
 import com.flick.sender.library.TvConnectMode
@@ -64,8 +63,6 @@ import com.flick.sender.ui.theme.FlickIcons
 import com.flick.sender.ui.theme.FlickText
 import com.flick.sender.ui.theme.FlickCorners
 import com.flick.sender.ui.theme.LocalFlickColors
-import com.flick.sender.ui.theme.PillMorphShape
-import com.flick.sender.ui.theme.PressedPillShape
 import com.flick.sender.ui.theme.Spark
 import com.flick.sender.ui.theme.ThemePreference
 import com.flick.sender.ui.theme.flickRipple
@@ -98,6 +95,7 @@ fun PhoneSettingsScreen(
     val tvConnectMode by controller.tvConnectMode.collectAsState()
     val tvUpdate by controller.tvUpdateState.collectAsState()
     val tvSetup by controller.tvSetupState.collectAsState()
+    val selfUpdate = if (BuildConfig.SELF_UPDATE) controller.selfUpdate else null
 
     // Contract §9: the TV's build is read when this panel opens, and again after each
     // control authentication while it stays open.
@@ -139,6 +137,12 @@ fun PhoneSettingsScreen(
         return
     }
 
+    val selfUpdateState = selfUpdate?.state?.collectAsState()?.value
+    if (selfUpdate != null) SelfUpdateResumeWatcher(selfUpdate)
+    // Samsung puts apps to sleep on its own list, apart from Android's battery optimisation.
+    val samsung = remember { Build.MANUFACTURER.equals("samsung", ignoreCase = true) }
+    val tvRowsShown = !tvUpdate.hidden
+
     Column(
         Modifier
             .fillMaxSize()
@@ -147,82 +151,84 @@ fun PhoneSettingsScreen(
             .navigationBarsPadding()
             .verticalScroll(rememberScrollState())
             .padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = bottomClearance),
-        verticalArrangement = Arrangement.spacedBy(22.dp),
+        verticalArrangement = Arrangement.spacedBy(24.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.Top,
-        ) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text(
-                    text = stringResource(R.string.settings_heading),
-                    style = FlickText.displayLarge.copy(color = colors.onSurface),
-                )
-                Text(
-                    text = stringResource(R.string.advisories_sub),
-                    style = FlickText.bodyMedium.copy(color = colors.onSurfaceDim),
-                )
-            }
-            FilledTonalButton(
-                onClick = { controller.toggleDiagnostics(true) },
-                shapes = ButtonDefaults.shapes(shape = PillMorphShape, pressedShape = PressedPillShape),
-                colors = ButtonDefaults.filledTonalButtonColors(
-                    containerColor = colors.primaryContainer,
-                    contentColor = colors.onPrimaryContainer,
-                ),
-                contentPadding = PaddingValues(horizontal = 15.dp, vertical = 15.dp),
-                modifier = Modifier.heightIn(min = 48.dp),
-            ) {
-                Text(text = stringResource(R.string.diagnostics_title), style = FlickText.labelMedium)
-            }
-        }
-        // One node, not a run of siblings: the advisories carry their own spacing between
-        // the cards, and this screen's 22 dp rhythm must not be inserted between them.
+        Text(
+            text = stringResource(R.string.settings_heading),
+            style = FlickText.displayLarge.copy(color = colors.onSurface),
+            modifier = Modifier.semantics { heading() },
+        )
         Advisories(
             batteryExempt = batteryExempt,
             notificationsGranted = notificationsGranted,
+            tvLibraryEnabled = tvLibrary,
             onOpenWifiSettings = onOpenWifiSettings,
             onRequestBatteryExemption = onRequestBatteryExemption,
             onOpenNotificationSettings = onOpenNotificationSettings,
         )
-        VideoNamesSection(
-            simplified = simplifiedVideoNames,
-            onSelect = controller::selectSimplifiedVideoNames,
-        )
-        if (FilmPosters.available) {
-            FilmPostersSection(enabled = filmPosters, onSelect = controller::selectFilmPosters)
+        SettingsGroup(title = stringResource(R.string.settings_group_library)) {
+            row("names") {
+                VideoNamesSection(simplified = simplifiedVideoNames, onSelect = controller::selectSimplifiedVideoNames)
+            }
+            if (FilmPosters.available) {
+                row("posters") { FilmPostersSection(enabled = filmPosters, onSelect = controller::selectFilmPosters) }
+            }
         }
-        TvLibrarySection(
-            enabled = tvLibrary,
-            onSelect = controller::selectTvLibrary,
-            connectMode = tvConnectMode,
-            onSelectConnectMode = controller::selectTvConnectMode,
-            batteryExempt = batteryExempt,
-            onRequestBatteryExemption = onRequestBatteryExemption,
-        )
-        if (!tvUpdate.hidden) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                TvUpdateSection(
-                    state = tvUpdate,
-                    onUpdate = controller::updateTv,
-                    onCancel = controller::cancelTvUpdate,
-                    onOpenSetup = if (tvSetup.available) controller::openTvSetup else null,
+        SettingsGroup(title = stringResource(R.string.settings_group_tv)) {
+            row("library") {
+                TvLibrarySection(
+                    enabled = tvLibrary,
+                    onSelect = controller::selectTvLibrary,
+                    connectMode = tvConnectMode,
+                    onSelectConnectMode = controller::selectTvConnectMode,
+                    showSamsungNote = samsung,
                 )
-                if (tvSetup.available) {
-                    TvSetupEntry(running = tvSetup.running, onOpen = controller::openTvSetup)
+            }
+            if (tvRowsShown && tvSetup.available) {
+                row("setup") {
+                    SettingsNavRow(
+                        title = stringResource(R.string.tv_setup_entry_title),
+                        summary = stringResource(
+                            if (tvSetup.running) R.string.tv_setup_entry_running else R.string.tv_setup_entry_summary,
+                        ),
+                        onClick = controller::openTvSetup,
+                    )
                 }
             }
         }
-        if (BuildConfig.SELF_UPDATE) {
-            controller.selfUpdate?.let { SelfUpdateSection(it) }
+        SettingsGroup(title = stringResource(R.string.settings_group_updates)) {
+            if (selfUpdate != null && selfUpdateState != null) {
+                row("phone") { PhoneUpdateRow(selfUpdateState, selfUpdate) }
+                if (installPermissionRowShown(selfUpdateState)) row("allow") { InstallPermissionRow() }
+            }
+            if (tvRowsShown) {
+                row("tv") {
+                    TvUpdateSection(
+                        state = tvUpdate,
+                        onUpdate = controller::updateTv,
+                        onCancel = controller::cancelTvUpdate,
+                        onOpenSetup = if (tvSetup.available) controller::openTvSetup else null,
+                    )
+                }
+            }
+            if (selfUpdate != null && selfUpdateState != null) {
+                row("auto") { AutoInstallRow(selfUpdateState, selfUpdate) }
+                row("check") { CheckForUpdatesRow(selfUpdateState, selfUpdate) }
+            }
         }
         AppearanceSection(preference = themePreference, onSelect = onSelectTheme)
         if (supportAvailable) {
             SupportFlickSection(onOpen = onOpenSupport)
+        }
+        SettingsGroup(title = stringResource(R.string.settings_group_about)) {
+            row("diagnostics") {
+                SettingsNavRow(
+                    title = stringResource(R.string.diagnostics_title),
+                    summary = stringResource(R.string.settings_diagnostics_summary),
+                    onClick = { controller.toggleDiagnostics(true) },
+                )
+            }
+            if (FilmPosters.available) row("tmdb") { TmdbCredit() }
         }
     }
 }
@@ -348,73 +354,78 @@ internal fun VideoNamesSection(simplified: Boolean, onSelect: (Boolean) -> Unit)
         summary = stringResource(R.string.settings_video_names_summary),
         checked = simplified,
         onSelect = onSelect,
+        modifier = Modifier.settingsRow(),
+    )
+}
+
+@Composable
+internal fun FilmPostersSection(enabled: Boolean, onSelect: (Boolean) -> Unit) {
+    SwitchRow(
+        title = stringResource(R.string.settings_film_posters_title),
+        summary = stringResource(R.string.settings_film_posters_summary),
+        checked = enabled,
+        onSelect = onSelect,
+        modifier = Modifier.settingsRow(),
     )
 }
 
 /**
- * The TMDB credit sits under the switch rather than on a credits page this app does not
- * have: TMDB's terms ask for their logo and notice wherever the app names its sources, and
- * this row is the only place Flick does.
+ * TMDB's terms ask for their logo and this notice in the app's About or Credits section,
+ * which in Flick is the foot of Settings.
  */
 @Composable
-internal fun FilmPostersSection(enabled: Boolean, onSelect: (Boolean) -> Unit) {
+private fun TmdbCredit() {
     val colors = LocalFlickColors.current
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        SwitchRow(
-            title = stringResource(R.string.settings_film_posters_title),
-            summary = stringResource(R.string.settings_film_posters_summary),
-            checked = enabled,
-            onSelect = onSelect,
+    Row(
+        modifier = Modifier.fillMaxWidth().settingsRow(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Image(
+            painter = painterResource(R.drawable.tmdb_logo),
+            contentDescription = stringResource(R.string.settings_film_posters_tmdb),
+            modifier = Modifier.height(12.dp),
         )
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Image(
-                painter = painterResource(R.drawable.tmdb_logo),
-                contentDescription = stringResource(R.string.settings_film_posters_tmdb),
-                modifier = Modifier.height(12.dp),
-            )
-            Spacer(Modifier.width(10.dp))
-            Text(
-                text = stringResource(R.string.settings_film_posters_notice),
-                style = FlickText.bodyMedium.copy(fontSize = 11.sp, color = colors.onSurfaceDim),
-            )
-        }
+        Spacer(Modifier.width(12.dp))
+        Text(
+            text = stringResource(R.string.settings_film_posters_notice),
+            style = FlickText.bodySmall.copy(color = colors.onSurfaceDim),
+        )
     }
 }
 
+/**
+ * The battery side of the TV waking Flick lives in the battery advisory, which names it while
+ * this switch is on. [showSamsungNote] adds the step Samsung needs on top of that, which
+ * Android cannot report and so cannot be asked about only when it is missing.
+ */
 @Composable
 internal fun TvLibrarySection(
     enabled: Boolean,
     onSelect: (Boolean) -> Unit,
     connectMode: TvConnectMode,
     onSelectConnectMode: (TvConnectMode) -> Unit,
-    batteryExempt: Boolean,
-    onRequestBatteryExemption: () -> Unit,
+    showSamsungNote: Boolean,
 ) {
     val colors = LocalFlickColors.current
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column {
         SwitchRow(
             title = stringResource(R.string.settings_tv_library_title),
             summary = stringResource(R.string.settings_tv_library_summary),
             checked = enabled,
             onSelect = onSelect,
+            modifier = Modifier.settingsRow(),
         )
         if (enabled) {
-            ConnectModeChoice(selected = connectMode, onSelect = onSelectConnectMode)
-            Text(
-                text = stringResource(R.string.settings_tv_library_wake),
-                style = FlickText.bodyMedium.copy(color = colors.onSurfaceDim),
-            )
-            if (!batteryExempt) {
-                FilledTonalButton(
-                    onClick = onRequestBatteryExemption,
-                    shapes = ButtonDefaults.shapes(shape = PillMorphShape, pressedShape = PressedPillShape),
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = colors.primaryContainer,
-                        contentColor = colors.onPrimaryContainer,
-                    ),
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Text(text = stringResource(R.string.advisory_battery_primary), style = FlickText.labelMedium)
+            Column(
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                ConnectModeChoice(selected = connectMode, onSelect = onSelectConnectMode)
+                if (showSamsungNote) {
+                    Text(
+                        text = stringResource(R.string.settings_tv_library_samsung),
+                        style = FlickText.bodySmall.copy(color = colors.onSurfaceDim),
+                    )
                 }
             }
         }
@@ -422,7 +433,13 @@ internal fun TvLibrarySection(
 }
 
 @Composable
-internal fun SwitchRow(title: String, summary: String, checked: Boolean, onSelect: (Boolean) -> Unit) {
+internal fun SwitchRow(
+    title: String,
+    summary: String,
+    checked: Boolean,
+    onSelect: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val colors = LocalFlickColors.current
     val spoken = stringResource(R.string.settings_video_names_a11y, title, summary)
     val state = stringResource(
@@ -439,7 +456,9 @@ internal fun SwitchRow(title: String, summary: String, checked: Boolean, onSelec
                 value = checked,
                 role = Role.Switch,
                 onValueChange = onSelect,
-            ),
+            )
+            // After the toggle, so padding a caller adds stays inside the touch target.
+            .then(modifier),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(
@@ -462,12 +481,8 @@ internal fun SwitchRow(title: String, summary: String, checked: Boolean, onSelec
 }
 
 /**
- * Below the advisories, not above them: the line under the heading is a claim about the
- * cards, and each of those names a condition that is costing the user quality right now.
- * Appearance answers nothing and blocks nothing, so it takes the seat after them.
- *
- * No container of its own. The advisory cards already carry this screen's one containment
- * gesture, and a second tinted box competing with them would read as a third advisory.
+ * No card of its own: one control needs no rows around it, and the group title above it
+ * already carries the live value for TalkBack.
  */
 @Composable
 private fun AppearanceSection(preference: ThemePreference, onSelect: (ThemePreference) -> Unit) {
@@ -476,18 +491,8 @@ private fun AppearanceSection(preference: ThemePreference, onSelect: (ThemePrefe
     // selected state, but a reader arriving at the section wants the answer once, up
     // front, without walking all three.
     val spoken = stringResource(R.string.settings_theme_a11y, stringResource(labelOf(preference)))
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                text = stringResource(R.string.settings_appearance_title),
-                style = FlickText.titleMedium.copy(color = colors.onSurface),
-                modifier = Modifier.semantics { contentDescription = spoken },
-            )
-            Text(
-                text = stringResource(R.string.settings_appearance_summary),
-                style = FlickText.bodyMedium.copy(color = colors.onSurfaceDim),
-            )
-        }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SettingsGroupTitle(title = stringResource(R.string.settings_appearance_title), spoken = spoken)
         ThemeChoice(selected = preference, onSelect = onSelect)
         // onSurfaceDim rather than the fainter caption ink: this sentence is the only
         // warning a Light user gets that the remote will still be dark, so it has to
@@ -496,6 +501,7 @@ private fun AppearanceSection(preference: ThemePreference, onSelect: (ThemePrefe
         Text(
             text = stringResource(R.string.settings_theme_note),
             style = FlickText.bodySmall.copy(color = colors.onSurfaceDim),
+            modifier = Modifier.padding(horizontal = 4.dp),
         )
     }
 }

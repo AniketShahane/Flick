@@ -1,37 +1,19 @@
 package com.flick.sender.ui.screens
 
 import androidx.annotation.StringRes
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.LinearWavyProgressIndicator
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
 import com.flick.sender.R
-import com.flick.sender.ui.theme.FlickText
-import com.flick.sender.ui.theme.LocalFlickColors
-import com.flick.sender.ui.theme.PillMorphShape
-import com.flick.sender.ui.theme.PressedPillShape
 import com.flick.sender.update.TvUpdatePhase
 import com.flick.sender.update.TvUpdateProblem
 import com.flick.sender.update.TvUpdateState
 import com.flick.sender.update.UpdateRefusal
 
 /**
- * Flick on your TV. Not drawn at all by a build that carries no TV build. [onOpenSetup] is
- * null where this phone cannot set up a TV, and a TV too old for `/update` is then sent to a computer.
+ * The TV's row in Settings > Updates. Not drawn at all by a build that carries no TV build.
+ * [onOpenSetup] is null where this phone cannot set up a TV, and a TV too old for `/update`
+ * is then sent to a computer.
  */
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun TvUpdateSection(
     state: TvUpdateState,
@@ -39,91 +21,45 @@ internal fun TvUpdateSection(
     onCancel: () -> Unit,
     onOpenSetup: (() -> Unit)? = null,
 ) {
-    val carried = state.carried ?: return
-    val colors = LocalFlickColors.current
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                text = stringResource(R.string.tv_update_title),
-                style = FlickText.titleMedium.copy(color = colors.onSurface),
-            )
-            Text(
-                text = stringResource(R.string.tv_update_summary),
-                style = FlickText.bodyMedium.copy(color = colors.onSurfaceDim),
-            )
+    if (state.carried == null) return
+    val phase = state.phase
+    val status = tvUpdateStatus(state, setupAvailable = onOpenSetup != null)?.text()
+    val actions = buildList {
+        if (state.canUpdate) add(UpdateAction(stringResource(R.string.tv_update_action), onUpdate))
+        if (phase == TvUpdatePhase.TvTooOld && onOpenSetup != null) {
+            add(UpdateAction(stringResource(R.string.tv_update_open_setup), onOpenSetup))
         }
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = state.tv?.let { stringResource(R.string.tv_update_tv_build, it.versionCode) }
-                    ?: stringResource(R.string.tv_update_tv_unknown),
-                style = FlickText.bodyMedium.copy(color = colors.onSurface),
-            )
-            Text(
-                text = stringResource(R.string.tv_update_carried_build, carried.versionCode),
-                style = FlickText.bodyMedium.copy(color = colors.onSurface),
-            )
+        if (phase is TvUpdatePhase.Sending || phase == TvUpdatePhase.Offering) {
+            add(UpdateAction(stringResource(R.string.tv_update_cancel), onCancel, filled = false))
         }
-        val phase = state.phase
-        if (phase is TvUpdatePhase.Sending) {
-            val fraction = if (phase.total > 0L) (phase.sent.toDouble() / phase.total).toFloat().coerceIn(0f, 1f) else 0f
-            LinearWavyProgressIndicator(
-                progress = { fraction },
-                color = colors.primary,
-                trackColor = colors.outlineSoft,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Text(
-                text = stringResource(R.string.tv_update_sending, (fraction * 100f).toInt()),
-                style = FlickText.bodyMedium.copy(color = colors.onSurfaceDim),
-            )
-        } else {
-            val message = when (phase) {
-                is TvUpdatePhase.Done -> stringResource(R.string.tv_update_done, phase.build.versionCode)
-                else -> tvUpdateMessage(phase, state.castBlocked, setupAvailable = onOpenSetup != null)?.let { stringResource(it) }
-            }
-            message?.let {
-                Text(text = it, style = FlickText.bodyMedium.copy(color = colors.onSurfaceDim))
-            }
-        }
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (state.canUpdate) {
-                FilledTonalButton(
-                    onClick = onUpdate,
-                    shapes = ButtonDefaults.shapes(shape = PillMorphShape, pressedShape = PressedPillShape),
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = colors.primaryContainer,
-                        contentColor = colors.onPrimaryContainer,
-                    ),
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Text(text = stringResource(R.string.tv_update_action), style = FlickText.labelMedium)
-                }
-            }
-            if (phase == TvUpdatePhase.TvTooOld && onOpenSetup != null) {
-                FilledTonalButton(
-                    onClick = onOpenSetup,
-                    shapes = ButtonDefaults.shapes(shape = PillMorphShape, pressedShape = PressedPillShape),
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = colors.primaryContainer,
-                        contentColor = colors.onPrimaryContainer,
-                    ),
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Text(text = stringResource(R.string.tv_update_open_setup), style = FlickText.labelMedium)
-                }
-            }
-            if (phase is TvUpdatePhase.Sending || phase == TvUpdatePhase.Offering) {
-                TextButton(onClick = onCancel, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text(
-                        text = stringResource(R.string.tv_update_cancel),
-                        style = FlickText.labelMedium.copy(color = colors.primary),
-                    )
-                }
-            }
-        }
+    }
+    UpdateRow(
+        title = stringResource(R.string.update_row_tv),
+        status = status,
+        progress = (phase as? TvUpdatePhase.Sending)?.let(::sendingFraction),
+        actions = actions,
+    )
+}
+
+internal fun sendingFraction(phase: TvUpdatePhase.Sending): Float =
+    if (phase.total > 0L) (phase.sent.toDouble() / phase.total).toFloat().coerceIn(0f, 1f) else 0f
+
+/**
+ * The TV row's one line, or null where there is no row or its phase says nothing. Build numbers
+ * stand in for the generic line wherever the TV's own build is known.
+ */
+internal fun tvUpdateStatus(state: TvUpdateState, setupAvailable: Boolean): StatusLine? {
+    val carried = state.carried ?: return null
+    val phase = state.phase
+    val tvBuild = state.tv?.versionCode
+    return when {
+        phase is TvUpdatePhase.Sending ->
+            StatusLine(R.string.tv_update_sending, listOf((sendingFraction(phase) * 100f).toInt()))
+        phase is TvUpdatePhase.Done -> StatusLine(R.string.tv_update_done, listOf(phase.build.versionCode))
+        phase == TvUpdatePhase.UpToDate && tvBuild != null -> StatusLine(R.string.update_up_to_date_build, listOf(tvBuild))
+        phase == TvUpdatePhase.Available && !state.castBlocked && tvBuild != null ->
+            StatusLine(R.string.tv_update_ready_builds, listOf(carried.versionCode, tvBuild))
+        else -> tvUpdateMessage(phase, state.castBlocked, setupAvailable)?.let { StatusLine(it) }
     }
 }
 
