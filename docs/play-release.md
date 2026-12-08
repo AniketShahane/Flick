@@ -554,7 +554,11 @@ The video file is served from the phone directly to the paired TV over the local
 network. Nothing is uploaded and there is no developer-operated server.
 ```
 
-Publish both release APKs as a GitHub Release and paste the two asset URLs in.
+Publish both release APKs as a GitHub Release and paste the two asset URLs in. Once the
+release workflow is on, every green push to `main` already publishes `build-<n>` with
+`flick-phone.apk` and `flick-tv.apk`; those are non-Play builds (the phone one updates itself
+from later releases), and the newest ten are kept, so link a build that will stay or the
+`releases/latest/download/` form of the asset URL.
 
 ### Tips — no Play billing needed
 
@@ -604,8 +608,11 @@ JAVA_HOME=/opt/homebrew/opt/openjdk@21 ./gradlew -Pflick.store=play :sender:bund
 ```
 
 `-Pflick.store=play` is required: Play forbids an app that updates itself or carries another
-APK, and without it the phone bundle carries the TV build and both declare the install
-permissions of the in-app TV update (see [Updating the TV from the phone](implementation.md#updating-the-tv-from-the-phone)).
+APK, and without it the phone bundle carries the TV build, both declare the install
+permissions of the in-app TV update (see [Updating the TV from the phone](implementation.md#updating-the-tv-from-the-phone)),
+and the phone also updates itself from GitHub Releases (see
+[The phone updating itself](implementation.md#the-phone-updating-itself)). A Play build has
+`BuildConfig.SELF_UPDATE` false and contains none of that code.
 
 ```
 sender/build/outputs/bundle/release/sender-release.aab      (20 MB)

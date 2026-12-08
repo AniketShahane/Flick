@@ -2,7 +2,6 @@ package com.flick.sender.net
 
 import android.content.Context
 import android.content.SharedPreferences
-import com.flick.sender.BuildConfig
 import com.flick.sender.media.FilmDetails
 import com.flick.sender.media.FilmDetailsPolicy
 import com.flick.sender.media.FilmPosterPolicy
@@ -29,7 +28,7 @@ import java.util.concurrent.ConcurrentHashMap
  * on every visit.
  */
 object FilmDetailsStore {
-    private val tmdbKey = BuildConfig.TMDB_API_KEY.trim()
+    private val tmdbKey = ApiKeys.tmdb
 
     val available: Boolean get() = tmdbKey.isNotEmpty()
 

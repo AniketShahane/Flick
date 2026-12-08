@@ -5,7 +5,6 @@ import android.content.SharedPreferences
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
-import com.flick.sender.BuildConfig
 import com.flick.sender.media.FilmArt
 import com.flick.sender.media.FilmPosterPolicy
 import com.flick.sender.media.FilmPosterQuery
@@ -40,7 +39,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * network arrives and [retries] moves.
  */
 object FilmPosters {
-    private val key = BuildConfig.TMDB_API_KEY.trim()
+    private val key = ApiKeys.tmdb
 
     /** No key is the normal state of a clone, and every tile then keeps its own frame. */
     val available: Boolean get() = key.isNotEmpty()

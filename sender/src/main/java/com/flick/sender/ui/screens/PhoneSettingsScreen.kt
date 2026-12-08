@@ -53,6 +53,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.flick.sender.BuildConfig
 import com.flick.sender.R
 import com.flick.sender.library.TvConnectMode
 import com.flick.sender.net.FilmPosters
@@ -210,6 +211,9 @@ fun PhoneSettingsScreen(
                     TvSetupEntry(running = tvSetup.running, onOpen = controller::openTvSetup)
                 }
             }
+        }
+        if (BuildConfig.SELF_UPDATE) {
+            controller.selfUpdate?.let { SelfUpdateSection(it) }
         }
         AppearanceSection(preference = themePreference, onSelect = onSelectTheme)
         if (supportAvailable) {
@@ -413,7 +417,7 @@ internal fun TvLibrarySection(
 }
 
 @Composable
-private fun SwitchRow(title: String, summary: String, checked: Boolean, onSelect: (Boolean) -> Unit) {
+internal fun SwitchRow(title: String, summary: String, checked: Boolean, onSelect: (Boolean) -> Unit) {
     val colors = LocalFlickColors.current
     val spoken = stringResource(R.string.settings_video_names_a11y, title, summary)
     val state = stringResource(

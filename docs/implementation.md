@@ -2084,6 +2084,44 @@ on it, so later versions may only add frame types. This section says where thing
   `outcome=confirm` or `outcome=failed:install`; the new build writes
   `update replaced version=<vc> relaunch=<sent|blocked|skipped>`.
 
+## The phone updating itself
+
+A release phone build that is not a Play build installs newer builds of itself from this
+repository's GitHub releases. The contract and flow are
+[phone-updates.md](design/phone-updates.md); security notes are in SECURITY.md, "Phone
+self-update".
+
+- **Gate.** `BuildConfig.SELF_UPDATE` (sender `build.gradle.kts`): `release` and not
+  `flickPlayStore`. Only those variants merge `src/updates/AndroidManifest.xml`
+  (`REQUEST_INSTALL_PACKAGES`, `UPDATE_PACKAGES_WITHOUT_USER_ACTION`,
+  `SelfUpdateInstallReceiver`, `SelfUpdateJobService`). `BuildConfig.UPDATE_REPO` comes from
+  `-Pflick.updateRepo` (default `AniketShahane/Flick`).
+- **Publishing.** `.github/workflows/release.yml` after a green **Build** push to `main`:
+  `:sender:assembleRelease` signed with the upload key from the `release` environment, signer
+  pinned by `FLICK_RELEASE_SIGNER_SHA256`, TDLS and carried-TV-build checks, then release
+  `build-<versionCode>` with `flick-phone.apk`, `flick-phone.json`
+  (`scripts/release-manifest.py`) and `flick-tv.apk`. Newest ten kept.
+- **Where things live** (`sender/.../selfupdate/`). `ReleaseManifest.kt` parses the manifest
+  and builds the two URLs. `SelfUpdatePolicies.kt` holds the pure rules: download only
+  unmetered unless asked, panel checks at most every 10 minutes, the auto-install conditions,
+  and `SelfUpdateVerification` (hash → parse → package → signer set → version).
+  `SelfUpdateController` is the main-confined state machine, owned by `FlickController` as
+  `selfUpdate` (null outside SELF_UPDATE builds), and fed cast/TV-update/TV-setup changes.
+  `SelfUpdateAndroid.kt` has the Ktor CIO download (redirects followed, https only, 4 KiB
+  manifest cap, streaming SHA-256 into `noBackupFilesDir/selfupdate/`), the
+  `PackageInstaller` session, the status receiver, the confirmation notification (channel
+  `flick_updates`), the 12-hour job and the `flick_selfupdate` preferences (auto switch, the
+  pending build).
+- **Settings.** `ui/screens/SelfUpdateSection.kt`, after **Flick on your TV**. Each resume
+  calls `panelShown()`, which re-reads "Install unknown apps" and checks if due.
+- **API keys.** `net/ApiKeys.kt`: `FlickApplication` calls `ApiKeys.install` first; a non-empty
+  `BuildConfig` key that differs from the stored one is written to `flick_api_keys`; reads
+  prefer the build's key and fall back to the stored one. `FilmPosters`, `FilmDetailsStore`,
+  `TvSeasons` and `OpenSubtitlesKeyStore` read through it. Install the first self-updating
+  build from the Mac once so the keys are stored.
+- **Logs.** Area `selfupdate`: trigger, version codes, sizes, fixed problem names, exception
+  class names, install status codes.
+
 ## Setting up Flick on a new TV
 
 The phone can install Flick TV on a TV that has none (or an older one) over the TV's Wireless

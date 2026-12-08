@@ -186,6 +186,15 @@ val uploadSigning: Map<String, String>? = run {
     }
 }
 
+/**
+ * The GitHub repository phone self-update reads releases from (docs/design/phone-updates.md).
+ * A fork that publishes its own releases sets `-Pflick.updateRepo=owner/name`.
+ */
+val updateRepo: String = providers.gradleProperty("flick.updateRepo").orNull?.trim() ?: "AniketShahane/Flick"
+if (!Regex("[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}").matches(updateRepo)) {
+    throw GradleException("flick.updateRepo must be owner/name, as in github.com/owner/name.")
+}
+
 /** Java string-literal escaping: BuildConfig is generated source, not a resource. */
 fun javaStringLiteral(value: String): String = value
     .replace("\\", "\\\\")
@@ -382,6 +391,18 @@ androidComponents {
         variant.buildConfigFields?.put(
             "TV_SETUP",
             BuildConfigField("boolean", (!playStore).toString(), "Set up Flick on a TV over Wireless debugging"),
+        )
+        // Only a release build outside Play updates itself: debug builds come from a computer,
+        // and Play forbids it. The overlay manifest holds the install permissions and components.
+        val selfUpdate = variant.buildType == "release" && !playStore
+        if (selfUpdate) variant.sources.manifests.addStaticManifestFile("src/updates/AndroidManifest.xml")
+        variant.buildConfigFields?.put(
+            "SELF_UPDATE",
+            BuildConfigField("boolean", selfUpdate.toString(), "Updates itself from GitHub Releases (phone-updates.md)"),
+        )
+        variant.buildConfigFields?.put(
+            "UPDATE_REPO",
+            BuildConfigField("String", "\"${javaStringLiteral(updateRepo)}\"", "owner/name of the release repository"),
         )
         val carried = carriedTvApks[variant.buildType] ?: return@onVariants
         if (playStore) return@onVariants

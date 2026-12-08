@@ -2,7 +2,6 @@ package com.flick.sender.net
 
 import android.content.Context
 import android.net.Uri
-import com.flick.sender.BuildConfig
 import com.flick.sender.media.MovieHash
 import com.flick.sender.media.SubtitleFiles
 import com.flick.sender.util.FlickLog
@@ -34,9 +33,10 @@ import java.io.File
  * The one credential the online subtitle tab runs on.
  *
  * An **API key** identifies the APP — OpenSubtitles calls it an API Consumer key, it is
- * reviewed and approved per app, and the one this build shipped is in `BuildConfig`. It is
- * the only credential this app holds: nothing is read from storage, nothing is written
- * there, and no value from this file ever reaches a log, an exception or a notification.
+ * reviewed and approved per app, and the one this build shipped is in `BuildConfig` (or, for a
+ * keyless build from GitHub Releases, the one an earlier build stored: [ApiKeys]). It is the
+ * only credential this app holds, and no value from this file ever reaches a log, an exception
+ * or a notification.
  *
  * The interface exists so a JVM test can hold the key still without a Context.
  */
@@ -50,7 +50,7 @@ internal class OpenSubtitlesKeyStore : OpenSubtitlesCredentials {
      * honest, expected state of a clone of this repository.
      */
     override fun resolved(): ResolvedApiKey? =
-        OpenSubtitlesWire.resolveKey(userKey = null, bundledKey = BuildConfig.OPENSUBTITLES_API_KEY)
+        OpenSubtitlesWire.resolveKey(userKey = null, bundledKey = ApiKeys.openSubtitles)
 }
 
 /**

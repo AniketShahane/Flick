@@ -217,8 +217,13 @@ class BackupExclusionsTest {
          * that token is the only thing between any other app's Intent and a
          * connection the owner never asked for; restored elsewhere it would be a
          * second install answering to the first one's token.
+         *
+         * `flick_api_keys` holds the TMDB and OpenSubtitles keys a build from the owner's
+         * machine brought, kept for keyless builds from GitHub Releases. App identifiers
+         * rather than anyone's credential, but this repository never publishes them, and a
+         * backup is a copy outside this phone.
          */
-        val SECRET_BEARING = setOf("flick_pairings", "flick_prompt_token")
+        val SECRET_BEARING = setOf("flick_pairings", "flick_prompt_token", "flick_api_keys")
 
         /**
          * Credential stores no code opens any more, whose exclusions stay anyway.
@@ -259,6 +264,9 @@ class BackupExclusionsTest {
          * ride along (or to be excluded for a reason that is not security).
          */
         val CARRIED_DELIBERATELY = mapOf(
+            "flick_selfupdate" to
+                "excluded, but for a non-security reason: the pending update names a file in " +
+                    "this phone's no-backup storage, and the auto-install choice is cheap to make again",
             "flick_appearance" to
                 "a light/dark choice is about the person, not the device: it is deliberately " +
                     "NOT excluded, and this test must never start demanding that it is",

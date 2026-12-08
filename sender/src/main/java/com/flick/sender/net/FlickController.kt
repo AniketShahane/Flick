@@ -82,6 +82,9 @@ import com.flick.sender.model.VideoRotation
 import com.flick.sender.support.SupportCatalog
 import com.flick.sender.support.SupportPromptStore
 import com.flick.sender.update.AssetCarriedTvBuild
+import com.flick.sender.selfupdate.SelfUpdateController
+import com.flick.sender.selfupdate.SelfUpdatePhone
+import com.flick.sender.selfupdate.SelfUpdates
 import com.flick.sender.update.TvUpdateController
 import com.flick.sender.update.TvUpdateLink
 import com.flick.sender.update.TvUpdatePhone
@@ -1943,6 +1946,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
     /** The app came back in front of the viewer; the socket held while it was away may not have survived that. */
     fun onForeground() {
         foreground = true
+        selfUpdate?.refresh()
         tvLibrary.onAppForeground()
         reconcileDiscovery()
         checkHeldLine()
@@ -1978,6 +1982,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
     /** The app left the viewer's sight: discovery runs on only for what still needs it. */
     fun onBackground() {
         foreground = false
+        selfUpdate?.refresh()
         reconcileDiscovery()
         tvLibrary.onAppBackground()
     }
@@ -4205,6 +4210,23 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
     fun resetTvSetup() = tvSetup.reset()
 
     /**
+     * This phone updating itself from GitHub Releases. Null in every build but a non-Play
+     * release, so R8 removes the whole of `selfupdate` from the others.
+     */
+    internal val selfUpdate: SelfUpdateController? = if (BuildConfig.SELF_UPDATE) {
+        SelfUpdates.create(
+            appContext,
+            scope,
+            object : SelfUpdatePhone {
+                override fun busy() = tvWorkBlockedByCast() || tvUpdate.holdsCasts() || tvSetup.holdsCasts()
+                override fun foreground() = this@CastCoordinator.foreground
+            },
+        )
+    } else {
+        null
+    }
+
+    /**
      * Update contract §9: while an update is sent or its outcome awaited this phone starts no
      * cast. The tap lands on Settings, whose update panel says what the TV is doing. TV setup
      * holds casts the same way, from pairing until it ends.
@@ -4231,6 +4253,12 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         scope.launch {
             combine(_castingItem, _castStart, _reattaching) { _, _, _ -> Unit }
                 .collect { tvUpdate.onCastActivity() }
+        }
+        selfUpdate?.let { updater ->
+            scope.launch {
+                combine(_castingItem, _castStart, _reattaching, tvUpdate.state, tvSetup.state) { _, _, _, _, _ -> Unit }
+                    .collect { updater.refresh() }
+            }
         }
     }
 

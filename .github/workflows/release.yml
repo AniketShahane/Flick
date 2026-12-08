@@ -1,0 +1,201 @@
+name: Release
+
+# Publishes each green push to main as a GitHub release the phone updates itself from
+# (docs/design/phone-updates.md). Off, and green, until the signing secrets exist.
+on:
+  workflow_run:
+    workflows: [Build]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Publish phone release
+    if: >-
+      (github.event_name == 'workflow_run' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push') ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # The signing secrets live in this environment, whose deployment branches are main only.
+    environment: release
+    permissions:
+      contents: write
+    env:
+      HEAD_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+    steps:
+      - name: Check for the signing secrets
+        id: gate
+        env:
+          KEYSTORE_B64: ${{ secrets.FLICK_RELEASE_KEYSTORE_B64 }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "::notice title=Releases are off::Phone releases stay off until the FLICK_RELEASE_* signing secrets exist in the release environment."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Build numbers are the commit count (root build.gradle.kts), so a shallow clone would
+      # number every build 1.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        if: steps.gate.outputs.enabled == 'true'
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Skip a build that is already released
+        id: version
+        if: steps.gate.outputs.enabled == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          code=$(git rev-list --count HEAD)
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          if gh release view "build-$code" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 ||
+            [ -n "$(git ls-remote --tags "https://github.com/$GITHUB_REPOSITORY" "refs/tags/build-$code")" ]; then
+            echo "::notice title=Already released::build-$code exists; nothing to publish."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check the expected signer
+        if: steps.gate.outputs.enabled == 'true' && steps.version.outputs.skip == 'false'
+        env:
+          EXPECTED_SIGNER: ${{ vars.FLICK_RELEASE_SIGNER_SHA256 }}
+        run: |
+          if ! printf '%s' "$EXPECTED_SIGNER" | grep -Eq '^[0-9a-f]{64}$'; then
+            echo "::error title=Signer not pinned::Set the repository variable FLICK_RELEASE_SIGNER_SHA256 to the upload certificate's SHA-256 (64 lowercase hex characters). Nothing is published unverified."
+            exit 1
+          fi
+
+      # The system default JDK is too new for this AGP and Gradle pair. No Gradle cache: a
+      # signing build restores nothing another workflow wrote.
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        if: steps.gate.outputs.enabled == 'true' && steps.version.outputs.skip == 'false'
+        with:
+          distribution: temurin
+          java-version: 21
+
+      # The project's 2 GB daemon heap suits one app at a time; the user-home file outranks it.
+      - name: Give Gradle a larger heap
+        if: steps.gate.outputs.enabled == 'true' && steps.version.outputs.skip == 'false'
+        run: |
+          mkdir -p ~/.gradle
+          echo 'org.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8' >> ~/.gradle/gradle.properties
+
+      - name: Decode the upload keystore
+        if: steps.gate.outputs.enabled == 'true' && steps.version.outputs.skip == 'false'
+        env:
+          KEYSTORE_B64: ${{ secrets.FLICK_RELEASE_KEYSTORE_B64 }}
+        run: |
+          umask 077
+          keystore="$RUNNER_TEMP/flick-upload.jks"
+          printf '%s' "$KEYSTORE_B64" | tr -d ' \r\n' | base64 -d > "$keystore"
+          chmod 600 "$keystore"
+          echo "FLICK_UPLOAD_STORE_FILE=$keystore" >> "$GITHUB_ENV"
+
+      # :sender:assembleRelease also builds the release TV APK and carries it. The API keys are
+      # forced empty: GitHub builds never contain them (phone-updates.md §7).
+      - name: Build the release apps
+        if: steps.gate.outputs.enabled == 'true' && steps.version.outputs.skip == 'false'
+        env:
+          FLICK_UPLOAD_STORE_PASSWORD: ${{ secrets.FLICK_RELEASE_STORE_PASSWORD }}
+          FLICK_UPLOAD_KEY_ALIAS: ${{ secrets.FLICK_RELEASE_KEY_ALIAS }}
+          FLICK_UPLOAD_KEY_PASSWORD: ${{ secrets.FLICK_RELEASE_KEY_PASSWORD }}
+          TMDB_API_KEY: ""
+          OPENSUBTITLES_API_KEY: ""
+        run: ./gradlew :sender:assembleRelease --stacktrace
+
+      - name: Verify the APKs
+        id: verify
+        if: steps.gate.outputs.enabled == 'true' && steps.version.outputs.skip == 'false'
+        env:
+          EXPECTED_SIGNER: ${{ vars.FLICK_RELEASE_SIGNER_SHA256 }}
+        run: |
+          set -euo pipefail
+          apk_in() { python3 -c 'import json,os,sys; d=sys.argv[1]; e=json.load(open(os.path.join(d,"output-metadata.json")))["elements"]; assert len(e)==1; print(os.path.join(d,e[0]["outputFile"]))' "$1"; }
+          phone=$(apk_in sender/build/outputs/apk/release)
+          tv=$(apk_in receiver/build/outputs/apk/release)
+          build_tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
+          # Every scheme's signer line ("Signer #1 …" or "V2 Signer: …") must name the pinned certificate.
+          for apk in "$phone" "$tv"; do
+            signers=$("$build_tools/apksigner" verify --print-certs "$apk" |
+              sed -En 's/^.*Signer.* certificate SHA-256 digest: ([0-9a-f]{64})$/\1/p' | sort -u)
+            if [ "$signers" != "$EXPECTED_SIGNER" ]; then
+              echo "::error title=Wrong signer::$(basename "$apk") is not signed by exactly the pinned certificate."
+              exit 1
+            fi
+          done
+          # The string is a framework method reference, so R8 keeps it.
+          tdls=$(unzip -p "$tv" 'classes*.dex' | grep -a -c setTdlsEnabled || true)
+          if [ "$tdls" -eq 0 ]; then
+            echo "::error title=TDLS fix missing::The TV APK does not reference setTdlsEnabled."
+            exit 1
+          fi
+          if ! unzip -p "$phone" assets/flick-tv.apk | cmp -s - "$tv"; then
+            echo "::error title=Carried TV build differs::The phone's assets/flick-tv.apk is not the TV APK."
+            exit 1
+          fi
+          echo "phone=$phone" >> "$GITHUB_OUTPUT"
+          echo "tv=$tv" >> "$GITHUB_OUTPUT"
+
+      - name: Remove the keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/flick-upload.jks"
+
+      - name: Publish the release
+        if: steps.gate.outputs.enabled == 'true' && steps.version.outputs.skip == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CODE: ${{ steps.version.outputs.code }}
+          PHONE_APK: ${{ steps.verify.outputs.phone }}
+          TV_APK: ${{ steps.verify.outputs.tv }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/release"
+          mkdir -p "$out"
+          manifest_code=$(python3 scripts/release-manifest.py "$(dirname "$PHONE_APK")" "$HEAD_SHA" "$out/flick-phone.json")
+          if [ "$manifest_code" != "$CODE" ]; then
+            echo "::error::The APK's versionCode $manifest_code is not the commit count $CODE."
+            exit 1
+          fi
+          cp "$PHONE_APK" "$out/flick-phone.apk"
+          cp "$TV_APK" "$out/flick-tv.apk"
+          # A run for an older commit finishing late must not become the latest release.
+          newest=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName --jq '.[].tagName' |
+            sed -n 's/^build-\([0-9]*\)$/\1/p' | sort -n | tail -n 1)
+          latest=true
+          if [ -n "$newest" ] && [ "$newest" -gt "$CODE" ]; then latest=false; fi
+          printf 'Flick 1.0.%s\n\nCommit %s\n\nThe phone installs flick-phone.apk by itself; flick-tv.apk is the matching TV build it carries.\n' \
+            "$CODE" "$HEAD_SHA" > "$out/notes.md"
+          gh release create "build-$CODE" \
+            "$out/flick-phone.apk" "$out/flick-phone.json" "$out/flick-tv.apk" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$HEAD_SHA" \
+            --title "Flick 1.0.$CODE" \
+            --notes-file "$out/notes.md" \
+            --latest="$latest"
+
+      - name: Keep the newest ten builds
+        if: steps.gate.outputs.enabled == 'true' && steps.version.outputs.skip == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release list --repo "$GITHUB_REPOSITORY" --limit 200 --json tagName --jq '.[].tagName' |
+            sed -n 's/^build-\([0-9]*\)$/\1/p' | sort -rn | tail -n +11 |
+            while read -r old; do
+              gh release delete "build-$old" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes
+            done
