@@ -196,8 +196,8 @@ class WirelessDebuggingInteropTest {
 
     /**
      * Settings keeps its Developer options screen disabled, with a no-op one answering the same
-     * action, until the setting is on and one of its own screens has resumed since. A fresh
-     * emulator image can start with the setting off.
+     * action, until the setting is on and one of its own screens has resumed since. On a fresh
+     * emulator image neither need have happened.
      */
     private fun showDeveloperOptions() {
         var resolved = resolvedDeveloperOptions()
