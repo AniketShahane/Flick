@@ -315,13 +315,14 @@ GPU work per frame was over the 8.3 ms budget, so the costly effects are bounded
 - **No warm is unsized.** The image loader's memory cache is shared with the grid and capped
   (a third of the heap up to 96 MB, 8 MB on low-RAM phones): enough for the 2.5 screens of
   tiles the grid keeps composed — a backdrop tile holds about 1.4 MB — and the detail page over
-  them, so neither evicts the other. A foreground service (a cast, or the TV library's ready
-  mode) keeps the process alive for hours with no screen, and Coil drops decoded art only at
-  `TRIM_MEMORY_BACKGROUND`, which such a process is rarely sent; so `HiddenUiTrimTimer`
-  (`ui/components/ImageMemoryTrim.kt`, driven from `FlickApplication`) clears the memory cache
-  60 s after the last started activity stops (a configuration-change stop does not count) or
-  after `TRIM_MEMORY_UI_HIDDEN` or above, whichever arms first, and any activity start inside
-  the minute cancels it. TMDB art fades in only when it came over the network
+  them, so neither evicts the other. The app never clears it: only Coil's own trims touch it
+  (half at `TRIM_MEMORY_RUNNING_LOW` / `RUNNING_CRITICAL`, all of it at `TRIM_MEMORY_BACKGROUND`
+  and above, nothing at `UI_HIDDEN`). A foreground service (a cast, or the TV library's ready
+  mode) keeps the process alive for hours with no screen, and that is deliberate, because the
+  library must come back already decoded after a film or a locked screen. PR #44 added a timer
+  that cleared the cache a minute after the UI hid; every tile drawn after a return then decoded
+  again, and every film still, which Coil holds in no other cache, faded in again as if it were
+  loading. It was removed. TMDB art fades in only when it came over the network
   (`FetchedArtFade`); read back from disk after an eviction it lands without a fade, so a tile
   scrolled back to never looks as if it were loading again. Decodes run two at a time; the
   soft blur runs one at a time on a dispatcher of its own, so it never queues behind them. The card flip's small poster (w342) is warmed into memory at
