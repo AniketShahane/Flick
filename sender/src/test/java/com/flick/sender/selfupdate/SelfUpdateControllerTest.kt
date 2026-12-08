@@ -713,6 +713,26 @@ class SelfUpdateControllerTest {
         assertEquals(SelfUpdatePhase.Failed(SelfUpdateProblem.INSTALL), r.state.phase)
     }
 
+    @Test fun acceptsRefusesAbandonedSessionsSoTheReceiverShowsNothingForThem() = runTest {
+        val r = readyRig()
+        assertTrue("nothing committed yet", r.controller.accepts(10))
+        r.controller.runScheduled()
+        assertTrue(r.controller.accepts(10))
+        assertTrue("an answer without a session id", r.controller.accepts(-1))
+        assertFalse("another session", r.controller.accepts(99))
+
+        advanceTimeBy(SelfUpdateController.INSTALL_WATCHDOG_MS + 1)
+        runCurrent()
+        assertEquals(listOf(10), r.backend.abandoned)
+        assertFalse("the watchdog abandoned it", r.controller.accepts(10))
+
+        r.controller.updateNow()
+        runCurrent()
+        assertEquals(listOf(10, 11), r.backend.committed)
+        assertTrue(r.controller.accepts(11))
+        assertFalse(r.controller.accepts(10))
+    }
+
     @Test fun theWatchdogLeavesAnAnsweredOrNewerInstallAlone() = runTest {
         val r = readyRig()
         r.controller.runScheduled()
@@ -769,9 +789,34 @@ class SelfUpdateControllerTest {
         assertEquals(1250L, r.store.readyNoticeFor)
     }
 
-    @Test fun otherHoldsPostNoNotice() = runTest {
-        val busy = readyRig { _, _, phone -> phone.busy = true }
-        busy.controller.runScheduled()
+    private fun TestScope.downloadedRig(configure: (FakeBackend, FakeStore, FakePhone) -> Unit): Rig {
+        val r = rig(pending = manifest(1250), configure = configure)
+        r.backend.fetch = ManifestFetch.Found(manifest(1250))
+        return r
+    }
+
+    @Test fun aBusyPhoneWithTheGrantPostsNoNoticeAndInstallsNothing() = runTest {
+        val r = downloadedRig { _, _, phone -> phone.busy = true }
+        assertEquals(SelfUpdatePhase.Ready, r.state.phase)
+        r.controller.runScheduled()
+        assertEquals(SelfUpdatePhase.Ready, r.state.phase)
+        assertTrue(r.backend.staged.isEmpty())
+        assertEquals(0, r.backend.readyNotices)
+        assertNull(r.store.readyNoticeFor)
+    }
+
+    @Test fun aBusyPhoneMissingTheGrantStillPostsTheNoticeBecauseItIsAboutTheGrant() = runTest {
+        val r = downloadedRig { backend, _, phone ->
+            backend.allowed = false
+            phone.busy = true
+        }
+        r.controller.runScheduled()
+        assertTrue(r.backend.staged.isEmpty())
+        assertEquals(1, r.backend.readyNotices)
+        assertEquals(1250L, r.store.readyNoticeFor)
+    }
+
+    @Test fun theSwitchOffOrFlickOpenPostNoNotice() = runTest {
         val off = readyRig { backend, store, _ ->
             backend.allowed = false
             store.autoInstall = false
@@ -782,7 +827,9 @@ class SelfUpdateControllerTest {
             phone.foreground = true
         }
         open.controller.runScheduled()
-        assertEquals(0, busy.backend.readyNotices + off.backend.readyNotices + open.backend.readyNotices)
+        assertEquals(SelfUpdatePhase.Ready, off.state.phase)
+        assertEquals(SelfUpdatePhase.Ready, open.state.phase)
+        assertEquals(0, off.backend.readyNotices + open.backend.readyNotices)
     }
 
     // --- The job's own cancellation ----------------------------------------------------

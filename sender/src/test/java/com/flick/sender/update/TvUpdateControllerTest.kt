@@ -483,6 +483,68 @@ class TvUpdateControllerTest {
     }
 
     @Test
+    fun restartingWithoutControlEverSeenDroppingReadsAsNotConnectedNotReopen() = runTest {
+        val rig = rig()
+        startUpdate(rig)
+        rig.dialer.installAnswer.complete(UpdateOutcome.Restarting)
+        runCurrent()
+        // The endpoint is gone but no drop was ever reported: nothing says the TV restarted.
+        rig.phone.endpoint = null
+        advanceTimeBy(TvUpdateController.RESTART_CONFIRM_MS + 1)
+        runCurrent()
+        assertEquals(TvUpdatePhase.NotConnected, rig.state.phase)
+        assertFalse(rig.state.canUpdate)
+        assertEquals(1, rig.dialer.statusCalls.size)
+
+        rig.phone.endpoint = endpoint
+        rig.controller.onControl(true)
+        runCurrent()
+        assertEquals(TvUpdatePhase.Restarting(1244), rig.state.phase)
+        rig.dialer.statusAnswer.complete(UpdateOutcome.Status(status(1244)))
+        runCurrent()
+        assertEquals(TvUpdatePhase.Done(status(1244)), rig.state.phase)
+    }
+
+    @Test
+    fun aControlDropBeforeTheRestartingAnswerStillCountsForReopen() = runTest {
+        val rig = rig()
+        startUpdate(rig)
+        rig.dialer.events!!(InstallEvent.Installing)
+        rig.phone.endpoint = null
+        rig.controller.onControl(false)
+        rig.dialer.installAnswer.complete(UpdateOutcome.Restarting)
+        runCurrent()
+        advanceTimeBy(TvUpdateController.RESTART_CONFIRM_MS + 1)
+        runCurrent()
+        assertEquals(TvUpdatePhase.ReopenOnTv(1244), rig.state.phase)
+    }
+
+    @Test
+    fun aDropFromAnEarlierAttemptDoesNotCountForReopenNextTime() = runTest {
+        val rig = rig()
+        startUpdate(rig)
+        rig.dialer.events!!(InstallEvent.Installing)
+        rig.controller.onControl(false)
+        rig.dialer.installAnswer.complete(UpdateOutcome.Restarting)
+        runCurrent()
+        rig.controller.onControl(true)
+        runCurrent()
+        rig.dialer.statusAnswer.complete(UpdateOutcome.Status(status(1240)))
+        runCurrent()
+        assertEquals(TvUpdatePhase.Failed(TvUpdateProblem.NOT_INSTALLED), rig.state.phase)
+
+        // A second attempt starts with no drop on record (installAnswer is still Restarting).
+        rig.controller.updateTv()
+        runCurrent()
+        assertEquals(2, rig.dialer.installCalls.size)
+        assertEquals(TvUpdatePhase.Restarting(1244), rig.state.phase)
+        rig.phone.endpoint = null
+        advanceTimeBy(TvUpdateController.RESTART_CONFIRM_MS + 1)
+        runCurrent()
+        assertEquals(TvUpdatePhase.NotConnected, rig.state.phase)
+    }
+
+    @Test
     fun aConfirmationReadCutShortByAControlLossIsStillSettledByATimer() = runTest {
         val rig = rig()
         startUpdate(rig)

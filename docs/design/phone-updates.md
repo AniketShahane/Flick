@@ -132,7 +132,8 @@ updates it.
 - **When.** A JobScheduler job every 12 hours (unmetered network, battery not low, persisted;
   rescheduled only when the pending job's shape differs, since rescheduling restarts the
   period); when the Settings section comes on screen or Flick resumes under it, at most once
-  per 10 minutes; and on **Check now**. None runs while a committed install waits for Android.
+  per 10 minutes; and on **Check now**. None runs while a committed install waits for Android
+  (at most 10 minutes: §6).
 - **Downloading.** The job and the panel download only on an unmetered network and only when
   the phone is not busy (§6) and the TV is not using it: control connected, the library link
   open, or a dial or silent resume running. **Check now** downloads on an unmetered network
@@ -178,6 +179,18 @@ of this app are abandoned before a new one is staged.
 - **Sessions.** Before staging, the controller forgets its committed session and abandons every
   open one; a late failure Android delivers for a session it abandoned is ignored, so it cannot
   turn a running install into "Failed".
+- **Watchdog.** A commit Android leaves unanswered for 10 minutes is abandoned: the phase is
+  "Failed" (install), casts are allowed again, and the download stays for **Update now**. Any
+  later answer for that session is dropped by the status receiver before it shows anything (no
+  confirmation prompt, no "Tap to finish" notification), and the session is abandoned again.
+  Android 8–10 ignore an abandon once a session is committed, so on those versions Android can
+  still install it after the watchdog gave up; that is harmless, since it is the verified build.
+- **"A Flick update is ready".** An automatic install held only because "Install unknown apps" is
+  missing, with Flick not in front, posts one notification per downloaded build on the same
+  channel and id ("A Flick update is ready", "Tap to allow Flick to install it"); a notice Android could not
+  show is tried again at the next run. Its tap opens Flick's Settings, where **Allow Flick to
+  install updates** is (§8); a recreated activity does not act on the tap again. Other holds
+  (switch off, a cast or TV work, Flick open) post nothing.
 - **Android asks for confirmation** (`STATUS_PENDING_USER_ACTION`): with Flick in front its
   prompt is started directly; otherwise a notification on the `flick_updates` channel says
   "Tap to finish updating Flick" (only when notifications are allowed; id 44, below the
@@ -208,6 +221,11 @@ Android page for Flick. Android 11 kills an app when that grant is given (later 
 revoke), so the row is hidden during a cast, TV update or TV setup, on Android 11 also while
 the TV uses the phone, and on Android 11 it says Flick restarts. The grant is read on resume
 and when the section shows, not on every state change.
+
+Outside Flick the person sees at most two notifications, both id 44 on `flick_updates`, each
+replacing the other: "A Flick update is ready" (once per build, while the grant is missing; tap opens
+Settings) and "Tap to finish updating Flick" (Android wants a confirmation). An install Android
+never answers ends as "Failed" after 10 minutes, with **Update now** offered again.
 
 Logs use the area `selfupdate`: version codes, sizes, fixed reasons, exception class names;
 never a path beyond a file name.

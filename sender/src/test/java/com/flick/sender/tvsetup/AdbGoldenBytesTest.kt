@@ -76,6 +76,9 @@ class AdbGoldenBytesTest {
         assertArrayEquals("counter 0", expected0, ours.encrypt(plain0))
         assertArrayEquals("counter 1", expected1, ours.encrypt(plain1))
 
+        // The same instance decrypts from its own counter 0: the directions never share one.
+        assertArrayEquals(plain0, ours.decrypt(expected0))
+
         // The other direction keeps its own sequence from 0.
         val theirs = PairingCipher(keyMaterial)
         assertArrayEquals(plain0, theirs.decrypt(expected0))

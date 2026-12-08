@@ -126,7 +126,19 @@ internal object TvSetupInput {
         TvSetupProblem.WRONG_CODE, TvSetupProblem.PAIRING_FAILED, TvSetupProblem.NOT_PAIRED -> true
         else -> false
     }
+
+    /** What the setup form keeps for **Try again** after [problem]. */
+    fun formAfterRetry(form: TvSetupForm, problem: TvSetupProblem): TvSetupForm =
+        if (retryNeedsNewPairingPort(problem)) form.copy(port = "", chosen = null) else form
 }
+
+/** The setup form's target as typed or chosen; [chosen] is a discovered TV's instance name. */
+internal data class TvSetupForm(
+    val manual: Boolean = false,
+    val host: String = "",
+    val port: String = "",
+    val chosen: String? = null,
+)
 
 /** What setup needs of the rest of the phone. */
 internal interface TvSetupPhone {

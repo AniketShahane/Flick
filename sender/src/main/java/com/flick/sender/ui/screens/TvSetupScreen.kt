@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.flick.sender.R
 import com.flick.sender.tvsetup.DiscoveredAdbService
+import com.flick.sender.tvsetup.TvSetupForm
 import com.flick.sender.tvsetup.TvSetupInput
 import com.flick.sender.tvsetup.TvSetupInputError
 import com.flick.sender.tvsetup.TvSetupPhase
@@ -74,6 +75,14 @@ private class SetupForm {
     var host by mutableStateOf("")
     var port by mutableStateOf("")
     var chosen by mutableStateOf<String?>(null)
+
+    fun retryAfter(problem: TvSetupProblem) {
+        val next = TvSetupInput.formAfterRetry(TvSetupForm(manual, host, port, chosen), problem)
+        manual = next.manual
+        host = next.host
+        port = next.port
+        chosen = next.chosen
+    }
 }
 
 /** Everything the setup screen can ask of the controller. */
@@ -141,10 +150,7 @@ internal fun TvSetupScreen(state: TvSetupState, actions: TvSetupActions, bottomC
                 TvSetupPhase.Choosing -> ChoosingContent(state, form, actions)
                 is TvSetupPhase.Done -> DoneContent(phase.result, actions.onBack)
                 is TvSetupPhase.Failed -> FailedContent(phase) {
-                    if (TvSetupInput.retryNeedsNewPairingPort(phase.problem)) {
-                        form.port = ""
-                        form.chosen = null
-                    }
+                    form.retryAfter(phase.problem)
                     actions.onRetry()
                 }
                 else -> ProgressContent(phase, actions)

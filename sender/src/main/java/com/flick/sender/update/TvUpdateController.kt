@@ -48,9 +48,10 @@ sealed interface TvUpdatePhase {
     data class Restarting(val offered: Int) : TvUpdatePhase
 
     /**
-     * The install ended as a success does (§7) but control v2 has not come back: Android does not
-     * start Flick TV again without "Display over other apps" (§8). The next authentication still
-     * reads the build and settles [offered].
+     * The install ended as a success does (§7) and control v2 was seen dropping, but it has not
+     * come back: Android does not start Flick TV again without "Display over other apps" (§8).
+     * Whether the install took is unknown until the next authentication reads the build and
+     * settles [offered].
      */
     data class ReopenOnTv(val offered: Int) : TvUpdatePhase
     data class Done(val build: TvBuildStatus) : TvUpdatePhase
@@ -144,6 +145,10 @@ internal class TvUpdateController(
 
     // §7: settles Restarting when control v2 never dropped, or never came back.
     private var restartTimer: Job? = null
+
+    // Control v2 dropped once the TV was installing: only then is "open Flick on your TV" the
+    // likely fix. A link that never dropped yet has no endpoint is plain NotConnected.
+    private var controlDroppedSinceInstall = false
     private var cancelWatchdog: Job? = null
 
     // Moves on every dial, so an abandoned one can never land its answer.
@@ -198,6 +203,7 @@ internal class TvUpdateController(
                 tv = null
                 tvFor = null
             }
+            if (phase.afterInstalling()) controlDroppedSinceInstall = true
             if (phase is TvUpdatePhase.Restarting) armRestartTimer()
         }
         publish()
@@ -222,6 +228,7 @@ internal class TvUpdateController(
         cancelAsked = false
         publishedSent = 0L
         awaitingOffered = null
+        controlDroppedSinceInstall = false
         restartTimer?.cancel()
         restartTimer = null
         phase = TvUpdatePhase.Offering
@@ -264,6 +271,9 @@ internal class TvUpdateController(
     }
 
     private fun TvUpdatePhase.cancellable() = this is TvUpdatePhase.Sending || this == TvUpdatePhase.Offering
+
+    private fun TvUpdatePhase.afterInstalling() =
+        this == TvUpdatePhase.Installing || this == TvUpdatePhase.ConfirmOnTv || this is TvUpdatePhase.Restarting
 
     /**
      * Every session ends in an outcome. A CancellationException that is not this job's own
@@ -379,7 +389,8 @@ internal class TvUpdateController(
                 probe()
             } else {
                 // Control is not back: the next authentication settles it (awaitingOffered stays).
-                phase = TvUpdatePhase.ReopenOnTv(awaitingOffered ?: return@launch)
+                val offered = awaitingOffered ?: return@launch
+                phase = if (controlDroppedSinceInstall) TvUpdatePhase.ReopenOnTv(offered) else TvUpdatePhase.NotConnected
                 tv = null
                 tvFor = null
                 publish()

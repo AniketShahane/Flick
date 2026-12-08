@@ -360,7 +360,7 @@
     <string name="tv_update_installing">Your TV is installing the update…</string>
     <string name="tv_update_confirm">On your TV, press Update to finish.</string>
     <string name="tv_update_restarting">Installed. Flick is restarting on your TV…</string>
-    <string name="tv_update_reopen">Your TV took the update, but Flick hasn\'t reopened there. Open Flick on your TV once to finish; that also turns Open when you cast back on.</string>
+    <string name="tv_update_reopen">Flick hasn\'t come back on your TV since the update. Open Flick on your TV to finish. If you use Open when you cast, this also turns it back on.</string>
     <string name="tv_update_done">Your TV now has build %1$d.</string>
     <string name="tv_update_refused_busy">Your TV is playing something. Try again after the film.</string>
     <string name="tv_update_refused_not_newer">Your TV already has this build or a newer one.</string>

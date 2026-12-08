@@ -42,8 +42,10 @@ move as a matched pair.
 - Binary frames: only phone → TV, only after `updAccept` and only until the offered size has
   arrived (§6).
 - An old TV has no `/update` route; the upgrade fails with HTTP 404. The phone then shows that
-  this TV must be updated once from a computer, and does not redial `/update` to that TV until
-  the next control-v2 authentication.
+  this TV must be updated once some other way, pointing to **Set up Flick on a TV** where this
+  phone can run it and to a computer otherwise, and does not redial `/update` to that TV until
+  the next control-v2 authentication. That wording is the phone's own; nothing on the wire
+  changes.
 
 ## 3. Handshake (mutual proof, six-second deadline)
 

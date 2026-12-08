@@ -365,6 +365,11 @@ class SelfUpdateInstallReceiver : BroadcastReceiver() {
         val version = intent.getLongExtra(EXTRA_VERSION, -1L)
         FlickLog.i(AREA, "install status=$status session=$sessionId version=$version")
         val controller = SelfUpdates.controller(context)
+        if (controller != null && !controller.accepts(sessionId)) {
+            // Android 8–10 ignore an abandon after commit, so this one is best effort.
+            if (sessionId >= 0) runCatching { context.packageManager.packageInstaller.abandonSession(sessionId) }
+            return
+        }
         when (status) {
             PackageInstaller.STATUS_SUCCESS -> Unit
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {

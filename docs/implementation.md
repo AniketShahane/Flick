@@ -2019,8 +2019,9 @@ contract is [library-channel.md](design/library-channel.md); this section says w
 
 ## Updating the TV from the phone
 
-The paired phone can install a newer Flick TV over Wi-Fi, so a computer is needed only for the
-first install of a TV build that has the channel. The binding contract is
+The paired phone can install a newer Flick TV over Wi-Fi, so only the first install of a TV build
+that has the channel needs another route: **Set up Flick on a TV** from the phone where it can run,
+a computer otherwise. The binding contract is
 [update-channel.md](design/update-channel.md), and it is **frozen**: every later TV build arrives
 on it, so later versions may only add frame types. This section says where things live.
 
@@ -2079,10 +2080,11 @@ on it, so later versions may only add frame types. This section says where thing
   (answered `busy`). After `updInstalling`, a Close frame means "not installed"; a connection that
   just ends means Flick TV is restarting, and the phone confirms the new build by the
   `versionCode` in `updStatus` at the next authentication, never by Flick being in front. If
-  control v2 dropped and is still not back after 3 minutes (Android does not start Flick TV again
-  without "Display over other apps"), the panel says the TV took the update and asks the person to
-  open Flick there once, which also re-arms "Open when you cast"; that next authentication
-  settles it. The phone waits 10 min 30 s after `updInstalling` (`UpdateExchange.INSTALL_MS`),
+  control v2 was seen dropping after the TV began installing and is still not back after 3 minutes
+  (Android does not start Flick TV again without "Display over other apps"), the panel says Flick
+  hasn't come back on the TV and asks the person to open it there, which also re-arms "Open when
+  you cast" for those who use it; without a seen drop it shows the plain not-connected line.
+  Either way the next authentication settles it. The phone waits 10 min 30 s after `updInstalling` (`UpdateExchange.INSTALL_MS`),
   30 s past the TV's own 10-minute limit, so the TV's Close frame arrives first. A TV without
   `/update` (HTTP 404, read from Ktor's message by `refusedAsNotFound`, pinned by
   `UpgradeRefusalTest`) is sent to **Set up Flick on a TV** where this phone can run it.
@@ -2201,7 +2203,7 @@ Security notes are in SECURITY.md, "TV setup from the phone".
   since the connection drops) → closes the connection and drops the identity.
 - **Retry.** After `WRONG_CODE`, `PAIRING_FAILED` or `NOT_PAIRED` the TV's pairing dialog has to
   be opened again and shows a new code and usually a new port, so **Try again** clears the typed
-  port and the chosen TV (`TvSetupInput.retryNeedsNewPairingPort`); the list shows the TV's fresh
+  port and the chosen TV (`TvSetupInput.formAfterRetry`, by `retryNeedsNewPairingPort`); the list shows the TV's fresh
   mDNS record. The intro says that installing over an existing Flick TV restarts it and stops
   anything playing on it, from any phone (`install -r` kills the process).
 - **Signed differently.** When Android refuses the install as `INSTALL_FAILED_UPDATE_INCOMPATIBLE`,

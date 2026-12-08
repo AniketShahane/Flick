@@ -423,6 +423,22 @@ class TvSetupControllerTest {
     }
 
     @Test
+    fun tryAgainAfterAPairingProblemClearsThePortAndChosenTvAndKeepsTheRest() {
+        val typed = TvSetupForm(manual = true, host = "192.168.1.20", port = "37000", chosen = "adb-tv-1")
+        for (problem in listOf(TvSetupProblem.WRONG_CODE, TvSetupProblem.PAIRING_FAILED, TvSetupProblem.NOT_PAIRED)) {
+            assertEquals(problem.name, typed.copy(port = "", chosen = null), TvSetupInput.formAfterRetry(typed, problem))
+        }
+    }
+
+    @Test
+    fun tryAgainAfterAnyOtherProblemKeepsTheWholeForm() {
+        val typed = TvSetupForm(manual = false, host = "192.168.1.20", port = "37000", chosen = "adb-tv-1")
+        val kept = TvSetupProblem.entries - setOf(TvSetupProblem.WRONG_CODE, TvSetupProblem.PAIRING_FAILED, TvSetupProblem.NOT_PAIRED)
+        assertTrue(kept.isNotEmpty())
+        for (problem in kept) assertEquals(problem.name, typed, TvSetupInput.formAfterRetry(typed, problem))
+    }
+
+    @Test
     fun pairingFailures() = runTest {
         val r = rig()
         r.backend.pairOutcome = PairOutcome.Failed("tls")

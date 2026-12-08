@@ -251,10 +251,17 @@ internal class SelfUpdateController(
         publish()
     }
 
+    /**
+     * Whether an answer for [sessionId] may still reach the person. Abandoning a session can
+     * still bring its own answer in after the watchdog gave up or a newer one was committed.
+     */
+    fun accepts(sessionId: Int): Boolean {
+        if (sessionId in abandonedSessions) return false
+        return committedSession == null || sessionId < 0 || sessionId == committedSession
+    }
+
     fun onInstallEvent(event: SelfInstallEvent) {
-        // Abandoning a session can still bring its own failure in after a newer one was committed.
-        if (event.sessionId in abandonedSessions) return
-        if (committedSession != null && event.sessionId >= 0 && event.sessionId != committedSession) return
+        if (!accepts(event.sessionId)) return
         installWatchdog?.cancel()
         installWatchdog = null
         phase = when (event) {

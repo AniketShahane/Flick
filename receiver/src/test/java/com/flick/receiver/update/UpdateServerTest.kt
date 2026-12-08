@@ -245,13 +245,29 @@ class UpdateServerTest {
 
     @Test fun aTransferPastItsWindowTimesOut() {
         val apk = apk(40_000)
+        val frame = 1_000
         val phone = authenticated(KEY_A)
         phone.offer(apk)
         assertEquals("updAccept", phone.nextType())
-        phone.sendBinary(apk.copyOfRange(0, 16_384))
-        waitUntil { update.ui.value == UpdateUi.Receiving(16_384, apk.size.toLong()) }
-        clock.addAndGet(UpdateTransfer.TOTAL_MS + 1)
-        phone.sendBinary(apk.copyOfRange(16_384, 32_768))
+        phone.sendBinary(apk.copyOfRange(0, frame))
+        waitUntil { update.ui.value == UpdateUi.Receiving(frame.toLong(), apk.size.toLong()) }
+
+        // Never a gap the 15 s rule would stop: only the 180 s window can end this transfer.
+        var elapsed = 1_000L
+        clock.addAndGet(elapsed)
+        var sent = frame
+        while (elapsed <= UpdateTransfer.TOTAL_MS) {
+            phone.sendBinary(apk.copyOfRange(sent, sent + frame))
+            sent += frame
+            waitUntil { update.ui.value == UpdateUi.Receiving(sent.toLong(), apk.size.toLong()) }
+            // The server sizes its real-time wait from this clock right after the frame; moving
+            // the clock first would leave it a 1 ms wait that times out by itself.
+            Thread.sleep(50)
+            clock.addAndGet(UpdateTransfer.GAP_MS - 1)
+            elapsed += UpdateTransfer.GAP_MS - 1
+        }
+        assertTrue(elapsed - (UpdateTransfer.GAP_MS - 1) < UpdateTransfer.TOTAL_MS)
+        phone.sendBinary(apk.copyOfRange(sent, sent + frame))
 
         val failed = phone.nextText()
         assertEquals("updFailed", typeOf(failed))
@@ -291,8 +307,8 @@ class UpdateServerTest {
         phone.offer(apk)
         assertEquals("updAccept", phone.nextType())
         phone.sendBinary(apk.copyOfRange(0, 16_385))
-        // The engine refuses it before the update server reads it, with its own 1009; the
-        // contract's §10 names 1008 for an oversize frame.
+        // The engine refuses it before the update server reads it, with its own 1009, which is
+        // the code contract §10 names for an oversize frame.
         assertEquals(CloseReason.Codes.TOO_BIG.code.toInt(), phone.nextClose())
         assertTrue(installer.staged.isEmpty())
         waitUntil { update.ui.value is UpdateUi.Failed }
