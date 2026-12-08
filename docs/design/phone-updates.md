@@ -166,7 +166,7 @@ refuses a downgrade on its own.
 explicit, mutable `PendingIntent` (mutable so Android can add the status extras). Stale sessions
 of this app are abandoned before a new one is staged.
 
-- **Automatically** (switch **Update this phone automatically**, default on): only when
+- **Automatically** (switch **Auto-update this phone**, default on): only when
   "Install unknown apps" is granted, no cast is live, queued, starting or reattaching, no TV
   update or TV setup runs, the TV is not using the phone (§4), and Flick is not in the
   foreground. Otherwise the next job run tries

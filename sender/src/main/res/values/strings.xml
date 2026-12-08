@@ -414,7 +414,7 @@
     <string name="self_update_failed_install">Failed: Android didn\'t install the update.</string>
     <string name="self_update_check_now">Check for updates</string>
     <string name="self_update_update_now">Update now</string>
-    <string name="self_update_auto_title">Update this phone automatically</string>
+    <string name="self_update_auto_title">Auto-update this phone</string>
     <string name="self_update_auto_summary">While Flick is closed and the TV isn\'t using it.</string>
     <string name="self_update_allow_title">Allow Flick to install updates</string>
     <string name="self_update_allow_summary">Turn on Install unknown apps for Flick.</string>
