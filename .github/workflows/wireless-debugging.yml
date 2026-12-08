@@ -61,9 +61,12 @@ jobs:
           export PATH="$SDK/platform-tools:$PATH"
           yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
           yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" "emulator" "platform-tools" "$IMAGE" > /dev/null || true
-          ls -l /dev/kvm
           "$SDK/emulator/emulator" -accel-check
+          # avdmanager and the emulator disagree about where AVDs live unless both are told.
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           echo no | "$SDK/cmdline-tools/latest/bin/avdmanager" create avd -n flick -k "$IMAGE" -d pixel_6 --force
+          "$SDK/emulator/emulator" -list-avds
           nohup "$SDK/emulator/emulator" -avd flick -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics \
             -gpu swiftshader_indirect -camera-back none -camera-front none > emulator.log 2>&1 &
           EMULATOR=$!

@@ -22,8 +22,9 @@ class PortScanResult(
 /**
  * Finds the TCP ports a TV listens on. Wireless debugging's pairing and connect ports are chosen
  * by the TV's kernel, and the mDNS records that name them do not reach every phone, so setup
- * looks for them itself. A probe is a bare connect and close, which adbd's pairing server and
- * its connect port both shrug off.
+ * looks for them itself. A probe is a bare connect and close. adbd's connect port shrugs that
+ * off; its pairing server counts it as one of the 20 failed connections it allows a pairing
+ * (pairing_server.cpp, kMaxPairingAttempts), so an open port is never probed twice.
  */
 internal object AdbPortScan {
     /** Linux's default local port range first, where both ports almost always are; then the rest. */

@@ -199,6 +199,12 @@ internal class TvSetupController(
     private var lastRun: Run? = null
     private var tokens = 0L
 
+    /**
+     * Where a wrong code last proved a pairing server to be. adbd ends a pairing after 20 failed
+     * connections, and a bare probe is one, so a retry goes straight there instead of searching again.
+     */
+    private var pairingServer: AdbEndpoint? = null
+
     /** One setup's secrets and connection; closed when it ends however it ends. */
     private class Run(val token: Long, val options: TvSetupOptions, val startedAt: Long) {
         @Volatile var identity: AdbIdentity? = null
@@ -427,11 +433,18 @@ internal class TvSetupController(
         var pairedAt: Int? = null
         val pairingTried = HashSet<Int>()
         while (pairedAt == null) {
-            val candidate = nextCandidate(pairingTried, pairingPort, DiscoveredAdbService.Kind.PAIRING, host, search) ?: break
+            val remembered = pairingServer?.takeIf { it.host == host }?.port
+            val candidate = nextCandidate(pairingTried, listOfNotNull(pairingPort, remembered), DiscoveredAdbService.Kind.PAIRING, host, search) ?: break
             pairingTried += candidate.port
-            when (val outcome = blocking { network.pair(AdbEndpoint(host, candidate.port), code, identity, run::track) }) {
+            val target = AdbEndpoint(host, candidate.port)
+            val outcome = blocking { network.pair(target, code, identity, run::track) }
+            if (pairingServer == target) pairingServer = null
+            when (outcome) {
                 PairOutcome.Paired -> pairedAt = candidate.port
-                PairOutcome.WrongCode -> return TvSetupPhase.Failed(TvSetupProblem.WRONG_CODE)
+                PairOutcome.WrongCode -> {
+                    pairingServer = target
+                    return TvSetupPhase.Failed(TvSetupProblem.WRONG_CODE)
+                }
                 is PairOutcome.Failed -> log("pair failed port=${candidate.source} reason=${outcome.reason}${errorText(outcome.cause)}")
             }
         }
@@ -449,7 +462,7 @@ internal class TvSetupController(
         // The pairing server has closed its port; nothing else answers there now.
         val connectTried = hashSetOf(pairedAt)
         while (shell == null) {
-            val candidate = nextCandidate(connectTried, null, DiscoveredAdbService.Kind.CONNECT, host, search) ?: break
+            val candidate = nextCandidate(connectTried, emptyList(), DiscoveredAdbService.Kind.CONNECT, host, search) ?: break
             connectTried += candidate.port
             try {
                 shell = connectPatiently(run, network, AdbEndpoint(host, candidate.port), identity)
@@ -495,7 +508,8 @@ internal class TvSetupController(
     /**
      * [host]'s open ports, looked for from the first time setup has no other port to try until
      * [run] is over. Wireless debugging's two ports are the TV's to choose and its mDNS records
-     * do not reach every phone, so setup can find them itself.
+     * do not reach every phone, so setup can find them itself. Once per setup: each search costs
+     * the TV's pairing server one of its 20 failed connections.
      */
     private inner class PortSearch(private val run: Run, private val network: TvSetupBackend, private val host: String) {
         val open = MutableStateFlow<List<Int>>(emptyList())
@@ -522,20 +536,20 @@ internal class TvSetupController(
     }
 
     /**
-     * The next port to try for [kind] on [host]: the one given, then any discovery names, then
+     * The next port to try for [kind] on [host]: those [given], then any discovery names, then
      * what the search finds, in that order. Waits while the search may still find one; null
      * once it is over and every port has been tried.
      */
     private suspend fun nextCandidate(
         tried: Set<Int>,
-        given: Int?,
+        given: List<Int>,
         kind: DiscoveredAdbService.Kind,
         host: String,
         search: PortSearch,
     ): Candidate? {
         fun pick(services: List<DiscoveredAdbService>, open: List<Int>): Candidate? {
             val named = services.filter { it.kind == kind && it.endpoint.host == host }.map { it.endpoint.port }
-            return given?.takeIf { it !in tried }?.let { Candidate(it, "given") }
+            return given.firstOrNull { it !in tried }?.let { Candidate(it, "given") }
                 ?: named.firstOrNull { it !in tried }?.let { Candidate(it, "found") }
                 ?: open.firstOrNull { it !in tried }?.let { Candidate(it, "scanned") }
         }

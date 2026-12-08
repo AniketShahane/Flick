@@ -2215,9 +2215,12 @@ Security notes are in SECURITY.md, "TV setup from the phone".
   are), then 1024..32767 and 61000..65535, 48 connects in flight until the TV has answered one
   and 384 after, 900 ms each; ports left unanswered by a TV that answers others get one more
   probe. 192 probes with no answer of any kind end it as "nothing there". A port that is not the
-  pairing server fails the TLS handshake or the first packet and the next is tried; adbd's
-  pairing server keeps listening through failed connections and wrong codes, so the probes and
-  misses leave the TV's dialog and its code as they were. Pairing with no port left ends as
+  pairing server fails the TLS handshake or the first packet and the next is tried. adbd's
+  pairing server keeps its port and code through failed connections but ends the pairing after
+  20 of them (`kMaxPairingAttempts`), and a bare probe counts as one. A setup therefore costs it
+  one probe at most, and after a wrong code the controller remembers where the pairing server
+  answered (`pairingServer`) so **Try again** goes straight there without another search.
+  Pairing with no port left ends as
   `NO_PAIRING_CODE` when the TV answered a probe and `NOT_REACHABLE` when nothing did.
 - **Retry.** After `WRONG_CODE`, `NO_PAIRING_CODE` or `NOT_PAIRED` the TV's pairing dialog may
   have been opened again on a new port, so **Try again** drops a typed port and keeps the

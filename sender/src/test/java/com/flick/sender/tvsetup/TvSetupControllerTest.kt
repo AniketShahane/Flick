@@ -125,11 +125,15 @@ class TvSetupControllerTest {
         val scannedHosts = mutableListOf<String>()
         var scanCancelled: (() -> Boolean)? = null
 
+        /** How many searches had run when each pairing was attempted. */
+        val searchesAtPair = mutableListOf<Int>()
+
         override fun newIdentity(): AdbIdentity = newAdbIdentityStub().also { identities += it }
 
         override fun pair(endpoint: AdbEndpoint, code: String, identity: AdbIdentity, onSocket: (Socket) -> Unit): PairOutcome {
             pairedAt += endpoint
             codes += code
+            searchesAtPair += scannedHosts.size
             Socket().also { sockets += it; onSocket(it) }
             duringPair?.invoke(onSocket)
             if (pairingPorts?.contains(endpoint.port) == false) {
@@ -329,6 +333,62 @@ class TvSetupControllerTest {
         assertEquals(TvSetupPhase.Failed(TvSetupProblem.WRONG_CODE), r.phase)
         assertEquals(listOf(37000), r.backend.pairedAt.map { it.port })
         assertEquals(true, r.backend.scanCancelled?.invoke())
+    }
+
+    @Test
+    fun aRetryAfterAWrongCodeGoesStraightToThePairingServer() = runTest {
+        val r = rig(advertised = false)
+        r.backend.scanOpen = listOf(41000, 37000)
+        r.backend.pairingPorts = setOf(37000)
+        r.backend.adbPorts = setOf(41000)
+        r.backend.pairOutcome = PairOutcome.WrongCode
+        r.controller.pairManually("192.168.1.20", "", "111111")
+        runCurrent()
+        assertEquals(TvSetupPhase.Failed(TvSetupProblem.WRONG_CODE), r.phase)
+        assertEquals(listOf(41000, 37000), r.backend.pairedAt.map { it.port })
+
+        // adbd allows a pairing 20 failed connections and a search is one of them, so none is spent here.
+        r.controller.reset()
+        r.backend.pairOutcome = PairOutcome.Paired
+        r.controller.pairManually("192.168.1.20", "", "222222")
+        runCurrent()
+        assertEquals(listOf(41000, 37000, 37000), r.backend.pairedAt.map { it.port })
+        assertEquals(listOf(1, 1, 1), r.backend.searchesAtPair)
+        // The connect port still had to be found, once the pairing server had closed.
+        assertEquals(2, r.backend.scannedHosts.size)
+        assertTrue(r.phase is TvSetupPhase.Done)
+    }
+
+    @Test
+    fun aRememberedPairingServerThatHasGoneIsSearchedForAgain() = runTest {
+        val r = rig(advertised = false)
+        r.backend.scanOpen = listOf(37000, 41000)
+        r.backend.pairingPorts = setOf(37000)
+        r.backend.adbPorts = setOf(41000)
+        r.backend.pairOutcome = PairOutcome.WrongCode
+        r.controller.pairManually("192.168.1.20", "", "111111")
+        runCurrent()
+
+        // The TV's dialog was opened again: a new port, and nothing at the old one.
+        r.controller.reset()
+        r.backend.scanOpen = listOf(37001, 41000)
+        r.backend.pairingPorts = setOf(37001)
+        r.backend.pairOutcome = PairOutcome.Paired
+        r.controller.pairManually("192.168.1.20", "", "222222")
+        runCurrent()
+        assertEquals(listOf(37000, 37000, 37001), r.backend.pairedAt.map { it.port })
+        assertTrue(r.phase is TvSetupPhase.Done)
+
+        // Nothing is remembered past a pairing: the next setup searches afresh.
+        r.controller.reset()
+        r.shell.closed = false
+        r.shell.installed = 100L
+        r.backend.scanOpen = listOf(37002, 41000)
+        r.backend.pairingPorts = setOf(37002)
+        r.controller.pairManually("192.168.1.20", "", "333333")
+        runCurrent()
+        assertEquals(37002, r.backend.pairedAt.last().port)
+        assertEquals(4, r.backend.pairedAt.size)
     }
 
     @Test
@@ -943,8 +1003,8 @@ class TvSetupControllerTest {
         r.shell.installAnswers += "Success"
         r.discovery.flow.value = emptyList()
         r.backend.pairOutcome = PairOutcome.Paired
-        r.backend.scanOpen = listOf(8009, 41000, 37000)
-        r.backend.pairingPorts = setOf(37000)
+        r.backend.scanOpen = listOf(8009, 41000, 37001)
+        r.backend.pairingPorts = setOf(37001)
         r.backend.adbPorts = setOf(41000)
         r.controller.pairManually("192.168.1.20", "", "555555")
         runCurrent()
@@ -954,7 +1014,7 @@ class TvSetupControllerTest {
         assertTrue(r.logs.any { it.startsWith("scan ended") })
         for (line in r.logs) {
             assertFalse(line, line.contains("123456") || line.contains("987654") || line.contains("555555"))
-            assertFalse(line, line.contains("192.168.") || line.contains("37000") || line.contains("41000") || line.contains("8009"))
+            assertFalse(line, line.contains("192.168.") || line.contains("3700") || line.contains("41000") || line.contains("8009"))
             assertFalse(line, line.contains("tv-pair") || line.contains("tv-connect"))
         }
     }
