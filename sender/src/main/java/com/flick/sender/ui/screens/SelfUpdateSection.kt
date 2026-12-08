@@ -3,7 +3,9 @@ package com.flick.sender.ui.screens
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
+import android.text.format.Formatter
 import androidx.annotation.StringRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -98,6 +100,23 @@ internal fun SelfUpdateSection(controller: SelfUpdateController) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            val downloadSize = state.downloadSize
+            if (downloadSize != null) {
+                FilledTonalButton(
+                    onClick = controller::downloadNow,
+                    shapes = ButtonDefaults.shapes(shape = PillMorphShape, pressedShape = PressedPillShape),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = colors.primaryContainer,
+                        contentColor = colors.onPrimaryContainer,
+                    ),
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.self_update_download, Formatter.formatShortFileSize(context, downloadSize)),
+                        style = FlickText.labelMedium,
+                    )
+                }
+            }
             if (state.canUpdateNow) {
                 FilledTonalButton(
                     onClick = controller::updateNow,
@@ -130,7 +149,10 @@ internal fun SelfUpdateSection(controller: SelfUpdateController) {
             checked = state.autoInstall,
             onSelect = controller::setAutoInstall,
         )
-        if (!state.installAllowed) {
+        // Android 11 kills an app when "Install unknown apps" is granted to it (from Android 12
+        // only on revoke), so the row is not offered while that would cut off a cast or the TV.
+        val grantRestarts = Build.VERSION.SDK_INT == Build.VERSION_CODES.R
+        if (!state.installAllowed && !state.busy && !(grantRestarts && state.tvInUse)) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -146,6 +168,12 @@ internal fun SelfUpdateSection(controller: SelfUpdateController) {
                     text = stringResource(R.string.self_update_allow_summary),
                     style = FlickText.bodyMedium.copy(color = colors.onSurfaceDim),
                 )
+                if (grantRestarts) {
+                    Text(
+                        text = stringResource(R.string.self_update_allow_restarts),
+                        style = FlickText.bodyMedium.copy(color = colors.onSurfaceDim),
+                    )
+                }
             }
         }
     }
@@ -162,6 +190,7 @@ internal fun selfUpdateMessage(phase: SelfUpdatePhase): Int? = when (phase) {
     SelfUpdatePhase.Checking -> R.string.self_update_checking
     SelfUpdatePhase.UpToDate -> R.string.self_update_up_to_date
     SelfUpdatePhase.Available -> R.string.self_update_available
+    SelfUpdatePhase.SignedDifferently -> R.string.self_update_signed_differently
     is SelfUpdatePhase.Downloading -> null
     SelfUpdatePhase.Ready -> R.string.self_update_ready
     SelfUpdatePhase.Installing -> R.string.self_update_installing

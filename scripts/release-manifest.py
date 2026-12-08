@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Writes flick-phone.json for a GitHub release (docs/design/phone-updates.md §2).
 
-Usage: release-manifest.py <apk output dir> <commit sha> <out file>
+Usage: release-manifest.py <apk output dir> <commit sha> <signer sha256> <out file>
 
 The APK output dir is AGP's, holding the APK and output-metadata.json. Prints the
 versionCode on stdout. Exits non-zero, writing nothing, if any field breaks the contract.
+The signer is the SHA-256 of the one signing certificate, as apksigner verified it.
 """
 import hashlib
 import json
@@ -21,9 +22,9 @@ def fail(message):
 
 
 def main(argv):
-    if len(argv) != 4:
-        fail("usage: release-manifest.py <apk output dir> <commit sha> <out file>")
-    apk_dir, commit, out = argv[1], argv[2], argv[3]
+    if len(argv) != 5:
+        fail("usage: release-manifest.py <apk output dir> <commit sha> <signer sha256> <out file>")
+    apk_dir, commit, signer, out = argv[1], argv[2], argv[3], argv[4]
     with open(os.path.join(apk_dir, "output-metadata.json"), encoding="utf-8") as f:
         metadata = json.load(f)
     elements = metadata.get("elements") or []
@@ -38,6 +39,8 @@ def main(argv):
         fail("versionName is not 1.0.<versionCode>")
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         fail("commit is not 40 lowercase hex characters")
+    if not re.fullmatch(r"[0-9a-f]{64}", signer):
+        fail("signer is not 64 lowercase hex characters")
     apk = os.path.join(apk_dir, element["outputFile"])
     size = os.path.getsize(apk)
     if not 1 <= size <= MAX_APK_BYTES:
@@ -54,6 +57,7 @@ def main(argv):
         "apk": "flick-phone.apk",
         "size": size,
         "sha256": digest.hexdigest(),
+        "signer": signer,
     }
     text = json.dumps(manifest, separators=(",", ":"))
     if len(text.encode("utf-8")) > 4096:

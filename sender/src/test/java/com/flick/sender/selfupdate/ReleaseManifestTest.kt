@@ -9,6 +9,7 @@ class ReleaseManifestTest {
 
     private val sha = "0123456789abcdef".repeat(4)
     private val commit = "89abcdef01".repeat(4)
+    private val signerSha = "fedcba9876543210".repeat(4)
 
     private fun json(
         schema: String = "1",
@@ -18,13 +19,14 @@ class ReleaseManifestTest {
         apk: String = "\"flick-phone.apk\"",
         size: String = "20971520",
         sha256: String = "\"$sha\"",
+        signer: String = "\"$signerSha\"",
         extra: String = "",
-    ) = """{"schema":$schema,"versionCode":$versionCode,"versionName":$versionName,"commit":$commit,"apk":$apk,"size":$size,"sha256":$sha256$extra}"""
+    ) = """{"schema":$schema,"versionCode":$versionCode,"versionName":$versionName,"commit":$commit,"apk":$apk,"size":$size,"sha256":$sha256,"signer":$signer$extra}"""
 
     private fun parse(text: String) = ReleaseManifestFormat.parse(text.toByteArray(Charsets.UTF_8))
 
     @Test fun parsesTheContractExample() {
-        assertEquals(ReleaseManifest(1250, "1.0.1250", commit, 20_971_520, sha), parse(json()))
+        assertEquals(ReleaseManifest(1250, "1.0.1250", commit, 20_971_520, sha, signerSha), parse(json()))
     }
 
     @Test fun ignoresUnknownMembersAndWhitespace() {
@@ -81,6 +83,14 @@ class ReleaseManifestTest {
         assertNull(parse(json(sha256 = "\"${sha.drop(2)}\"")))
         assertNull(parse(json(sha256 = "\"${sha}00\"")))
         assertNull(parse(json(sha256 = "null")))
+    }
+
+    @Test fun signerIsRequiredAndSixtyFourLowercaseHex() {
+        assertNull(parse(json().replace(",\"signer\":\"$signerSha\"", "")))
+        assertNull(parse(json(signer = "\"${signerSha.uppercase()}\"")))
+        assertNull(parse(json(signer = "\"${signerSha.drop(2)}\"")))
+        assertNull(parse(json(signer = "null")))
+        assertNull(parse(json(signer = "[\"$signerSha\"]")))
     }
 
     @Test fun rejectsHostileDocuments() {

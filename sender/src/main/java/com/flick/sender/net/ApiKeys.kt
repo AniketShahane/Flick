@@ -39,7 +39,8 @@ object ApiKeys {
             edit.putString(KEY_OPENSUBTITLES, it)
             changed = true
         }
-        if (changed) edit.apply()
+        // Durable: a GitHub build installed next can no longer bring the key back.
+        if (changed) edit.commit()
         tmdb = ApiKeyPolicy.resolve(BuildConfig.TMDB_API_KEY, storedTmdb)
         openSubtitles = ApiKeyPolicy.resolve(BuildConfig.OPENSUBTITLES_API_KEY, storedOpenSubtitles)
     }

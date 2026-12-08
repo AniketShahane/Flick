@@ -6,6 +6,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 sealed interface SelfUpdatePhase {
@@ -14,8 +15,11 @@ sealed interface SelfUpdatePhase {
     data object Checking : SelfUpdatePhase
     data object UpToDate : SelfUpdatePhase
 
-    /** A newer build is published; it downloads on the next unmetered check, or on "Check now". */
+    /** A newer build is published; it downloads on the next unmetered check, or on "Download". */
     data object Available : SelfUpdatePhase
+
+    /** The newest build is signed with another key than this installed copy, so it is never downloaded. */
+    data object SignedDifferently : SelfUpdatePhase
     data class Downloading(val percent: Int) : SelfUpdatePhase
     data object Ready : SelfUpdatePhase
     data object Installing : SelfUpdatePhase
@@ -35,7 +39,11 @@ data class SelfUpdateState(
     val installAllowed: Boolean = false,
     /** A cast, TV update or TV setup is running, so nothing installs. */
     val busy: Boolean = false,
+    /** The TV is linked to or dialing this phone, so nothing downloads or installs by itself. */
+    val tvInUse: Boolean = false,
     val canUpdateNow: Boolean = false,
+    /** The size of the available build while a "Download" tap is offered, else null. */
+    val downloadSize: Long? = null,
 )
 
 sealed interface ManifestFetch {
@@ -60,6 +68,12 @@ internal interface SelfUpdateBackend {
     /** phone-updates.md §5 against the file on disk; null passes. */
     suspend fun verify(manifest: ReleaseManifest): SelfUpdateProblem?
 
+    /** This installed copy's signing certificate digests; empty when Android would not say. */
+    suspend fun installedSigners(): Set<String>
+
+    /** Abandons every PackageInstaller session of this app still open; returns their ids. */
+    suspend fun abandonStale(): Set<Int>
+
     /** Copies the downloaded file into a new PackageInstaller session; throws when nothing was staged. */
     suspend fun stage(manifest: ReleaseManifest): Int
 
@@ -68,7 +82,7 @@ internal interface SelfUpdateBackend {
 
     fun abandon(sessionId: Int)
 
-    /** Deletes every downloaded file, keeping [keep]'s if given, and withdraws the confirmation notice. */
+    /** Deletes every downloaded file but [keep]'s; with nothing kept, also withdraws the confirmation notice. */
     suspend fun discard(keep: ReleaseManifest? = null)
 
     fun unmetered(): Boolean
@@ -79,14 +93,20 @@ internal interface SelfUpdateBackend {
 internal interface SelfUpdateStore {
     var autoInstall: Boolean
 
-    /** The build whose file was downloaded and hash-checked, until it is installed or dropped. */
+    /** The build whose file was downloaded and verified, until it is installed or dropped. */
     var pending: ReleaseManifest?
+
+    /** The last build that failed verification for good, so automatic checks leave it alone. */
+    var rejected: RejectedBuild?
 }
 
 /** What the controller needs of the rest of the phone. */
 internal interface SelfUpdatePhone {
     /** A cast is live, queued, starting or reattaching, or a TV update or TV setup is running. */
     fun busy(): Boolean
+
+    /** The TV holds control or the library link, or a dial or silent resume to it is running. */
+    fun tvInUse(): Boolean
 
     /** MainActivity is started. */
     fun foreground(): Boolean
@@ -122,6 +142,9 @@ internal class SelfUpdateController(
     private var running = false
     private var opToken = 0L
     private var committedSession: Int? = null
+    private val abandonedSessions = HashSet<Int>()
+    private var installAllowed = false
+    private var signedDifferentlyLogged = false
 
     private val restored: Job = scope.launch { restore() }
 
@@ -129,6 +152,8 @@ internal class SelfUpdateController(
 
     /** §6: a newer running build drops what an older one downloaded. */
     private suspend fun restore() {
+        installAllowed = backend.installAllowed()
+        store.rejected?.takeIf { it.versionCode <= backend.runningVersionCode }?.let { store.rejected = null }
         val pending = store.pending
         when {
             pending == null -> backend.discard()
@@ -152,6 +177,7 @@ internal class SelfUpdateController(
 
     /** The Settings section came on screen or Flick resumed under it. */
     fun panelShown() {
+        installAllowed = backend.installAllowed()
         val now = clock()
         // A committed install is Android's until it answers; a check would offer it again.
         val installing = phase == SelfUpdatePhase.Installing
@@ -163,7 +189,23 @@ internal class SelfUpdateController(
         }
     }
 
-    fun checkNow() = check(SelfUpdateTrigger.MANUAL)
+    fun checkNow() {
+        check(SelfUpdateTrigger.MANUAL) ?: publish()
+    }
+
+    /** "Download (size)": the person accepts the download on whatever network is up. */
+    fun downloadNow() {
+        val manifest = offeredDownload() ?: return
+        launchOp {
+            if (!download(manifest)) return@launchOp
+            phase = SelfUpdatePhase.Ready
+            publish()
+            maybeAutoInstall(manifest)
+        }
+    }
+
+    /** While true the phone starts no cast: the process may be replaced at any moment. */
+    fun holdsCasts(): Boolean = phase == SelfUpdatePhase.Installing
 
     /** The periodic job. Returns once this run's work ends; the caller's cancellation stops a check or download, never an install. */
     suspend fun runScheduled() {
@@ -192,10 +234,18 @@ internal class SelfUpdateController(
         publish()
     }
 
-    /** Cast, TV update or TV setup state may have changed. */
+    /** Cast, TV update, TV setup or TV link state may have changed. */
     fun refresh() = publish()
 
+    /** Flick came back in front, perhaps from Android's "Install unknown apps" page. */
+    fun onForeground() {
+        installAllowed = backend.installAllowed()
+        publish()
+    }
+
     fun onInstallEvent(event: SelfInstallEvent) {
+        // Abandoning a session can still bring its own failure in after a newer one was committed.
+        if (event.sessionId in abandonedSessions) return
         if (committedSession != null && event.sessionId >= 0 && event.sessionId != committedSession) return
         phase = when (event) {
             is SelfInstallEvent.Confirming -> SelfUpdatePhase.Confirm
@@ -209,7 +259,8 @@ internal class SelfUpdateController(
     }
 
     private fun check(trigger: SelfUpdateTrigger): Job? {
-        if (running) return null
+        // A committed install is Android's until it answers; a check would stage it again.
+        if (running || phase == SelfUpdatePhase.Installing) return null
         return launchOp {
             restored.join()
             phase = SelfUpdatePhase.Checking
@@ -230,6 +281,11 @@ internal class SelfUpdateController(
         val run = scope.launch {
             try {
                 body()
+            } catch (e: CancellationException) {
+                // A call Ktor cancelled can surface here while nobody cancelled this operation.
+                if (!isActive) throw e
+                log("operation ended by a cancelled call")
+                fail(interruptedProblem())
             } finally {
                 if (opToken == token) {
                     running = false
@@ -254,10 +310,31 @@ internal class SelfUpdateController(
             return
         }
         latest = manifest
+        if (SelfUpdateVerification.signedDifferently(manifest.signer, backend.installedSigners())) {
+            if (!signedDifferentlyLogged) {
+                signedDifferentlyLogged = true
+                log("signed differently latest=${manifest.versionCode}")
+            }
+            if (store.pending != null) {
+                store.pending = null
+                backend.discard()
+            }
+            phase = SelfUpdatePhase.SignedDifferently
+            publish()
+            return
+        }
         val pending = store.pending
         if (pending != manifest || !backend.hasDownload(manifest)) {
             if (pending != null) store.pending = null
-            if (!SelfUpdatePolicy.mayDownload(trigger, backend.unmetered())) {
+            val rejected = store.rejected
+            if (SelfUpdatePolicy.skipsRejected(trigger, rejected, manifest)) {
+                log("skipped rejected versionCode=${manifest.versionCode}")
+                backend.discard()
+                phase = SelfUpdatePhase.Failed(rejected!!.problem)
+                publish()
+                return
+            }
+            if (!SelfUpdatePolicy.mayDownload(trigger, backend.unmetered(), autoBusy())) {
                 backend.discard()
                 phase = SelfUpdatePhase.Available
                 publish()
@@ -286,8 +363,24 @@ internal class SelfUpdateController(
             fail(problem)
             return false
         }
+        // Checked now, so "Ready to install" is never shown for a build Android would refuse.
+        backend.verify(manifest)?.let { failed ->
+            reject(manifest, failed)
+            return false
+        }
         store.pending = manifest
+        if (store.rejected?.let { it.versionCode == manifest.versionCode && it.sha256 == manifest.sha256 } == true) {
+            store.rejected = null
+        }
         return true
+    }
+
+    private suspend fun reject(manifest: ReleaseManifest, problem: SelfUpdateProblem) {
+        log("verify failed problem=${problem.name.lowercase()}")
+        store.pending = null
+        if (SelfUpdatePolicy.rejects(problem)) store.rejected = RejectedBuild(manifest.versionCode, manifest.sha256, problem)
+        backend.discard()
+        fail(problem)
     }
 
     private suspend fun maybeAutoInstall(manifest: ReleaseManifest) {
@@ -299,24 +392,28 @@ internal class SelfUpdateController(
         install(manifest, auto = true)
     }
 
-    private fun autoHold(): AutoInstallHold? = SelfUpdatePolicy.autoInstallHold(
-        autoInstall = store.autoInstall,
-        installAllowed = backend.installAllowed(),
-        busy = phone.busy(),
-        foreground = phone.foreground(),
-    )
+    private fun autoHold(): AutoInstallHold? {
+        installAllowed = backend.installAllowed()
+        return SelfUpdatePolicy.autoInstallHold(
+            autoInstall = store.autoInstall,
+            installAllowed = installAllowed,
+            busy = autoBusy(),
+            foreground = phone.foreground(),
+        )
+    }
+
+    private fun autoBusy(): Boolean = phone.busy() || phone.tvInUse()
 
     private suspend fun install(manifest: ReleaseManifest, auto: Boolean) {
         phase = SelfUpdatePhase.Installing
         publish()
         val problem = backend.verify(manifest)
         if (problem != null) {
-            log("verify failed problem=${problem.name.lowercase()}")
-            store.pending = null
-            backend.discard()
-            fail(problem)
+            reject(manifest, problem)
             return
         }
+        committedSession = null
+        abandonedSessions += backend.abandonStale()
         val sessionId = try {
             backend.stage(manifest)
         } catch (e: CancellationException) {
@@ -329,6 +426,7 @@ internal class SelfUpdateController(
         val stillMay = if (auto) autoHold() == null else SelfUpdatePolicy.manualInstallAllowed(phone.busy())
         if (!stillMay) {
             log("install abandoned before commit auto=$auto")
+            abandonedSessions += sessionId
             backend.abandon(sessionId)
             phase = SelfUpdatePhase.Ready
             publish()
@@ -337,6 +435,7 @@ internal class SelfUpdateController(
         try {
             backend.commit(sessionId, manifest.versionCode)
         } catch (e: Exception) {
+            abandonedSessions += sessionId
             log("commit failed error=${e.javaClass.simpleName}")
             fail(SelfUpdateProblem.INSTALL)
             return
@@ -349,6 +448,17 @@ internal class SelfUpdateController(
         phase = SelfUpdatePhase.Failed(problem)
         log("failed problem=${problem.name.lowercase()}")
         publish()
+    }
+
+    private fun interruptedProblem(): SelfUpdateProblem = when (phase) {
+        is SelfUpdatePhase.Downloading -> SelfUpdateProblem.DOWNLOAD
+        SelfUpdatePhase.Installing -> SelfUpdateProblem.INSTALL
+        else -> SelfUpdateProblem.NETWORK
+    }
+
+    private fun offeredDownload(): ReleaseManifest? {
+        if (running || phase != SelfUpdatePhase.Available) return null
+        return latest?.takeIf { it.versionCode > backend.runningVersionCode }
     }
 
     private fun computeCanUpdateNow(): Boolean {
@@ -366,9 +476,11 @@ internal class SelfUpdateController(
             latest = latest?.versionCode ?: store.pending?.versionCode,
             phase = phase,
             autoInstall = store.autoInstall,
-            installAllowed = backend.installAllowed(),
+            installAllowed = installAllowed,
             busy = phone.busy(),
+            tvInUse = phone.tvInUse(),
             canUpdateNow = computeCanUpdateNow(),
+            downloadSize = offeredDownload()?.size,
         )
     }
 }

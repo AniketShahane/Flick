@@ -14,6 +14,8 @@ data class ReleaseManifest(
     val commit: String,
     val size: Long,
     val sha256: String,
+    /** SHA-256 of the one certificate the release is signed with. */
+    val signer: String,
 )
 
 object ReleaseManifestFormat {
@@ -38,7 +40,8 @@ object ReleaseManifestFormat {
         if (o.str("apk") != APK_NAME) return null
         val size = o.long("size")?.takeIf { it in 1L..MAX_APK_BYTES } ?: return null
         val sha256 = o.str("sha256")?.takeIf(sha256Shape::matches) ?: return null
-        return ReleaseManifest(code, name, commit, size, sha256)
+        val signer = o.str("signer")?.takeIf(sha256Shape::matches) ?: return null
+        return ReleaseManifest(code, name, commit, size, sha256, signer)
     }
 
     private fun strictUtf8(bytes: ByteArray): String? = try {

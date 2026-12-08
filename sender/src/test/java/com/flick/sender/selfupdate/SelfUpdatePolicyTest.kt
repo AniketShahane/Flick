@@ -21,11 +21,40 @@ class SelfUpdatePolicyTest {
         assertFalse(SelfUpdatePolicy.manualInstallAllowed(busy = true))
     }
 
-    @Test fun onlyAPersonMayDownloadOnAMeteredNetwork() {
-        assertTrue(SelfUpdatePolicy.mayDownload(SelfUpdateTrigger.MANUAL, unmetered = false))
-        assertFalse(SelfUpdatePolicy.mayDownload(SelfUpdateTrigger.PANEL, unmetered = false))
-        assertFalse(SelfUpdatePolicy.mayDownload(SelfUpdateTrigger.SCHEDULED, unmetered = false))
-        for (trigger in SelfUpdateTrigger.entries) assertTrue(SelfUpdatePolicy.mayDownload(trigger, unmetered = true))
+    @Test fun nothingDownloadsByItselfOnAMeteredNetwork() {
+        for (trigger in SelfUpdateTrigger.entries) {
+            assertFalse(SelfUpdatePolicy.mayDownload(trigger, unmetered = false, busy = false))
+            assertTrue(SelfUpdatePolicy.mayDownload(trigger, unmetered = true, busy = false))
+        }
+    }
+
+    @Test fun onlyCheckNowDownloadsWhileBusy() {
+        assertTrue(SelfUpdatePolicy.mayDownload(SelfUpdateTrigger.MANUAL, unmetered = true, busy = true))
+        assertFalse(SelfUpdatePolicy.mayDownload(SelfUpdateTrigger.PANEL, unmetered = true, busy = true))
+        assertFalse(SelfUpdatePolicy.mayDownload(SelfUpdateTrigger.SCHEDULED, unmetered = true, busy = true))
+    }
+
+    @Test fun onlyFailuresARedownloadWouldRepeatAreRemembered() {
+        val lasting = setOf(SelfUpdateProblem.PARSE, SelfUpdateProblem.PACKAGE, SelfUpdateProblem.SIGNATURE, SelfUpdateProblem.VERSION)
+        for (problem in SelfUpdateProblem.entries) assertEquals(problem.name, problem in lasting, SelfUpdatePolicy.rejects(problem))
+    }
+
+    @Test fun automaticChecksSkipTheRejectedBytesOnly() {
+        val rejected = RejectedBuild(1250, "b".repeat(64), SelfUpdateProblem.SIGNATURE)
+        assertTrue(SelfUpdatePolicy.skipsRejected(SelfUpdateTrigger.SCHEDULED, rejected, manifest))
+        assertTrue(SelfUpdatePolicy.skipsRejected(SelfUpdateTrigger.PANEL, rejected, manifest))
+        assertFalse(SelfUpdatePolicy.skipsRejected(SelfUpdateTrigger.MANUAL, rejected, manifest))
+        assertFalse(SelfUpdatePolicy.skipsRejected(SelfUpdateTrigger.SCHEDULED, null, manifest))
+        assertFalse(SelfUpdatePolicy.skipsRejected(SelfUpdateTrigger.SCHEDULED, rejected.copy(versionCode = 1251), manifest))
+        assertFalse(SelfUpdatePolicy.skipsRejected(SelfUpdateTrigger.SCHEDULED, rejected.copy(sha256 = "d".repeat(64)), manifest))
+    }
+
+    @Test fun signedDifferentlyNeedsAKnownInstalledSignerThatIsNotTheManifestsAlone() {
+        val signer = "c".repeat(64)
+        assertFalse(SelfUpdateVerification.signedDifferently(signer, setOf(signer)))
+        assertTrue(SelfUpdateVerification.signedDifferently(signer, setOf("d".repeat(64))))
+        assertTrue(SelfUpdateVerification.signedDifferently(signer, setOf(signer, "d".repeat(64))))
+        assertFalse(SelfUpdateVerification.signedDifferently(signer, emptySet()))
     }
 
     @Test fun panelChecksAtMostEveryTenMinutes() {
@@ -42,7 +71,7 @@ class SelfUpdatePolicyTest {
         assertEquals(2 * 100L + 64L * 1024 * 1024, SelfUpdatePolicy.storageNeeded(100))
     }
 
-    private val manifest = ReleaseManifest(1250, "1.0.1250", "a".repeat(40), 1_000, "b".repeat(64))
+    private val manifest = ReleaseManifest(1250, "1.0.1250", "a".repeat(40), 1_000, "b".repeat(64), "c".repeat(64))
     private val signers = setOf("c".repeat(64))
     private val running = RunningFacts("com.flick.sender", 1244, signers)
     private val good = ArchiveFacts("com.flick.sender", 1250, signers)

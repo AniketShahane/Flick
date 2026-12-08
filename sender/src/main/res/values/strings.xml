@@ -387,7 +387,10 @@
     <string name="self_update_latest_unknown">Latest: not checked yet</string>
     <string name="self_update_checking">Checking for updates…</string>
     <string name="self_update_up_to_date">Up to date.</string>
-    <string name="self_update_available">A new build is out. It downloads on Wi-Fi, or tap Check now.</string>
+    <string name="self_update_available">A new build is out. It downloads by itself on Wi-Fi while your TV isn\'t using this phone.</string>
+    <string name="self_update_signed_differently">Builds on GitHub are signed with a different key than this copy of Flick, so it can\'t update itself.</string>
+    <!-- %1$s is a file size such as "20 MB". -->
+    <string name="self_update_download">Download (%1$s)</string>
     <string name="self_update_downloading">Downloading %1$d%%</string>
     <string name="self_update_ready">Ready to install.</string>
     <string name="self_update_installing">Installing…</string>
@@ -408,9 +411,10 @@
     <string name="self_update_check_now">Check now</string>
     <string name="self_update_update_now">Update now</string>
     <string name="self_update_auto_title">Install updates automatically</string>
-    <string name="self_update_auto_summary">While Flick isn\'t open and nothing is casting.</string>
+    <string name="self_update_auto_summary">While Flick isn\'t open and your TV isn\'t using this phone.</string>
     <string name="self_update_allow_title">Allow Flick to install updates</string>
     <string name="self_update_allow_summary">Turn on Install unknown apps for Flick.</string>
+    <string name="self_update_allow_restarts">Android restarts Flick once you allow this.</string>
     <string name="self_update_channel_name">Flick updates</string>
     <string name="self_update_channel_desc">When a new build of Flick needs you to confirm it</string>
     <string name="self_update_notice_title">Tap to finish updating Flick</string>

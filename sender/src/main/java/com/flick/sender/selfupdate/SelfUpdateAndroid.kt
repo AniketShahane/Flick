@@ -32,25 +32,12 @@ import com.flick.sender.util.FlickLog
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
 import io.ktor.client.plugins.HttpTimeout
-import io.ktor.client.plugins.timeout
-import io.ktor.client.request.header
-import io.ktor.client.request.prepareGet
-import io.ktor.client.statement.HttpResponse
-import io.ktor.client.statement.bodyAsChannel
-import io.ktor.http.HttpHeaders
-import io.ktor.http.HttpStatusCode
-import io.ktor.http.URLProtocol
-import io.ktor.http.contentLength
-import io.ktor.utils.io.ByteReadChannel
-import io.ktor.utils.io.readAvailable
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
 import java.security.MessageDigest
 
@@ -92,18 +79,41 @@ internal class PrefsSelfUpdateStore(context: Context) : SelfUpdateStore {
             val commit = prefs.getString(KEY_COMMIT, null)
             val size = prefs.getLong(KEY_SIZE, -1L)
             val sha256 = prefs.getString(KEY_SHA, null)
-            if (code <= 0L || name == null || commit == null || size <= 0L || sha256 == null) return null
-            return ReleaseManifest(code, name, commit, size, sha256)
+            val signer = prefs.getString(KEY_SIGNER, null)
+            if (code <= 0L || name == null || commit == null || size <= 0L || sha256 == null || signer == null) return null
+            return ReleaseManifest(code, name, commit, size, sha256, signer)
+        }
+        // Not durable on purpose: a write lost to a crash only costs a fresh download.
+        set(value) {
+            val edit = prefs.edit()
+            if (value == null) {
+                edit.remove(KEY_CODE).remove(KEY_NAME).remove(KEY_COMMIT).remove(KEY_SIZE).remove(KEY_SHA).remove(KEY_SIGNER)
+            } else {
+                edit.putLong(KEY_CODE, value.versionCode).putString(KEY_NAME, value.versionName)
+                    .putString(KEY_COMMIT, value.commit).putLong(KEY_SIZE, value.size).putString(KEY_SHA, value.sha256)
+                    .putString(KEY_SIGNER, value.signer)
+            }
+            edit.apply()
+        }
+
+    override var rejected: RejectedBuild?
+        get() {
+            val code = prefs.getLong(KEY_REJECTED_CODE, -1L)
+            val sha256 = prefs.getString(KEY_REJECTED_SHA, null)
+            val problem = prefs.getString(KEY_REJECTED_PROBLEM, null)
+                ?.let { name -> SelfUpdateProblem.entries.firstOrNull { it.name == name } }
+            if (code <= 0L || sha256 == null || problem == null) return null
+            return RejectedBuild(code, sha256, problem)
         }
         set(value) {
             val edit = prefs.edit()
             if (value == null) {
-                edit.remove(KEY_CODE).remove(KEY_NAME).remove(KEY_COMMIT).remove(KEY_SIZE).remove(KEY_SHA)
+                edit.remove(KEY_REJECTED_CODE).remove(KEY_REJECTED_SHA).remove(KEY_REJECTED_PROBLEM)
             } else {
-                edit.putLong(KEY_CODE, value.versionCode).putString(KEY_NAME, value.versionName)
-                    .putString(KEY_COMMIT, value.commit).putLong(KEY_SIZE, value.size).putString(KEY_SHA, value.sha256)
+                edit.putLong(KEY_REJECTED_CODE, value.versionCode).putString(KEY_REJECTED_SHA, value.sha256)
+                    .putString(KEY_REJECTED_PROBLEM, value.problem.name)
             }
-            edit.commit()
+            edit.apply()
         }
 
     private companion object {
@@ -114,6 +124,10 @@ internal class PrefsSelfUpdateStore(context: Context) : SelfUpdateStore {
         const val KEY_COMMIT = "pending_commit"
         const val KEY_SIZE = "pending_size"
         const val KEY_SHA = "pending_sha256"
+        const val KEY_SIGNER = "pending_signer"
+        const val KEY_REJECTED_CODE = "rejected_version_code"
+        const val KEY_REJECTED_SHA = "rejected_sha256"
+        const val KEY_REJECTED_PROBLEM = "rejected_problem"
     }
 }
 
@@ -138,28 +152,10 @@ internal class AndroidSelfUpdateBackend(
 
     private fun fileFor(manifest: ReleaseManifest) = File(dir, "flick-phone-${manifest.versionCode}.apk")
 
+    private val requests by lazy { SelfUpdateHttp(http, log = { FlickLog.w(AREA, it) }) }
+
     override suspend fun fetchManifest(): ManifestFetch = withContext(Dispatchers.IO) {
-        try {
-            http.prepareGet(SelfUpdateUrls.manifest(repo)) {
-                header(HttpHeaders.UserAgent, USER_AGENT)
-                timeout { requestTimeoutMillis = MANIFEST_TIMEOUT_MS }
-            }.execute { response ->
-                when {
-                    !response.landedOnHttps() -> ManifestFetch.Unreachable
-                    response.status == HttpStatusCode.NotFound -> ManifestFetch.NotPublished
-                    response.status != HttpStatusCode.OK -> ManifestFetch.Unreachable
-                    else -> {
-                        val bytes = response.bodyAsChannel().readCapped(ReleaseManifestFormat.MAX_MANIFEST_BYTES)
-                        bytes?.let(ReleaseManifestFormat::parse)?.let(ManifestFetch::Found) ?: ManifestFetch.Malformed
-                    }
-                }
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            FlickLog.w(AREA, "manifest fetch failed error=${e.javaClass.simpleName}")
-            ManifestFetch.Unreachable
-        }
+        requests.fetchManifest(SelfUpdateUrls.manifest(repo))
     }
 
     override suspend fun download(manifest: ReleaseManifest, onProgress: (bytes: Long) -> Unit): SelfUpdateProblem? {
@@ -171,67 +167,21 @@ internal class AndroidSelfUpdateBackend(
             if (dir.usableSpace < SelfUpdatePolicy.storageNeeded(manifest.size)) return@withContext SelfUpdateProblem.STORAGE
             var done = false
             try {
-                val problem = http.prepareGet(SelfUpdateUrls.apk(repo, manifest.versionCode)) {
-                    header(HttpHeaders.UserAgent, USER_AGENT)
-                    timeout { requestTimeoutMillis = DOWNLOAD_TIMEOUT_MS }
-                }.execute { response ->
-                    when {
-                        !response.landedOnHttps() || response.status != HttpStatusCode.OK -> SelfUpdateProblem.DOWNLOAD
-                        (response.contentLength() ?: manifest.size) > manifest.size -> SelfUpdateProblem.TOO_LARGE
-                        else -> receive(response.bodyAsChannel(), part, manifest, onProgress)
-                    }
+                val problem = requests.download(SelfUpdateUrls.apk(repo, manifest.versionCode), manifest, part) { written ->
+                    withContext(Dispatchers.Main) { onProgress(written) }
                 }
                 if (problem != null) return@withContext problem
                 if (!part.renameTo(target)) return@withContext SelfUpdateProblem.STORAGE
                 done = true
                 null
-            } catch (e: CancellationException) {
-                throw e
             } catch (e: IOException) {
                 FlickLog.w(AREA, "download failed error=${e.javaClass.simpleName}")
-                SelfUpdateProblem.DOWNLOAD
-            } catch (e: Exception) {
-                FlickLog.w(AREA, "download failed error=${e.javaClass.simpleName}")
-                SelfUpdateProblem.DOWNLOAD
+                SelfUpdateProblem.STORAGE
             } finally {
                 part.delete()
                 if (!done) target.delete()
             }
         }
-    }
-
-    /** Writes at most [ReleaseManifest.size] bytes, hashing as it goes; null when the file is whole and matches. */
-    private suspend fun receive(
-        channel: ByteReadChannel,
-        part: File,
-        manifest: ReleaseManifest,
-        onProgress: (Long) -> Unit,
-    ): SelfUpdateProblem? {
-        val digest = MessageDigest.getInstance("SHA-256")
-        var written = 0L
-        var reported = -1L
-        FileOutputStream(part).use { out ->
-            val buffer = ByteArray(COPY_BUFFER)
-            while (true) {
-                val read = channel.readAvailable(buffer, 0, buffer.size)
-                if (read < 0) break
-                if (read == 0) {
-                    if (channel.isClosedForRead) break else continue
-                }
-                if (written + read > manifest.size) return SelfUpdateProblem.TOO_LARGE
-                out.write(buffer, 0, read)
-                digest.update(buffer, 0, read)
-                written += read
-                if (written - reported >= PROGRESS_STEP || written == manifest.size) {
-                    reported = written
-                    withContext(Dispatchers.Main) { onProgress(written) }
-                }
-            }
-            out.fd.sync()
-        }
-        if (written != manifest.size) return SelfUpdateProblem.DOWNLOAD
-        if (hex(digest.digest()) != manifest.sha256) return SelfUpdateProblem.HASH
-        return null
     }
 
     override suspend fun hasDownload(manifest: ReleaseManifest): Boolean = withContext(Dispatchers.IO) {
@@ -253,17 +203,23 @@ internal class AndroidSelfUpdateBackend(
         return ArchiveFacts(info.packageName, SigningCertificates.versionCode(info), certificates)
     }
 
-    private fun runningFacts(): RunningFacts {
-        val info = runCatching {
-            context.packageManager.getPackageInfo(context.packageName, SigningCertificates.installedFlags())
-        }.getOrNull()
-        return RunningFacts(context.packageName, runningVersionCode, info?.let(SigningCertificates::of).orEmpty())
+    private fun runningFacts(): RunningFacts = RunningFacts(context.packageName, runningVersionCode, ownSigners())
+
+    private fun ownSigners(): Set<String> = runCatching {
+        context.packageManager.getPackageInfo(context.packageName, SigningCertificates.installedFlags())
+    }.getOrNull()?.let(SigningCertificates::of).orEmpty()
+
+    override suspend fun installedSigners(): Set<String> = withContext(Dispatchers.IO) { ownSigners() }
+
+    // A session left waiting for a confirmation nobody gave would otherwise outlive the next one.
+    override suspend fun abandonStale(): Set<Int> = withContext(Dispatchers.IO) {
+        val installer = context.packageManager.packageInstaller
+        runCatching { installer.mySessions.map { it.sessionId } }.getOrDefault(emptyList())
+            .filterTo(HashSet()) { runCatching { installer.abandonSession(it) }.isSuccess }
     }
 
     override suspend fun stage(manifest: ReleaseManifest): Int = withContext(Dispatchers.IO) {
         val installer = context.packageManager.packageInstaller
-        // A session left waiting for a confirmation nobody gave would otherwise outlive this one.
-        installer.mySessions.forEach { runCatching { installer.abandonSession(it.sessionId) } }
         val file = fileFor(manifest)
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(context.packageName)
@@ -314,7 +270,7 @@ internal class AndroidSelfUpdateBackend(
 
     override suspend fun discard(keep: ReleaseManifest?) {
         withContext(Dispatchers.IO) { clear(keep) }
-        SelfUpdateNotice.cancel(context)
+        if (keep == null) SelfUpdateNotice.cancel(context)
     }
 
     private fun clear(keep: ReleaseManifest?) {
@@ -333,37 +289,14 @@ internal class AndroidSelfUpdateBackend(
 
     override fun installAllowed(): Boolean = context.packageManager.canRequestPackageInstalls()
 
-    private fun HttpResponse.landedOnHttps(): Boolean = call.request.url.protocol == URLProtocol.HTTPS
-
-    private suspend fun ByteReadChannel.readCapped(limit: Int): ByteArray? {
-        val out = java.io.ByteArrayOutputStream()
-        val chunk = ByteArray(1_024)
-        while (true) {
-            val read = readAvailable(chunk, 0, chunk.size)
-            if (read < 0) break
-            if (read == 0) {
-                if (isClosedForRead) break else continue
-            }
-            if (out.size() + read > limit) return null
-            out.write(chunk, 0, read)
-        }
-        return out.toByteArray()
-    }
-
     private companion object {
         const val DIR = "selfupdate"
         const val SESSION_ENTRY = "flick-phone.apk"
-        const val USER_AGENT = "Flick-Android"
         const val COPY_BUFFER = 64 * 1024
-        const val PROGRESS_STEP = 256L * 1024
         const val CONNECT_TIMEOUT_MS = 15_000L
         const val SOCKET_TIMEOUT_MS = 30_000L
-        const val MANIFEST_TIMEOUT_MS = 30_000L
-        const val DOWNLOAD_TIMEOUT_MS = 20L * 60 * 1000
     }
 }
-
-private fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it.toInt() and 0xff) }
 
 private fun sha256Of(file: File): String {
     val digest = MessageDigest.getInstance("SHA-256")
@@ -375,7 +308,7 @@ private fun sha256Of(file: File): String {
             digest.update(buffer, 0, read)
         }
     }
-    return hex(digest.digest())
+    return hexOf(digest.digest())
 }
 
 /** Signing certificates as the TV reads them (receiver SigningCertificates). */
@@ -387,7 +320,7 @@ internal object SigningCertificates {
         @Suppress("DEPRECATION")
         val signatures = current?.takeIf { it.isNotEmpty() } ?: info.signatures
         if (signatures.isNullOrEmpty()) return null
-        return signatures.mapTo(HashSet()) { hex(MessageDigest.getInstance("SHA-256").digest(it.toByteArray())) }
+        return signatures.mapTo(HashSet()) { hexOf(MessageDigest.getInstance("SHA-256").digest(it.toByteArray())) }
     }
 
     @Suppress("DEPRECATION")
@@ -466,8 +399,9 @@ class SelfUpdateInstallReceiver : BroadcastReceiver() {
 /** "Tap to finish updating Flick", when Android wants a confirmation while Flick is not in front. */
 internal object SelfUpdateNotice {
     private const val CHANNEL_ID = "flick_updates"
-    private const val NOTIFICATION_ID = 7_301
-    private const val REQUEST_CODE = 7_301
+    /** Fixed ids stay below ConnectPromptIds.BASE; the cast uses 42 and the ready window 43. */
+    private const val NOTIFICATION_ID = 44
+    private const val REQUEST_CODE = 44
 
     /** False when it could not be shown. */
     @SuppressLint("UnsafeIntentLaunch")
@@ -523,18 +457,26 @@ internal object SelfUpdateSchedule {
     private const val JOB_ID = 7_301
     private const val PERIOD_MS = 12L * 60 * 60 * 1000
 
+    /** Schedules only when the pending job differs: rescheduling restarts the period. */
     fun ensure(context: Context) {
         val scheduler = context.getSystemService(JobScheduler::class.java) ?: return
-        if (scheduler.getPendingJob(JOB_ID) != null) return
         val job = JobInfo.Builder(JOB_ID, ComponentName(context, SelfUpdateJobService::class.java))
             .setPeriodic(PERIOD_MS)
             .setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED)
             .setRequiresBatteryNotLow(true)
             .setPersisted(true)
             .build()
+        val existing = runCatching { scheduler.getPendingJob(JOB_ID) }.getOrNull()
+        if (existing != null && sameShape(existing, job)) return
         val result = runCatching { scheduler.schedule(job) }.getOrDefault(JobScheduler.RESULT_FAILURE)
-        FlickLog.i(AREA, "schedule result=${if (result == JobScheduler.RESULT_SUCCESS) "ok" else "failed"}")
+        FlickLog.i(AREA, "schedule result=${if (result == JobScheduler.RESULT_SUCCESS) "ok" else "failed"} replaced=${existing != null}")
     }
+
+    @Suppress("DEPRECATION")
+    private fun sameShape(a: JobInfo, b: JobInfo): Boolean =
+        a.service == b.service && a.isPeriodic == b.isPeriodic && a.intervalMillis == b.intervalMillis &&
+            a.flexMillis == b.flexMillis && a.networkType == b.networkType &&
+            a.isRequireBatteryNotLow == b.isRequireBatteryNotLow && a.isPersisted == b.isPersisted
 }
 
 class SelfUpdateJobService : JobService() {

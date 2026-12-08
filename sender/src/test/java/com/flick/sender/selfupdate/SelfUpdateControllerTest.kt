@@ -15,10 +15,16 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class SelfUpdateControllerTest {
 
-    private fun manifest(code: Long) = ReleaseManifest(code, "1.0.$code", "a".repeat(40), 1_000, "b".repeat(64))
+    private fun manifest(code: Long, sha: String = "b".repeat(64)) =
+        ReleaseManifest(code, "1.0.$code", "a".repeat(40), 1_000, sha, SIGNER)
 
     private class FakeBackend(override val runningVersionCode: Long) : SelfUpdateBackend {
         var fetch: ManifestFetch = ManifestFetch.NotPublished
+        var fetchThrows: Throwable? = null
+        var downloadThrows: Throwable? = null
+        var signers: Set<String> = setOf(SIGNER)
+        var allowedReads = 0
+        val discardKeeps = mutableListOf<ReleaseManifest?>()
         var fetchGate: CompletableDeferred<Unit>? = null
         var downloadResult: SelfUpdateProblem? = null
         var downloadGate: CompletableDeferred<Unit>? = null
@@ -40,6 +46,7 @@ class SelfUpdateControllerTest {
         override suspend fun fetchManifest(): ManifestFetch {
             fetches++
             fetchGate?.await()
+            fetchThrows?.let { throw it }
             return fetch
         }
 
@@ -48,6 +55,7 @@ class SelfUpdateControllerTest {
             files.clear()
             onProgress(manifest.size / 2)
             downloadGate?.await()
+            downloadThrows?.let { throw it }
             if (downloadResult == null) files += manifest.versionCode
             return downloadResult
         }
@@ -55,6 +63,14 @@ class SelfUpdateControllerTest {
         override suspend fun hasDownload(manifest: ReleaseManifest) = manifest.versionCode in files
 
         override suspend fun verify(manifest: ReleaseManifest) = verifyResult
+
+        override suspend fun installedSigners() = signers
+
+        override suspend fun abandonStale(): Set<Int> {
+            val open = staged.filterTo(HashSet()) { it !in abandoned }
+            abandoned += open
+            return open
+        }
 
         override suspend fun stage(manifest: ReleaseManifest): Int {
             if (stageFails) throw java.io.IOException("stage")
@@ -72,23 +88,30 @@ class SelfUpdateControllerTest {
 
         override suspend fun discard(keep: ReleaseManifest?) {
             discards++
+            discardKeeps += keep
             files.retainAll(setOfNotNull(keep?.versionCode))
         }
 
         override fun unmetered() = unmetered
 
-        override fun installAllowed() = allowed
+        override fun installAllowed(): Boolean {
+            allowedReads++
+            return allowed
+        }
     }
 
     private class FakeStore : SelfUpdateStore {
         override var autoInstall = true
         override var pending: ReleaseManifest? = null
+        override var rejected: RejectedBuild? = null
     }
 
     private class FakePhone : SelfUpdatePhone {
         var busy = false
         var foreground = false
+        var tvInUse = false
         override fun busy() = busy
+        override fun tvInUse() = tvInUse
         override fun foreground() = foreground
     }
 
@@ -98,6 +121,7 @@ class SelfUpdateControllerTest {
         val phone: FakePhone,
         val controller: SelfUpdateController,
         val clock: LongArray,
+        val logs: MutableList<String>,
     ) {
         val state get() = controller.state.value
     }
@@ -114,9 +138,10 @@ class SelfUpdateControllerTest {
         val phone = FakePhone()
         configure(backend, store, phone)
         val clock = longArrayOf(1_000L)
-        val controller = SelfUpdateController(this, backend, store, phone, clock = { clock[0] })
+        val logs = mutableListOf<String>()
+        val controller = SelfUpdateController(this, backend, store, phone, clock = { clock[0] }, log = { logs += it })
         runCurrent()
-        return Rig(backend, store, phone, controller, clock)
+        return Rig(backend, store, phone, controller, clock, logs)
     }
 
     // --- Restart ---------------------------------------------------------------
@@ -178,16 +203,104 @@ class SelfUpdateControllerTest {
         assertTrue(r.backend.downloads.isEmpty())
     }
 
-    @Test fun checkNowDownloadsOnAnyNetwork() = runTest {
+    @Test fun checkNowOnAMeteredNetworkOffersTheDownloadWithItsSize() = runTest {
         val r = rig()
         r.backend.unmetered = false
         r.phone.foreground = true
         r.backend.fetch = ManifestFetch.Found(manifest(1250))
         r.controller.checkNow()
         runCurrent()
+        assertTrue(r.backend.downloads.isEmpty())
+        assertEquals(SelfUpdatePhase.Available, r.state.phase)
+        assertEquals(1_000L, r.state.downloadSize)
+        r.controller.downloadNow()
+        runCurrent()
         assertEquals(listOf(1250L), r.backend.downloads)
         assertEquals(SelfUpdatePhase.Ready, r.state.phase)
         assertEquals(manifest(1250), r.store.pending)
+        assertNull(r.state.downloadSize)
+    }
+
+    @Test fun checkNowDownloadsOnAnUnmeteredNetwork() = runTest {
+        val r = rig()
+        r.phone.foreground = true
+        r.backend.fetch = ManifestFetch.Found(manifest(1250))
+        r.controller.checkNow()
+        runCurrent()
+        assertEquals(listOf(1250L), r.backend.downloads)
+        assertEquals(SelfUpdatePhase.Ready, r.state.phase)
+    }
+
+    @Test fun noDownloadIsOfferedOutsideAvailable() = runTest {
+        val r = rig(running = 1250)
+        r.backend.fetch = ManifestFetch.Found(manifest(1250))
+        r.controller.checkNow()
+        runCurrent()
+        assertNull(r.state.downloadSize)
+        r.controller.downloadNow()
+        runCurrent()
+        assertTrue(r.backend.downloads.isEmpty())
+    }
+
+    @Test fun automaticChecksDoNotDownloadWhileTheTvUsesThePhone() = runTest {
+        val r = rig()
+        r.phone.tvInUse = true
+        r.backend.fetch = ManifestFetch.Found(manifest(1250))
+        r.controller.runScheduled()
+        assertEquals(SelfUpdatePhase.Available, r.state.phase)
+        r.controller.panelShown()
+        runCurrent()
+        assertEquals(SelfUpdatePhase.Available, r.state.phase)
+        assertTrue(r.backend.downloads.isEmpty())
+        r.controller.checkNow()
+        runCurrent()
+        assertEquals(listOf(1250L), r.backend.downloads)
+    }
+
+    @Test fun automaticChecksDoNotDownloadDuringACast() = runTest {
+        val r = rig()
+        r.phone.busy = true
+        r.backend.fetch = ManifestFetch.Found(manifest(1250))
+        r.controller.runScheduled()
+        assertEquals(SelfUpdatePhase.Available, r.state.phase)
+        assertTrue(r.backend.downloads.isEmpty())
+    }
+
+    // --- Signed with another key ------------------------------------------------
+
+    @Test fun aBuildSignedWithAnotherKeyIsNeverDownloaded() = runTest {
+        val r = rig(pending = manifest(1250))
+        r.backend.signers = setOf("d".repeat(64))
+        r.backend.fetch = ManifestFetch.Found(manifest(1260))
+        r.controller.runScheduled()
+        r.controller.checkNow()
+        runCurrent()
+        assertEquals(SelfUpdatePhase.SignedDifferently, r.state.phase)
+        assertTrue(r.backend.downloads.isEmpty())
+        assertNull(r.store.pending)
+        assertTrue(r.backend.files.isEmpty())
+        assertFalse(r.state.canUpdateNow)
+        assertNull(r.state.downloadSize)
+        assertEquals(1, r.logs.count { it.startsWith("signed differently") })
+    }
+
+    @Test fun anInstalledCopyWithSeveralSignersIsSignedDifferently() = runTest {
+        val r = rig()
+        r.backend.signers = setOf(SIGNER, "d".repeat(64))
+        r.backend.fetch = ManifestFetch.Found(manifest(1250))
+        r.controller.checkNow()
+        runCurrent()
+        assertEquals(SelfUpdatePhase.SignedDifferently, r.state.phase)
+    }
+
+    @Test fun unknownInstalledSignersLeaveTheDecisionToVerification() = runTest {
+        val r = rig()
+        r.phone.foreground = true
+        r.backend.signers = emptySet()
+        r.backend.fetch = ManifestFetch.Found(manifest(1250))
+        r.controller.checkNow()
+        runCurrent()
+        assertEquals(listOf(1250L), r.backend.downloads)
     }
 
     @Test fun downloadProgressIsPublishedInWholePercents() = runTest {
@@ -301,8 +414,29 @@ class SelfUpdateControllerTest {
         assertEquals(SelfUpdatePhase.Ready, r.state.phase)
     }
 
+    @Test fun theJobHoldsWhileTheTvUsesThePhoneButUpdateNowStillWorks() = runTest {
+        val r = rig(pending = manifest(1250))
+        r.phone.tvInUse = true
+        r.backend.fetch = ManifestFetch.Found(manifest(1250))
+        r.controller.runScheduled()
+        assertTrue(r.backend.staged.isEmpty())
+        assertEquals(SelfUpdatePhase.Ready, r.state.phase)
+        assertTrue(r.state.tvInUse)
+        assertTrue(r.state.canUpdateNow)
+    }
+
+    @Test fun theTvStartingToUseThePhoneWhileStagingAbandonsAnAutomaticInstall() = runTest {
+        val r = readyRig()
+        r.backend.onStage = { r.phone.tvInUse = true }
+        r.controller.runScheduled()
+        assertEquals(listOf(10), r.backend.abandoned)
+        assertTrue(r.backend.committed.isEmpty())
+    }
+
     @Test fun theJobHoldsDuringACastOrTvWork() = runTest {
-        val r = readyRig { _, _, phone -> phone.busy = true }
+        val r = rig(pending = manifest(1250))
+        r.phone.busy = true
+        r.backend.fetch = ManifestFetch.Found(manifest(1250))
         r.controller.runScheduled()
         assertTrue(r.backend.staged.isEmpty())
         assertEquals(SelfUpdatePhase.Ready, r.state.phase)
@@ -358,6 +492,67 @@ class SelfUpdateControllerTest {
         assertNull(r.store.pending)
         assertTrue(r.backend.staged.isEmpty())
         assertTrue(r.backend.files.isEmpty())
+    }
+
+    @Test fun verificationRunsRightAfterTheDownloadBeforeReady() = runTest {
+        val r = rig()
+        r.phone.foreground = true
+        r.backend.verifyResult = SelfUpdateProblem.PACKAGE
+        r.backend.fetch = ManifestFetch.Found(manifest(1250))
+        val phases = mutableListOf<SelfUpdatePhase>()
+        val watch = launch { r.controller.state.collect { phases += it.phase } }
+        r.controller.checkNow()
+        runCurrent()
+        watch.cancel()
+        assertEquals(SelfUpdatePhase.Failed(SelfUpdateProblem.PACKAGE), r.state.phase)
+        assertFalse(SelfUpdatePhase.Ready in phases)
+        assertFalse(r.state.canUpdateNow)
+    }
+
+    @Test fun aRejectedBuildIsNotDownloadedAgainByAutomaticChecks() = runTest {
+        val r = readyRig()
+        r.backend.verifyResult = SelfUpdateProblem.SIGNATURE
+        r.controller.runScheduled()
+        assertEquals(RejectedBuild(1250, "b".repeat(64), SelfUpdateProblem.SIGNATURE), r.store.rejected)
+        r.backend.verifyResult = null
+        r.controller.runScheduled()
+        r.clock[0] += SelfUpdatePolicy.PANEL_CHECK_INTERVAL_MS
+        r.controller.panelShown()
+        runCurrent()
+        assertEquals(listOf(1250L), r.backend.downloads)
+        assertEquals(SelfUpdatePhase.Failed(SelfUpdateProblem.SIGNATURE), r.state.phase)
+
+        r.phone.foreground = true
+        r.controller.checkNow()
+        runCurrent()
+        assertEquals(listOf(1250L, 1250L), r.backend.downloads)
+        assertEquals(SelfUpdatePhase.Ready, r.state.phase)
+        assertNull(r.store.rejected)
+    }
+
+    @Test fun aRejectionHoldsOnlyThoseExactBytes() = runTest {
+        val r = readyRig { _, store, _ ->
+            store.rejected = RejectedBuild(1250, "e".repeat(64), SelfUpdateProblem.VERSION)
+        }
+        r.controller.runScheduled()
+        assertEquals(listOf(1250L), r.backend.downloads)
+    }
+
+    @Test fun aDamagedDownloadIsNotRemembered() = runTest {
+        val r = readyRig()
+        r.backend.downloadResult = SelfUpdateProblem.HASH
+        r.controller.runScheduled()
+        assertNull(r.store.rejected)
+        r.backend.downloadResult = null
+        r.controller.runScheduled()
+        assertEquals(listOf(1250L, 1250L), r.backend.downloads)
+    }
+
+    @Test fun aRejectionForAnInstalledBuildIsForgottenOnRestart() = runTest {
+        val r = rig(running = 1250) { _, store, _ ->
+            store.rejected = RejectedBuild(1250, "b".repeat(64), SelfUpdateProblem.SIGNATURE)
+        }
+        assertNull(r.store.rejected)
     }
 
     @Test fun aStagingFailureKeepsTheDownloadForAnotherTry() = runTest {
@@ -434,6 +629,45 @@ class SelfUpdateControllerTest {
         assertFalse(r.state.canUpdateNow)
     }
 
+    @Test fun noCheckRestagesACommittedInstall() = runTest {
+        val r = readyRig()
+        r.controller.runScheduled()
+        val fetches = r.backend.fetches
+        r.controller.checkNow()
+        runCurrent()
+        r.controller.runScheduled()
+        assertEquals(fetches, r.backend.fetches)
+        assertEquals(listOf(10), r.backend.staged)
+        assertEquals(SelfUpdatePhase.Installing, r.state.phase)
+    }
+
+    @Test fun castsAreHeldOnlyWhileInstalling() = runTest {
+        val r = readyRig { _, _, phone -> phone.foreground = true }
+        r.controller.runScheduled()
+        assertFalse(r.controller.holdsCasts())
+        r.controller.updateNow()
+        runCurrent()
+        assertTrue(r.controller.holdsCasts())
+        r.controller.onInstallEvent(SelfInstallEvent.Failed(10))
+        assertFalse(r.controller.holdsCasts())
+    }
+
+    @Test fun theAbandonedSessionsLateFailureDoesNotEndTheNewInstall() = runTest {
+        val r = readyRig()
+        r.controller.runScheduled()
+        r.controller.onInstallEvent(SelfInstallEvent.Confirming(10))
+        assertEquals(SelfUpdatePhase.Confirm, r.state.phase)
+        r.controller.updateNow()
+        runCurrent()
+        assertEquals(listOf(10, 11), r.backend.staged)
+        assertEquals(listOf(10, 11), r.backend.committed)
+        assertTrue(10 in r.backend.abandoned)
+        r.controller.onInstallEvent(SelfInstallEvent.Failed(10))
+        assertEquals(SelfUpdatePhase.Installing, r.state.phase)
+        r.controller.onInstallEvent(SelfInstallEvent.Failed(11))
+        assertEquals(SelfUpdatePhase.Failed(SelfUpdateProblem.INSTALL), r.state.phase)
+    }
+
     @Test fun anAnswerForAnotherSessionIsIgnored() = runTest {
         val r = readyRig()
         r.controller.runScheduled()
@@ -458,6 +692,51 @@ class SelfUpdateControllerTest {
         assertTrue(r.backend.staged.isEmpty())
     }
 
+    @Test fun aCancelledCallInAnOperationNobodyCancelledEndsAsAFailure() = runTest {
+        val r = rig()
+        r.backend.fetchThrows = kotlinx.coroutines.CancellationException("call cancelled")
+        r.controller.checkNow()
+        runCurrent()
+        assertEquals(SelfUpdatePhase.Failed(SelfUpdateProblem.NETWORK), r.state.phase)
+
+        r.backend.fetchThrows = null
+        r.backend.fetch = ManifestFetch.Found(manifest(1250))
+        r.backend.downloadThrows = kotlinx.coroutines.CancellationException("call cancelled")
+        r.controller.checkNow()
+        runCurrent()
+        assertEquals(SelfUpdatePhase.Failed(SelfUpdateProblem.DOWNLOAD), r.state.phase)
+        assertNull(r.store.pending)
+        r.backend.downloadThrows = null
+        r.controller.checkNow()
+        runCurrent()
+        assertEquals(listOf(1250L, 1250L), r.backend.downloads)
+    }
+
+    @Test fun theInstallGrantIsReadOnResumeAndNotOnEveryUpdate() = runTest {
+        val r = rig()
+        r.backend.downloadGate = CompletableDeferred()
+        r.backend.fetch = ManifestFetch.Found(manifest(1250))
+        r.phone.foreground = true
+        r.controller.checkNow()
+        runCurrent()
+        val reads = r.backend.allowedReads
+        r.controller.refresh()
+        r.controller.refresh()
+        assertEquals(reads, r.backend.allowedReads)
+        r.backend.allowed = false
+        r.controller.refresh()
+        assertTrue(r.state.installAllowed)
+        r.controller.onForeground()
+        assertFalse(r.state.installAllowed)
+        r.backend.downloadGate!!.complete(Unit)
+        runCurrent()
+    }
+
+    @Test fun aRestartWithAPendingBuildKeepsItsFileAndNotice() = runTest {
+        val r = rig(pending = manifest(1250))
+        assertEquals(listOf<ReleaseManifest?>(manifest(1250)), r.backend.discardKeeps)
+    }
+
     @Test fun autoInstallSwitchIsStored() = runTest {
         val r = rig()
         r.controller.setAutoInstall(false)
@@ -465,5 +744,9 @@ class SelfUpdateControllerTest {
         assertFalse(r.state.autoInstall)
         r.controller.setAutoInstall(true)
         assertTrue(r.store.autoInstall)
+    }
+
+    private companion object {
+        val SIGNER = "c".repeat(64)
     }
 }

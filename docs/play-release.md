@@ -554,11 +554,13 @@ The video file is served from the phone directly to the paired TV over the local
 network. Nothing is uploaded and there is no developer-operated server.
 ```
 
-Publish both release APKs as a GitHub Release and paste the two asset URLs in. Once the
-release workflow is on, every green push to `main` already publishes `build-<n>` with
-`flick-phone.apk` and `flick-tv.apk`; those are non-Play builds (the phone one updates itself
-from later releases), and the newest ten are kept, so link a build that will stay or the
-`releases/latest/download/` form of the asset URL.
+Paste the two asset URLs of a GitHub release in. Once the release workflow is on, every green
+push to `main` already publishes `build-<n>` with `flick-phone.apk` and `flick-tv.apk`; those
+are non-Play builds (the phone one updates itself from later releases), and the newest ten are
+kept, so link the `releases/latest/download/` form of the asset URL. If you publish a release
+by hand instead, create it with `gh release create … --latest=false`: phones fetch
+`releases/latest/download/flick-phone.json`, and a hand-made release marked latest has none,
+so every phone's update check fails until the next workflow release.
 
 ### Tips — no Play billing needed
 

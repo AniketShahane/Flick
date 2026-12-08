@@ -114,6 +114,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
@@ -937,9 +938,9 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         override fun pairing(tvId: String) = store.get(tvId)?.takeIf { !it.needsRepair }
         override fun tvName() = _connectedTv.value?.name
         override fun visible() = foreground
-        // A play during a TV update is answered busy (update contract §9).
-        override fun castStartInFlight() =
-            this@CastCoordinator.castStartInFlight() || tvUpdate.holdsCasts() || tvSetup.holdsCasts()
+        // A play during a TV update, or while this phone installs its own update, is answered busy (update contract §9).
+        override fun castStartInFlight() = this@CastCoordinator.castStartInFlight() || tvUpdate.holdsCasts() ||
+            tvSetup.holdsCasts() || selfUpdate?.holdsCasts() == true
         override fun castLive() = currentCastId != null || castProbeRunning() || pendingCast != null
         override fun play(item: MediaItem, fromStart: Boolean) = if (fromStart) startOver(item) else flickToTv(item)
         override fun refreshLibrary() = refreshMediaLibrary()
@@ -1946,7 +1947,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
     /** The app came back in front of the viewer; the socket held while it was away may not have survived that. */
     fun onForeground() {
         foreground = true
-        selfUpdate?.refresh()
+        selfUpdate?.onForeground()
         tvLibrary.onAppForeground()
         reconcileDiscovery()
         checkHeldLine()
@@ -4219,6 +4220,9 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
             scope,
             object : SelfUpdatePhone {
                 override fun busy() = tvWorkBlockedByCast() || tvUpdate.holdsCasts() || tvSetup.holdsCasts()
+                override fun tvInUse() = control.connection.value == ConnectionStatus.CONNECTED ||
+                    tvLibrary.linkOpen() || pairingJob?.isActive == true || blockJob?.isActive == true ||
+                    knockResumeJob?.isActive == true
                 override fun foreground() = this@CastCoordinator.foreground
             },
         )
@@ -4232,6 +4236,11 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
      * holds casts the same way, from pairing until it ends.
      */
     private fun castHeldForTvUpdate(): Boolean {
+        if (selfUpdate?.holdsCasts() == true) {
+            FlickLog.i("cast", "start refused reason=self_update")
+            openSettings()
+            return true
+        }
         if (tvSetup.holdsCasts()) {
             FlickLog.i("cast", "start refused reason=tv_setup")
             openSettings()
@@ -4256,7 +4265,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         }
         selfUpdate?.let { updater ->
             scope.launch {
-                combine(_castingItem, _castStart, _reattaching, tvUpdate.state, tvSetup.state) { _, _, _, _, _ -> Unit }
+                merge(_castingItem, _castStart, _reattaching, tvUpdate.state, tvSetup.state, control.connection)
                     .collect { updater.refresh() }
             }
         }

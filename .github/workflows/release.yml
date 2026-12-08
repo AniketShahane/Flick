@@ -27,6 +27,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     # The signing secrets live in this environment, whose deployment branches are main only.
+    # They must be the keystore that signed the phone and TV builds already installed, or no
+    # release can ever update them (phone-updates.md §3).
     environment: release
     permissions:
       contents: write
@@ -80,6 +82,10 @@ jobs:
             exit 1
           fi
 
+      # The wrapper jar runs with the signing secrets in reach, so it must be a released one.
+      - uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        if: steps.gate.outputs.enabled == 'true' && steps.version.outputs.skip == 'false'
+
       # The system default JDK is too new for this AGP and Gradle pair. No Gradle cache: a
       # signing build restores nothing another workflow wrote.
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
@@ -129,14 +135,19 @@ jobs:
           phone=$(apk_in sender/build/outputs/apk/release)
           tv=$(apk_in receiver/build/outputs/apk/release)
           build_tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
-          # Every scheme's signer line ("Signer #1 …" or "V2 Signer: …") must name the pinned certificate.
+          # --print-certs prints the signers of the highest scheme that verified only. A second pass
+          # capped at API 27 sees what the oldest supported phones (minSdk 26) verify, v1/v2; both
+          # passes must name exactly the pinned certificate.
           for apk in "$phone" "$tv"; do
-            signers=$("$build_tools/apksigner" verify --print-certs "$apk" |
-              sed -En 's/^.*Signer.* certificate SHA-256 digest: ([0-9a-f]{64})$/\1/p' | sort -u)
-            if [ "$signers" != "$EXPECTED_SIGNER" ]; then
-              echo "::error title=Wrong signer::$(basename "$apk") is not signed by exactly the pinned certificate."
-              exit 1
-            fi
+            for cap in "" "--max-sdk-version 27"; do
+              # shellcheck disable=SC2086
+              signers=$("$build_tools/apksigner" verify --print-certs $cap "$apk" |
+                sed -En 's/^.*Signer.* certificate SHA-256 digest: ([0-9a-f]{64})$/\1/p' | sort -u)
+              if [ "$signers" != "$EXPECTED_SIGNER" ]; then
+                echo "::error title=Wrong signer::$(basename "$apk") is not signed by exactly the pinned certificate (pass: ${cap:-default})."
+                exit 1
+              fi
+            done
           done
           # The string is a framework method reference, so R8 keeps it.
           tdls=$(unzip -p "$tv" 'classes*.dex' | grep -a -c setTdlsEnabled || true)
@@ -150,6 +161,7 @@ jobs:
           fi
           echo "phone=$phone" >> "$GITHUB_OUTPUT"
           echo "tv=$tv" >> "$GITHUB_OUTPUT"
+          echo "signer=$EXPECTED_SIGNER" >> "$GITHUB_OUTPUT"
 
       - name: Remove the keystore
         if: always()
@@ -162,11 +174,12 @@ jobs:
           CODE: ${{ steps.version.outputs.code }}
           PHONE_APK: ${{ steps.verify.outputs.phone }}
           TV_APK: ${{ steps.verify.outputs.tv }}
+          SIGNER: ${{ steps.verify.outputs.signer }}
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/release"
           mkdir -p "$out"
-          manifest_code=$(python3 scripts/release-manifest.py "$(dirname "$PHONE_APK")" "$HEAD_SHA" "$out/flick-phone.json")
+          manifest_code=$(python3 scripts/release-manifest.py "$(dirname "$PHONE_APK")" "$HEAD_SHA" "$SIGNER" "$out/flick-phone.json")
           if [ "$manifest_code" != "$CODE" ]; then
             echo "::error::The APK's versionCode $manifest_code is not the commit count $CODE."
             exit 1

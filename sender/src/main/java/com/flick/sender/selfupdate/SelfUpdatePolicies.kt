@@ -50,9 +50,24 @@ object SelfUpdatePolicy {
 
     fun storageNeeded(size: Long): Long = 2 * size + STORAGE_HEADROOM_BYTES
 
-    /** Downloads ride only unmetered networks unless the person asked. */
-    fun mayDownload(trigger: SelfUpdateTrigger, unmetered: Boolean): Boolean =
-        trigger == SelfUpdateTrigger.MANUAL || unmetered
+    /**
+     * Whether a check may go on to download by itself. Only on an unmetered network, and the
+     * job and the panel also wait while the TV uses this phone. Anything else is left
+     * Available, for an explicit "Download" tap.
+     */
+    fun mayDownload(trigger: SelfUpdateTrigger, unmetered: Boolean, busy: Boolean): Boolean =
+        unmetered && (trigger == SelfUpdateTrigger.MANUAL || !busy)
+
+    /** Failures that a fresh download of the same bytes would repeat. */
+    fun rejects(problem: SelfUpdateProblem): Boolean = when (problem) {
+        SelfUpdateProblem.PARSE, SelfUpdateProblem.PACKAGE, SelfUpdateProblem.SIGNATURE, SelfUpdateProblem.VERSION -> true
+        else -> false
+    }
+
+    /** The job and the panel never download a build already refused; "Check now" may try again. */
+    fun skipsRejected(trigger: SelfUpdateTrigger, rejected: RejectedBuild?, manifest: ReleaseManifest): Boolean =
+        trigger != SelfUpdateTrigger.MANUAL && rejected != null &&
+            rejected.versionCode == manifest.versionCode && rejected.sha256 == manifest.sha256
 
     /** At most one check per [PANEL_CHECK_INTERVAL_MS] from the section coming on screen; [nowMs] is monotonic. */
     fun panelCheckDue(lastCheckAtMs: Long?, nowMs: Long): Boolean =
@@ -71,6 +86,9 @@ object SelfUpdatePolicy {
     fun manualInstallAllowed(busy: Boolean): Boolean = !busy
 }
 
+/** A downloaded build that failed verification in a way a new download would repeat. */
+data class RejectedBuild(val versionCode: Long, val sha256: String, val problem: SelfUpdateProblem)
+
 /** What Android read from a downloaded file. Digests are lowercase hex SHA-256 of each certificate's encoding. */
 data class ArchiveFacts(val packageName: String, val versionCode: Long, val certificateDigests: Set<String>)
 
@@ -81,6 +99,14 @@ object SelfUpdateVerification {
     /** The TV's rule (receiver UpdateVerification): an unknown set on either side never matches, and the sets must be equal. */
     fun sameSigners(archive: Set<String>, running: Set<String>): Boolean =
         archive.isNotEmpty() && running.isNotEmpty() && archive == running
+
+    /**
+     * The manifest names a signer this installed copy does not have, so the build can never
+     * install over it. Not a security check: an unknown installed set says nothing, and
+     * [verify] still decides after the download.
+     */
+    fun signedDifferently(manifestSigner: String, installed: Set<String>): Boolean =
+        installed.isNotEmpty() && installed != setOf(manifestSigner)
 
     /**
      * Right before every install, in order; null passes. The hash guards against a damaged
