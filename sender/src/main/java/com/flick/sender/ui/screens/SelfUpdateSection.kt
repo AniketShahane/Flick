@@ -9,21 +9,15 @@ import android.text.format.Formatter
 import androidx.annotation.StringRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.LinearWavyProgressIndicator
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -36,20 +30,16 @@ import com.flick.sender.R
 import com.flick.sender.selfupdate.SelfUpdateController
 import com.flick.sender.selfupdate.SelfUpdatePhase
 import com.flick.sender.selfupdate.SelfUpdateProblem
+import com.flick.sender.selfupdate.SelfUpdateState
 import com.flick.sender.ui.theme.FlickText
 import com.flick.sender.ui.theme.LocalFlickColors
-import com.flick.sender.ui.theme.PillMorphShape
-import com.flick.sender.ui.theme.PressedPillShape
 
-/** Flick updates. Drawn only by a build with BuildConfig.SELF_UPDATE. */
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+/**
+ * Re-reads "Install unknown apps" on each resume, since the person may just have turned it on.
+ * Composed for as long as Settings shows this phone's update rows.
+ */
 @Composable
-internal fun SelfUpdateSection(controller: SelfUpdateController) {
-    val colors = LocalFlickColors.current
-    val context = LocalContext.current
-    val state by controller.state.collectAsState()
-
-    // Each resume re-reads "Install unknown apps", which the person may just have turned on.
+internal fun SelfUpdateResumeWatcher(controller: SelfUpdateController) {
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, controller) {
         val observer = LifecycleEventObserver { _, event ->
@@ -58,123 +48,130 @@ internal fun SelfUpdateSection(controller: SelfUpdateController) {
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
+}
 
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                text = stringResource(R.string.self_update_title),
-                style = FlickText.titleMedium.copy(color = colors.onSurface),
+/** This phone's row in Settings > Updates. Drawn only by a build with BuildConfig.SELF_UPDATE. */
+@Composable
+internal fun PhoneUpdateRow(state: SelfUpdateState, controller: SelfUpdateController) {
+    val context = LocalContext.current
+    val phase = state.phase
+    val status = phoneUpdateStatus(state)?.text()
+    val actions = buildList {
+        state.downloadSize?.let { size ->
+            add(
+                UpdateAction(
+                    stringResource(R.string.self_update_download, Formatter.formatShortFileSize(context, size)),
+                    controller::downloadNow,
+                ),
             )
+        }
+        if (state.canUpdateNow) add(UpdateAction(stringResource(R.string.self_update_update_now), controller::updateNow))
+    }
+    UpdateRow(
+        title = stringResource(R.string.update_row_phone),
+        status = status,
+        progress = (phase as? SelfUpdatePhase.Downloading)?.let { it.percent / 100f },
+        actions = actions,
+        builds = phoneBuildsLine(state)?.text(),
+    )
+}
+
+/** This phone's row's one line. Build numbers stand in for the generic line wherever they are known. */
+internal fun phoneUpdateStatus(state: SelfUpdateState): StatusLine? {
+    val phase = state.phase
+    val installed = state.installed.toInt()
+    val latest = state.latest?.toInt()
+    return when {
+        phase is SelfUpdatePhase.Downloading -> StatusLine(R.string.self_update_downloading, listOf(phase.percent))
+        phase == SelfUpdatePhase.Ready && state.busy -> StatusLine(R.string.self_update_busy)
+        phase == SelfUpdatePhase.Idle -> StatusLine(R.string.self_update_not_checked, listOf(installed))
+        phase == SelfUpdatePhase.UpToDate -> StatusLine(R.string.update_up_to_date_build, listOf(installed))
+        phase == SelfUpdatePhase.Available && latest != null -> StatusLine(R.string.self_update_available_build, listOf(latest))
+        phase == SelfUpdatePhase.Ready && latest != null -> StatusLine(R.string.self_update_ready_build, listOf(latest))
+        else -> selfUpdateMessage(phase)?.let { StatusLine(it) }
+    }
+}
+
+/** This phone's builds, under a status that names none and leaves the update stuck or waiting. */
+internal fun phoneBuildsLine(state: SelfUpdateState): StatusLine? {
+    val phase = state.phase
+    val stuck = phase is SelfUpdatePhase.Failed || phase == SelfUpdatePhase.SignedDifferently ||
+        phase == SelfUpdatePhase.Confirm || (phase == SelfUpdatePhase.Ready && state.busy)
+    if (!stuck) return null
+    val installed = state.installed.toInt()
+    val latest = state.latest?.toInt()?.takeIf { it != installed }
+    return if (latest != null) {
+        StatusLine(R.string.update_builds_phone, listOf(installed, latest))
+    } else {
+        StatusLine(R.string.update_builds_phone_only, listOf(installed))
+    }
+}
+
+/**
+ * Android 11 kills an app when "Install unknown apps" is granted to it (from Android 12 only on
+ * revoke), so the row is not offered while that would cut off a cast or the TV.
+ */
+internal fun installPermissionRowShown(state: SelfUpdateState): Boolean =
+    !state.installAllowed && !state.busy && !(grantRestartsApp() && state.tvInUse)
+
+private fun grantRestartsApp(): Boolean = Build.VERSION.SDK_INT == Build.VERSION_CODES.R
+
+@Composable
+internal fun InstallPermissionRow() {
+    val colors = LocalFlickColors.current
+    val context = LocalContext.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(role = Role.Button) { openInstallSettings(context) }
+            .settingsRow(),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.self_update_allow_title),
+            style = FlickText.titleMedium.copy(color = colors.primary),
+        )
+        Text(
+            text = stringResource(R.string.self_update_allow_summary),
+            style = FlickText.bodyMedium.copy(color = colors.onSurfaceDim),
+        )
+        if (grantRestartsApp()) {
             Text(
-                text = stringResource(R.string.self_update_summary),
+                text = stringResource(R.string.self_update_allow_restarts),
                 style = FlickText.bodyMedium.copy(color = colors.onSurfaceDim),
             )
         }
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = stringResource(R.string.self_update_installed, state.installed.toInt()),
-                style = FlickText.bodyMedium.copy(color = colors.onSurface),
-            )
-            Text(
-                text = state.latest?.let { stringResource(R.string.self_update_latest, it.toInt()) }
-                    ?: stringResource(R.string.self_update_latest_unknown),
-                style = FlickText.bodyMedium.copy(color = colors.onSurface),
-            )
-        }
-        val phase = state.phase
-        if (phase is SelfUpdatePhase.Downloading) {
-            LinearWavyProgressIndicator(
-                progress = { phase.percent / 100f },
-                color = colors.primary,
-                trackColor = colors.outlineSoft,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-        val status = when {
-            phase is SelfUpdatePhase.Downloading -> stringResource(R.string.self_update_downloading, phase.percent)
-            phase == SelfUpdatePhase.Ready && state.busy -> stringResource(R.string.self_update_busy)
-            else -> selfUpdateMessage(phase)?.let { stringResource(it) }
-        }
-        status?.let { Text(text = it, style = FlickText.bodyMedium.copy(color = colors.onSurfaceDim)) }
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+    }
+}
+
+@Composable
+internal fun AutoInstallRow(state: SelfUpdateState, controller: SelfUpdateController) {
+    SwitchRow(
+        title = stringResource(R.string.self_update_auto_title),
+        summary = stringResource(R.string.self_update_auto_summary),
+        checked = state.autoInstall,
+        onSelect = controller::setAutoInstall,
+        modifier = Modifier.settingsRow(),
+    )
+}
+
+@Composable
+internal fun CheckForUpdatesRow(state: SelfUpdateState, controller: SelfUpdateController) {
+    val colors = LocalFlickColors.current
+    val phase = state.phase
+    val working = phase == SelfUpdatePhase.Checking || phase is SelfUpdatePhase.Downloading ||
+        phase == SelfUpdatePhase.Installing
+    // The button's own 12 dp inset plus this 4 dp lines its label up with the rows' text.
+    Box(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp)) {
+        TextButton(
+            onClick = controller::checkNow,
+            enabled = !working,
+            modifier = Modifier.heightIn(min = 48.dp),
         ) {
-            val downloadSize = state.downloadSize
-            if (downloadSize != null) {
-                FilledTonalButton(
-                    onClick = controller::downloadNow,
-                    shapes = ButtonDefaults.shapes(shape = PillMorphShape, pressedShape = PressedPillShape),
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = colors.primaryContainer,
-                        contentColor = colors.onPrimaryContainer,
-                    ),
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Text(
-                        text = stringResource(R.string.self_update_download, Formatter.formatShortFileSize(context, downloadSize)),
-                        style = FlickText.labelMedium,
-                    )
-                }
-            }
-            if (state.canUpdateNow) {
-                FilledTonalButton(
-                    onClick = controller::updateNow,
-                    shapes = ButtonDefaults.shapes(shape = PillMorphShape, pressedShape = PressedPillShape),
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = colors.primaryContainer,
-                        contentColor = colors.onPrimaryContainer,
-                    ),
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Text(text = stringResource(R.string.self_update_update_now), style = FlickText.labelMedium)
-                }
-            }
-            val working = phase == SelfUpdatePhase.Checking || phase is SelfUpdatePhase.Downloading ||
-                phase == SelfUpdatePhase.Installing
-            TextButton(
-                onClick = controller::checkNow,
-                enabled = !working,
-                modifier = Modifier.heightIn(min = 48.dp),
-            ) {
-                Text(
-                    text = stringResource(R.string.self_update_check_now),
-                    style = FlickText.labelMedium.copy(color = if (working) colors.onSurfaceDim else colors.primary),
-                )
-            }
-        }
-        SwitchRow(
-            title = stringResource(R.string.self_update_auto_title),
-            summary = stringResource(R.string.self_update_auto_summary),
-            checked = state.autoInstall,
-            onSelect = controller::setAutoInstall,
-        )
-        // Android 11 kills an app when "Install unknown apps" is granted to it (from Android 12
-        // only on revoke), so the row is not offered while that would cut off a cast or the TV.
-        val grantRestarts = Build.VERSION.SDK_INT == Build.VERSION_CODES.R
-        if (!state.installAllowed && !state.busy && !(grantRestarts && state.tvInUse)) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .clickable(role = Role.Button) { openInstallSettings(context) },
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text(
-                    text = stringResource(R.string.self_update_allow_title),
-                    style = FlickText.titleMedium.copy(color = colors.primary),
-                )
-                Text(
-                    text = stringResource(R.string.self_update_allow_summary),
-                    style = FlickText.bodyMedium.copy(color = colors.onSurfaceDim),
-                )
-                if (grantRestarts) {
-                    Text(
-                        text = stringResource(R.string.self_update_allow_restarts),
-                        style = FlickText.bodyMedium.copy(color = colors.onSurfaceDim),
-                    )
-                }
-            }
+            Text(
+                text = stringResource(R.string.self_update_check_now),
+                style = FlickText.labelMedium.copy(color = if (working) colors.onSurfaceDim else colors.primary),
+            )
         }
     }
 }

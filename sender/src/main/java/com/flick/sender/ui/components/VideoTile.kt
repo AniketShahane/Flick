@@ -149,6 +149,12 @@ fun videoImageLoader(context: Context): ImageLoader {
             // An absolute ceiling keeps a large-heap phone from turning a proportional
             // default into an oversized gallery cache. The proportional half still lets
             // the platform's low-memory verdict shrink it further.
+            //
+            // Never cleared by the app when the UI hides, only by Coil's own trims. A cast or
+            // the TV library's ready mode keeps this process alive with no screen for hours on
+            // purpose, and the library must come back already decoded after a film or a locked
+            // screen: the film stills are held nowhere else, so each one cleared away is
+            // decoded again and fades in as if loading (docs/implementation.md).
             .memoryCache {
                 MemoryCache.Builder(appContext)
                     .maxSizeBytes(frameCacheBudgetBytes(appContext))
@@ -157,15 +163,6 @@ fun videoImageLoader(context: Context): ImageLoader {
             .build()
             .also { sharedVideoImageLoader = it }
     }
-}
-
-/**
- * Drops the loader's decoded bitmaps, for a UI that has been hidden a while. Coil trims on its
- * own only from TRIM_MEMORY_BACKGROUND, which a process kept alive by a foreground service
- * (a cast, the TV library's ready mode) may never be sent. Nothing if no loader was built.
- */
-fun trimVideoImageMemory() {
-    sharedVideoImageLoader?.memoryCache?.clear()
 }
 
 private val ArtDecodeDispatcher = Dispatchers.IO.limitedParallelism(2)

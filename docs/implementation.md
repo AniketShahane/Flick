@@ -315,13 +315,14 @@ GPU work per frame was over the 8.3 ms budget, so the costly effects are bounded
 - **No warm is unsized.** The image loader's memory cache is shared with the grid and capped
   (a third of the heap up to 96 MB, 8 MB on low-RAM phones): enough for the 2.5 screens of
   tiles the grid keeps composed — a backdrop tile holds about 1.4 MB — and the detail page over
-  them, so neither evicts the other. A foreground service (a cast, or the TV library's ready
-  mode) keeps the process alive for hours with no screen, and Coil drops decoded art only at
-  `TRIM_MEMORY_BACKGROUND`, which such a process is rarely sent; so `HiddenUiTrimTimer`
-  (`ui/components/ImageMemoryTrim.kt`, driven from `FlickApplication`) clears the memory cache
-  60 s after the last started activity stops (a configuration-change stop does not count) or
-  after `TRIM_MEMORY_UI_HIDDEN` or above, whichever arms first, and any activity start inside
-  the minute cancels it. TMDB art fades in only when it came over the network
+  them, so neither evicts the other. The app never clears it: only Coil's own trims touch it
+  (half at `TRIM_MEMORY_RUNNING_LOW` / `RUNNING_CRITICAL`, all of it at `TRIM_MEMORY_BACKGROUND`
+  and above, nothing at `UI_HIDDEN`). A foreground service (a cast, or the TV library's ready
+  mode) keeps the process alive for hours with no screen, and that is deliberate, because the
+  library must come back already decoded after a film or a locked screen. PR #44 added a timer
+  that cleared the cache a minute after the UI hid; every tile drawn after a return then decoded
+  again, and every film still, which Coil holds in no other cache, faded in again as if it were
+  loading. It was removed. TMDB art fades in only when it came over the network
   (`FetchedArtFade`); read back from disk after an eviction it lands without a fade, so a tile
   scrolled back to never looks as if it were loading again. Decodes run two at a time; the
   soft blur runs one at a time on a dispatcher of its own, so it never queues behind them. The card flip's small poster (w342) is warmed into memory at
@@ -570,9 +571,9 @@ The recall happens in two places, because one of them cannot see every cast. `op
 
 **Detail says so when a film is carrying one.** The recall happens on that screen, and the only other surface that names a selection is the subtitles sheet — reachable from Now Playing alone — so a remembered subtitle attached in silence and was flicked to the TV without the viewer ever being shown it, while the resume checkpoint on the same page announces itself under the flick pad. The row sits with the file's own facts, names the language when the record carries one and the file's own name when it does not, and is drawn only when `subtitleOwnerKey` matches the film the sheet is showing. That key is the identity of the film the selection belongs to, published from the same assignment that sets the owner so the two cannot drift; a live cast owns the selection, so browsing the library mid-cast is the ordinary way to reach Detail while another film's subtitle is attached, and `startCast` drops such a selection rather than send it. The row is read-only: detaching also forgets the memory behind it, and that decision stays on the sheet where attaching lives rather than becoming a destructive control on a page whose one action starts a cast. The file name is shown on the device and, like the URI, is never logged.
 
-### Readable video names and online search
+### Readable names and online search
 
-Phone Settings has a default-on **Readable video names** preference. It changes presentation only: Flick never renames, moves, or rewrites a video. Every phone surface that presents a `MediaItem` title and the `title` sent to the TV on a new or subtitle-triggered reload use the same live preference. Serving, URI identity, folder scope, sidecar matching, and filename parsing continue to use MediaStore's original display name. Turning the preference off restores that original filename for display, after unsafe control/bidirectional characters are removed; the only persisted value is the boolean choice, never a filename or parsed title.
+Phone Settings › Library has a default-on **Readable names** preference. It changes presentation only: Flick never renames, moves, or rewrites a video. Every phone surface that presents a `MediaItem` title and the `title` sent to the TV on a new or subtitle-triggered reload use the same live preference. Serving, URI identity, folder scope, sidecar matching, and filename parsing continue to use MediaStore's original display name. Turning the preference off restores that original filename for display, after unsafe control/bidirectional characters are removed; the only persisted value is the boolean choice, never a filename or parsed title.
 
 `VideoNames` is the single pure parser for display and online search. It NFC-normalizes ordinary Unicode without ASCII folding, removes control and filename-spoofing bidi/invisible characters while retaining meaningful script joiners, and strips only the final recognized video extension. A name is simplified beyond that only when it carries release structure: a title followed by a release year and/or `SxxEyy`, a clean trailing parenthesized year such as `Title (2024)`, or by multiple technical tags. Compound release suffixes such as `1080p-WEB-DL` count only as suffix evidence; title hyphens such as `Spider-Man` are never split. The formatter retains title, year, episode marker, apostrophes, hyphens and diacritics; known editions are retained with conservative expansion such as `DC` to `Director's Cut`. Source, resolution, codec, audio, repack, release-group, and site-ad suffixes are presentation noise only. Human titles, arbitrary local kebab/snake names, malformed names, camera/messaging timestamps and counters, UUIDs, and generated IDs take the safe extension-only fallback rather than a guessed title.
 
@@ -599,7 +600,7 @@ Settings → Film posters says the synopsis comes from TMDB too.
 
 None of these stores logs a title, a URL or a key: a failure logs its own status or the exception's class name only, because an exception's message can carry the URL and the URL carries both.
 
-The page shows them in two places. Under the heading — TMDB's logo, else the **simplified** name whatever the Readable video names setting says, since that heading stands in for a logo — the chips are two rows: the file's resolution, range and size, then its running time alone (the em dash when unscanned). All four are read off the file, so they are there from the first frame and nothing that arrives later — art, synopsis — changes the identity block's height or moves the poster sized beneath it. The old meta line (duration · MediaStore folder name) is gone: the folder is usually a raw release name and was the page's noisiest line. The synopsis itself is drawn in by pushing the poster left, as a silent-film intertitle in the poster's own colours: the poster flies onto a film strip of itself down the leading edge and a title card, framed and lit in the poster's brightest colour over a once-blurred copy of the poster, fades up beside it. The colours are read once per poster off the main thread from the decode the page already holds (`ui/IntertitleArt.kt`, palette in `ui/components/PosterPalette.kt`, JVM-tested against the prototype). Numbers and gesture rules in `docs/flick-hyperspace-phone.md` §1a.
+The page shows them in two places. Under the heading — TMDB's logo, else the **simplified** name whatever the Readable names setting says, since that heading stands in for a logo — the chips are two rows: the file's resolution, range and size, then its running time alone (the em dash when unscanned). All four are read off the file, so they are there from the first frame and nothing that arrives later — art, synopsis — changes the identity block's height or moves the poster sized beneath it. The old meta line (duration · MediaStore folder name) is gone: the folder is usually a raw release name and was the page's noisiest line. The synopsis itself is drawn in by pushing the poster left, as a silent-film intertitle in the poster's own colours: the poster flies onto a film strip of itself down the leading edge and a title card, framed and lit in the poster's brightest colour over a once-blurred copy of the poster, fades up beside it. The colours are read once per poster off the main thread from the decode the page already holds (`ui/IntertitleArt.kt`, palette in `ui/components/PosterPalette.kt`, JVM-tested against the prototype). Numbers and gesture rules in `docs/flick-hyperspace-phone.md` §1a.
 
 The service uses `WIFI_MODE_FULL_HIGH_PERF` and a partial wake lock while it owns the source. The wake lock is not reference-counted, so every acquire replaces its pending timed release. It is taken for two hours and renewed every hour (`WakeLockCeiling`) for as long as the serving generation owns the locks **and a video byte has been served within the last four hours**, the cast's start counting as one: a film or a marathon that keeps serving keeps its CPU lock however long it runs, where the single six-hour acquire it replaces lapsed silently under a cast that outlived it, and a cast that never settles stops being renewed and loses the lock at most about six hours after its last served byte — the old ceiling, measured from the last byte rather than from the start. That ceiling is not the usual way out: a cast settled in pause lets both locks go after fifteen minutes and takes them back on the first sign it is needed (see [A paused cast lets the phone sleep](#a-paused-cast-lets-the-phone-sleep)); what `WakeLockCeiling` still bounds is a finished film, which never rests, and a feed gone quiet, which is not evidence of a pause. A finished film does not wait for the ceiling either: its cast ends once the TV has reported it ended for ten unbroken minutes, which releases the lock with the service (see [A finished film ends its cast](#a-finished-film-ends-its-cast)). Bytes served after a lapse re-acquire the lock for the generation that still owns it (the 1 Hz sampler is what notices them), and nothing is acquired for a generation that has released. Its foreground notification is the phone's media notification — see [The phone's media notification](#the-phones-media-notification) — and every intent it carries is unique and immutable per `castId`. Latest-start/resource ownership gates prevent delayed A startup/failure/stop from publishing, releasing, or stopping B. `START_NOT_STICKY` and unknown intents never reconstruct a cast.
 
@@ -1678,7 +1679,7 @@ A film that reached its end used to keep its cast for as long as anyone left it:
 
 It is decided only on a `state` frame, never by a timer, so old news never ends a cast: a line that has gone quiet is left to the reattach and its own terminal. The frame that completes the run is the one that ends the cast. It holds off while a newly picked film is queued in `pendingCast`, which Stop would drop, and while a reattach is in flight, when the `stop` would not reach the TV; the next frame asks again. `FinishedCastTimeout.takeExpiry` answers once per cast, and a stale or early ask uses nothing up.
 
-The end is the viewer's own Stop — the same `stop` command, the same cleanup — with three differences: the journal gets one `cast_finished_timeout ended_ms=…` line first; the one-time support invitation is neither shown nor spent; and the phone leaves the Now Playing screen for Library but leaves any other screen where it is, since nobody asked for either. The cast service ends with its CPU and Wi-Fi locks. When "Show my library on my TV" is on, the teardown opens the TV library's 30-minute ready window exactly as at any other cast's end, and that window has a service of its own (`TvReadyService`). The TV, given the `stop`, returns to its idle screen, which lets the panel sleep only when "Open when you cast" is on and the TV is not in Low Power Standby (`SummonPolicy.idleMayRest`); otherwise it keeps the panel on as before. Replaying the film afterwards means picking it again.
+The end is the viewer's own Stop — the same `stop` command, the same cleanup — with three differences: the journal gets one `cast_finished_timeout ended_ms=…` line first; the one-time support invitation is neither shown nor spent; and the phone leaves the Now Playing screen for Library but leaves any other screen where it is, since nobody asked for either. The cast service ends with its CPU and Wi-Fi locks. When "Library on TV" is on, the teardown opens the TV library's 30-minute ready window exactly as at any other cast's end, and that window has a service of its own (`TvReadyService`). The TV, given the `stop`, returns to its idle screen, which lets the panel sleep only when "Open when you cast" is on and the TV is not in Low Power Standby (`SummonPolicy.idleMayRest`); otherwise it keeps the panel on as before. Replaying the film afterwards means picking it again.
 
 When the next episode autoplays, the TV asks for the next cast ten seconds after it offers the Up next card — for a card offered in the credits, before the end — so that cast normally never reaches the timeout. A card the TV only offers (Autoplay off, or "Still watching?" unanswered), or a next episode the phone refuses, does, and the card goes with the cast. The stop lands on a film the TV already counts as ended, so it is not taken as a credits sample.
 
@@ -1744,8 +1745,8 @@ The TV can show the phone's video library and play from it with the remote. The 
 contract is [library-channel.md](design/library-channel.md); this section says where it lives.
 
 - **A second socket, not a control-v2 change.** The phone dials `ws://<tv>:<control-port>/library`
-  only while control v2 is authenticated to that TV, **Show my library on my TV** (phone
-  Settings, on by default) is on and media access is granted. Its own HMAC proof uses the
+  only while control v2 is authenticated to that TV, **Library on TV** (phone
+  Settings › Your TV, on by default) is on and media access is granted. Its own HMAC proof uses the
   pairing key with the `Flick-Library-V1` domain, so the two routes can never accept each
   other's proofs, and the apps can be updated in either order. An old TV answers 404 and the
   phone stops trying until the next app start.
@@ -1833,8 +1834,9 @@ contract is [library-channel.md](design/library-channel.md); this section says w
   frame (`ServeWakePolicy.wanted`: everything but `browsing` and unknown frames) takes the same
   10-s `holdBriefWake`, re-armed at most every 2 s (`MinIntervalGate`): a packet wakes a
   sleeping phone only long enough to be received, and the thumbnail encode, detail lookup or
-  cast start behind it would otherwise sit half-done until the next wake. Settings › Show my library on my TV says the TV can
-  wake Flick and offers the battery settings when the exemption is missing.
+  cast start behind it would otherwise sit half-done until the next wake. While Library on TV is
+  on, Settings' battery advisory (shown only while the exemption is missing) names the TV waking
+  Flick as a reason, and on Samsung phones the library row adds the Never sleeping apps step.
 - **Connect on open** (contract §3). `CastCoordinator.onForeground` runs the silent resume (kind
   `OPEN`, no knock host, no wake lock) to the last TV when `OpenResumePolicy.shouldResume` holds:
   the library setting on, a ready pairing (last, not `needsRepair`), media access granted,
@@ -1898,7 +1900,7 @@ contract is [library-channel.md](design/library-channel.md); this section says w
   (`prompt choice=connect`, or `skipped=<no_pairing|cast_live|setting|linked|other_tv|busy|
   resuming>`); Not now snoozes that TV for 10 min
   (`prompt choice=later`). The prompt is cancelled when control authenticates to that TV, when
-  the setting goes off, or when a knock finds the pairing gone. Settings › Show my library on my
+  the setting goes off, or when a knock finds the pairing gone. Settings › Your TV › Library on
   TV › When your TV opens Flick: "Ask me first" (default) / "Automatic", persisted as
   `connect_mode` in `flick_tv_library`.
 - **TV doorbell client** (contract §13.4). Per paired phone the TV remembers `1|host|port[|proven]`
@@ -2071,7 +2073,7 @@ on it, so later versions may only add frame types. This section says where thing
   leftover transfer files at every start. TV Settings shows **Updates from your phone: Allowed /
   Not allowed** (the "Install unknown apps" grant), and selecting it opens that Android page.
 - **Phone side** (`sender/.../update/`). `TvUpdateController` (owned by `FlickController`) reads
-  the TV's status when the **Flick on your TV** panel in phone Settings opens, and after each
+  the TV's status when phone Settings opens (its row is Updates › **Your TV**), and after each
   control-v2 authentication while it is open. It dials only the endpoint control v2 last verified.
   **Update TV** appears only when the carried build is newer than the TV's and nothing is casting.
   `TvUpdateLink` streams the asset through the WebSocket's back-pressure; a send stalled for 15 s
@@ -2123,7 +2125,7 @@ self-update".
   API keys and is signed by that keystore.
 - **Where things live** (`sender/.../selfupdate/`). `ReleaseManifest.kt` parses the manifest
   and builds the two URLs. `SelfUpdatePolicies.kt` holds the pure rules: automatic downloads
-  only unmetered and never while busy (Check now downloads unmetered even then; anything else
+  only unmetered and never while busy (Check for updates downloads unmetered even then; anything else
   waits for **Download (size)**), which failures are remembered as a rejected build, panel
   checks at most every 10 minutes, the auto-install conditions, the manifest-signer pre-check
   and `SelfUpdateVerification` (hash → parse → package → signer set → version), run right
@@ -2149,7 +2151,8 @@ self-update".
   Flick not in front, posts one notice per downloaded build (`SelfUpdatePolicy.readyNoticeDue`,
   the build kept as `readyNoticeFor` once shown) on the same channel and id 44; its tap opens
   phone Settings (`MainActivity.EXTRA_OPEN_UPDATES`).
-- **Settings.** `ui/screens/SelfUpdateSection.kt`, after **Flick on your TV**. Each resume
+- **Settings.** `ui/screens/SelfUpdateSection.kt`: the **This phone** row, the automatic switch and
+  **Check for updates** in Settings › Updates, around the **Your TV** row. Each resume
   calls `panelShown()`, which re-reads "Install unknown apps" (cached otherwise; also re-read
   on `onForeground`) and checks if due. **Allow Flick to install updates** is hidden while busy
   and, on Android 11, which kills the app when the grant is given, also while the TV uses the
@@ -2192,7 +2195,7 @@ Security notes are in SECURITY.md, "TV setup from the phone".
   a pairing code ("TV at address"), never an adb mDNS instance name, which the TV chooses.
   `TvSetupController.kt` is the state machine, owned by `FlickController`.
   The UI is `ui/screens/TvSetupScreen.kt`, shown inside Settings from the **Set up Flick on a TV**
-  row under **Flick on your TV**.
+  row in Settings › Your TV.
 - **Flow.** The person turns on Developer options and Wireless debugging on the TV and chooses
   **Pair device with pairing code**, picks the TV from the list (or types its IPv4 address, with
   or without the port the TV shows after it) and types the 6-digit code. The controller then:
