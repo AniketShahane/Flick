@@ -53,23 +53,23 @@ object AdbPairing {
 
         val socket = try {
             connect(endpoint)
-        } catch (_: IOException) {
-            return PairOutcome.Failed("connect")
+        } catch (e: IOException) {
+            return PairOutcome.Failed("connect", e)
         }
         var connection: AdbTlsConnection? = null
         try {
             connection = try {
                 tls.upgrade(socket, identity)
-            } catch (_: IOException) {
-                return PairOutcome.Failed("tls")
+            } catch (e: IOException) {
+                return PairOutcome.Failed("tls", e)
             }
             return exchange(connection, code, peerInfo)
         } catch (e: SocketTimeoutException) {
-            return PairOutcome.Failed("timeout")
+            return PairOutcome.Failed("timeout", e)
         } catch (e: IOException) {
-            return PairOutcome.Failed("io")
+            return PairOutcome.Failed("io", e)
         } catch (e: GeneralSecurityException) {
-            return PairOutcome.Failed("crypto")
+            return PairOutcome.Failed("crypto", e)
         } finally {
             peerInfo.fill(0)
             closeQuietly(connection)

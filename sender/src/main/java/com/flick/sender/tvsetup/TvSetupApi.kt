@@ -46,7 +46,15 @@ sealed interface PairOutcome {
     data object WrongCode : PairOutcome
 
     /** Anything else; [reason] is a fixed token for logs, never shown or built from peer text. */
-    data class Failed(val reason: String) : PairOutcome
+    data class Failed(val reason: String) : PairOutcome {
+        /** What was thrown, for logs only; no part of equality. */
+        var cause: Throwable? = null
+            private set
+
+        constructor(reason: String, cause: Throwable?) : this(reason) {
+            this.cause = cause
+        }
+    }
 }
 
 /** An adb connection to a TV, authenticated with a paired [AdbIdentity]. One command at a time. */
