@@ -135,30 +135,37 @@ object AdbConnector {
                 AdbWire.AUTH -> throw IOException("adb: plain adb port, not Wireless debugging")
                 else -> throw IOException("adb: expected STLS")
             }
-            AdbWire.write(rawOut, AdbWire.STLS, AdbWire.STLS_VERSION, 0)
+            // From here the port has shown itself to be adbd's Wireless debugging port.
+            try {
+                AdbWire.write(rawOut, AdbWire.STLS, AdbWire.STLS_VERSION, 0)
 
-            // adbd rejects an unknown certificate with a TLS alert; under TLS 1.3 that alert can
-            // arrive after the client's handshake completed, on the first read.
-            val tlsConnection = try {
-                tls.upgrade(socket, identity)
-            } catch (e: SSLException) {
-                throw AdbNotPairedException("adb: TLS refused")
+                // adbd rejects an unknown certificate with a TLS alert; under TLS 1.3 that alert can
+                // arrive after the client's handshake completed, on the first read.
+                val tlsConnection = try {
+                    tls.upgrade(socket, identity)
+                } catch (e: SSLException) {
+                    throw AdbNotPairedException("adb: TLS refused")
+                }
+                connection = tlsConnection
+                val input = DataInputStream(tlsConnection.input)
+                val cnxn = try {
+                    AdbWire.read(input, AdbWire.MAX_PAYLOAD)
+                } catch (e: SSLException) {
+                    throw AdbNotPairedException("adb: TLS refused")
+                }
+                when (cnxn.command) {
+                    AdbWire.CNXN -> Unit
+                    AdbWire.AUTH -> throw AdbNotPairedException("adb: device asked for key auth")
+                    else -> throw IOException("adb: expected CNXN")
+                }
+                if (cnxn.arg1 <= 0) throw IOException("adb: bad max payload")
+                val maxPayload = minOf(AdbWire.MAX_PAYLOAD, cnxn.arg1)
+                return AdbTlsShell(socket, tlsConnection, input, maxPayload, limits)
+            } catch (e: AdbNotPairedException) {
+                throw e
+            } catch (e: IOException) {
+                throw AdbWirelessPortException("adb: connection broke after STLS", e)
             }
-            connection = tlsConnection
-            val input = DataInputStream(tlsConnection.input)
-            val cnxn = try {
-                AdbWire.read(input, AdbWire.MAX_PAYLOAD)
-            } catch (e: SSLException) {
-                throw AdbNotPairedException("adb: TLS refused")
-            }
-            when (cnxn.command) {
-                AdbWire.CNXN -> Unit
-                AdbWire.AUTH -> throw AdbNotPairedException("adb: device asked for key auth")
-                else -> throw IOException("adb: expected CNXN")
-            }
-            if (cnxn.arg1 <= 0) throw IOException("adb: bad max payload")
-            val maxPayload = minOf(AdbWire.MAX_PAYLOAD, cnxn.arg1)
-            return AdbTlsShell(socket, tlsConnection, input, maxPayload, limits)
         } catch (e: Throwable) {
             closeQuietly(connection)
             closeQuietly(socket)

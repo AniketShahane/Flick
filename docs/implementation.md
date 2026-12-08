@@ -2200,9 +2200,10 @@ Security notes are in SECURITY.md, "TV setup from the phone".
   **Pair device with pairing code**, picks the TV from the list (or types its IPv4 address, with
   or without the port the TV shows after it) and types the 6-digit code. The controller then:
   creates a fresh identity → finds the pairing port and pairs → finds the connect port and
-  connects (an `AdbNotPairedException`
-  is retried 3 times, 700 ms apart, with the same identity, since adbd answers the pairing before
-  the framework stores the key) → reads the installed
+  connects (a port that answers as Wireless debugging and then turns the key down, or drops the
+  connection before it is up, is tried again there with the same identity for about 15 s
+  (`RIGHT_PORT_RETRY_MS`): adbd answers the pairing before the framework stores the key, and it
+  is the right port either way, so a refusal also ends the search for other ports) → reads the installed
   version → if the TV's is newer, stops (`TV_NEWER`); if equal, skips the install; otherwise
   streams the carried APK into `cmd package install -r -S <size>` with progress → grants "Install
   unknown apps" and "Display over other apps" with `appops` and reads both back → opens Flick TV
@@ -2284,7 +2285,8 @@ Security notes are in SECURITY.md, "TV setup from the phone".
   it checks NsdManager discovery and the port search, then drives the real `TvSetupController`
   with `PlatformTvSetupBackend`, the carried TV build and a discovery that says nothing, given
   only the device's address: a wrong code, then the right one, through pairing, connecting, the
-  install, both permissions and turning Wireless debugging off. It runs on the emulator's own
+  install, both permissions and turning Wireless debugging off. It also checks that a key the
+  device has never seen is turned down at the connect port as `AdbNotPairedException`. It runs on the emulator's own
   address, so it proves the protocol and the flow, not behaviour over real Wi-Fi.
   `tools/tvsetup-probe` runs the same client classes from a computer against
   a real TV (`scan <tv-ip>`, `pair <tv-ip> <pairing-port> <code> …`).

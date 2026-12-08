@@ -79,6 +79,12 @@ class WirelessDebuggingInteropTest {
         val shownConnect = awaitNotNull("connect address on the Wireless debugging screen", 20_000) { shownEndpoints().firstOrNull() }
         note("settings shows connect=${shownConnect.host}:${shownConnect.port}")
 
+        // What a TV that has not stored the pairing yet, or has forgotten it, answers at its connect port.
+        val backend = PlatformTvSetupBackend()
+        val turnedAway = runCatching { backend.connect(shownConnect, backend.newIdentity()) {}.close() }.exceptionOrNull()
+        note("unpaired key at the connect port: ${turnedAway?.javaClass?.simpleName} cause=${turnedAway?.cause?.javaClass?.simpleName}")
+        check("a key the device does not know is turned down as not paired", turnedAway is AdbNotPairedException)
+
         device.wait(Until.findObject(By.text(PAIR_WITH_CODE)), 10_000)?.click() ?: fail("no '$PAIR_WITH_CODE' row")
         val code = awaitNotNull("pairing code", 15_000) { device.findObject(By.text(CODE))?.text }
         val shownPairing = awaitNotNull("pairing address in the dialog", 10_000) { shownEndpoints().firstOrNull { it != shownConnect } }
@@ -130,7 +136,10 @@ class WirelessDebuggingInteropTest {
 
             onMain { controller.reset() }
             check("the right code is accepted as input", onMain { controller.pairManually(wifi, "", code) } == null)
-            val end = awaitOrNull(600_000) { controller.state.value.phase.takeIf { !isRunning(it) && it != TvSetupPhase.Choosing } }
+            // Nobody is here to type a port, so that prompt is an end too.
+            val end = awaitOrNull(600_000) {
+                controller.state.value.phase.takeIf { (!isRunning(it) && it != TvSetupPhase.Choosing) || it is TvSetupPhase.WaitingForConnectPort }
+            }
             note("after the right code: $end")
             val result = (end as? TvSetupPhase.Done)?.result
             check("setup finishes with only the address and the code", result != null)

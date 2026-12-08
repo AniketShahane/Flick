@@ -217,6 +217,21 @@ class AdbTransportTest {
         }
     }
 
+    @Test fun aConnectionLostAfterStlsIsTheRightPortBreaking() {
+        withDevice({ d ->
+            d.expect(AdbWire.CNXN)
+            d.send(AdbWire.STLS, AdbWire.STLS_VERSION, 0)
+            d.expect(AdbWire.STLS)
+            // The device hangs up here: the fake TLS passes bytes through, so the client's first read ends.
+        }) { endpoint, connector ->
+            try {
+                AdbConnector.connect(endpoint, testIdentity, FakeTls(), connector)
+                fail("expected AdbWirelessPortException")
+            } catch (_: AdbWirelessPortException) {
+            }
+        }
+    }
+
     @Test fun aRejectedHandshakeMeansNotPaired() {
         withDevice({ d ->
             d.expect(AdbWire.CNXN)

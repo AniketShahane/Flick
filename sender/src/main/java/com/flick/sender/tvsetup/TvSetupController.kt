@@ -486,8 +486,11 @@ internal class TvSetupController(
                 shell = connectPatiently(run, network, AdbEndpoint(host, candidate.port), identity)
                 log("connect port source=${candidate.source}")
             } catch (e: ConnectFailure) {
-                // Only adbd's Wireless debugging port can turn this key down; anything else is another service.
-                if (e.problem == TvSetupProblem.NOT_PAIRED) retry = e.problem
+                // Only adbd's Wireless debugging port can turn this key down, so no other port is worth a try.
+                if (e.problem == TvSetupProblem.NOT_PAIRED) {
+                    retry = e.problem
+                    break
+                }
             }
         }
 
@@ -592,20 +595,29 @@ internal class TvSetupController(
      * Connects as [identity]. adbd answers the pairing before the framework has stored the key,
      * so a refusal right after pairing is retried a few times before it counts.
      */
+    /**
+     * A port that answers as adbd's Wireless debugging and then turns the key down or drops the
+     * connection is the right port at a bad moment: the TV stores a new pairing a moment after
+     * it confirms it, and Wi-Fi drops packets. It is tried again there rather than given up on.
+     */
     private suspend fun connectPatiently(run: Run, network: TvSetupBackend, target: AdbEndpoint, identity: AdbIdentity): AdbShell {
-        var refusals = 0
+        var attempt = 0
         while (true) {
-            try {
+            val turnedAway: IOException = try {
                 return blocking { network.connect(target, identity, run::track).also(run::adopt) }
             } catch (e: AdbNotPairedException) {
-                refusals++
-                log("connect refused attempt=$refusals")
-                if (refusals > NOT_PAIRED_RETRIES) throw ConnectFailure(TvSetupProblem.NOT_PAIRED)
-                delay(NOT_PAIRED_RETRY_MS)
+                e
+            } catch (e: AdbWirelessPortException) {
+                e
             } catch (e: IOException) {
                 log("connect failed${errorText(e)}")
                 throw ConnectFailure(TvSetupProblem.NOT_REACHABLE)
             }
+            val refused = turnedAway is AdbNotPairedException
+            log("connect ${if (refused) "refused" else "broke"} attempt=${attempt + 1}${if (refused) "" else errorText(turnedAway.cause)}")
+            val wait = RIGHT_PORT_RETRY_MS.getOrNull(attempt++)
+                ?: throw ConnectFailure(if (refused) TvSetupProblem.NOT_PAIRED else TvSetupProblem.NOT_REACHABLE)
+            delay(wait)
         }
     }
 
@@ -732,8 +744,12 @@ internal class TvSetupController(
         /** How long a setup, which holds casts and a connection, waits for the reinstall answer. */
         const val REINSTALL_ANSWER_LIMIT_MS = 5 * 60_000L
 
-        const val NOT_PAIRED_RETRIES = 3
-        const val NOT_PAIRED_RETRY_MS = 700L
+        /**
+         * Waits between tries at a port that answered as Wireless debugging and then turned the
+         * key down or broke: quick at first for the moment the TV takes to store a pairing, then
+         * slower for a busy TV or a Wi-Fi drop. About 15 s in all.
+         */
+        val RIGHT_PORT_RETRY_MS: List<Long> = listOf(700L, 700L, 1_500L, 1_500L, 3_000L, 3_000L, 4_000L)
 
         /**
          * Open ports from the search tried for each of the two ports. A TV has a handful open;
