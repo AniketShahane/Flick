@@ -9,6 +9,7 @@ import android.os.Handler
 import android.os.Looper
 import com.flick.sender.media.releaseInheritedUriGrants
 import com.flick.sender.media.releaseRetiredSubtitleFolder
+import com.flick.sender.net.ApiKeys
 import com.flick.sender.net.CastCoordinator
 import com.flick.sender.net.FilmDetailsStore
 import com.flick.sender.net.FilmPosters
@@ -34,7 +35,8 @@ class FlickApplication : Application() {
         private set
     override fun onCreate() {
         super.onCreate()
-        // First, so the platform's loader thread has the most head start on the poster cache
+        ApiKeys.install(applicationContext)
+        // Next, so the platform's loader thread has the most head start on the poster cache
         // the library's first tiles read in composition.
         FilmPosters.warm(applicationContext)
         IncidentJournal.install(applicationContext)

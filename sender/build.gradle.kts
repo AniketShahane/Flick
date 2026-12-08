@@ -1,7 +1,11 @@
 // Imported rather than written as `java.util.Properties`: inside a Kotlin build script
 // `java` resolves to Gradle's own java extension, not to the package root, so the
 // qualified name does not compile here.
+import com.android.build.api.variant.BuildConfigField
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
 import java.net.URI
+import java.security.MessageDigest
 import java.util.Properties
 
 plugins {
@@ -182,6 +186,15 @@ val uploadSigning: Map<String, String>? = run {
     }
 }
 
+/**
+ * The GitHub repository phone self-update reads releases from (docs/design/phone-updates.md).
+ * A fork that publishes its own releases sets `-Pflick.updateRepo=owner/name`.
+ */
+val updateRepo: String = providers.gradleProperty("flick.updateRepo").orNull?.trim() ?: "AniketShahane/Flick"
+if (!Regex("[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}").matches(updateRepo)) {
+    throw GradleException("flick.updateRepo must be owner/name, as in github.com/owner/name.")
+}
+
 /** Java string-literal escaping: BuildConfig is generated source, not a resource. */
 fun javaStringLiteral(value: String): String = value
     .replace("\\", "\\\\")
@@ -197,8 +210,8 @@ android {
         applicationId = "com.flick.sender"
         minSdk = 26
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 5
-        versionName = "1.0.0"
+        versionCode = rootProject.extra["flickBuildNumber"] as Int
+        versionName = "1.0.$versionCode"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -294,6 +307,12 @@ android {
         buildConfig = true
     }
 
+    androidResources {
+        // The carried TV APK is already a zip; stored, the phone streams it straight from
+        // the asset without inflating it.
+        noCompress += "apk"
+    }
+
     packaging {
         resources {
             // Ktor + kotlinx-io + SLF4J each ship license/notice metadata under
@@ -309,6 +328,98 @@ android {
                 "/META-INF/*.kotlin_module",
             )
         }
+    }
+}
+
+/**
+ * Copies the TV APK of the same build type into this build's assets as `flick-tv.apk`, with
+ * `flick-tv.json` describing it (docs/design/update-channel.md §9). The phone hands exactly
+ * these bytes to the TV, so the two apps always move as a matched pair.
+ */
+abstract class CarryTvBuild : DefaultTask() {
+    /** AGP's APK output directory for one receiver variant: the APK plus output-metadata.json. */
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.NAME_ONLY)
+    abstract val tvApkDirectory: ConfigurableFileCollection
+
+    @get:OutputDirectory
+    abstract val outputDirectory: DirectoryProperty
+
+    @TaskAction
+    fun carry() {
+        val directory = tvApkDirectory.files.single()
+        @Suppress("UNCHECKED_CAST")
+        val metadata = JsonSlurper().parse(directory.resolve("output-metadata.json")) as Map<String, Any?>
+        @Suppress("UNCHECKED_CAST")
+        val element = (metadata["elements"] as List<Map<String, Any?>>).single()
+        val apk = directory.resolve(element["outputFile"] as String)
+        val out = outputDirectory.get().asFile.apply { deleteRecursively(); mkdirs() }
+        apk.copyTo(out.resolve("flick-tv.apk"))
+        val digest = MessageDigest.getInstance("SHA-256")
+        apk.inputStream().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        val manifest = linkedMapOf(
+            "versionCode" to (element["versionCode"] as Number).toInt(),
+            "versionName" to element["versionName"] as String,
+            "size" to apk.length(),
+            "sha256" to digest.digest().joinToString("") { "%02x".format(it) },
+        )
+        out.resolve("flick-tv.json").writeText(JsonOutput.toJson(manifest))
+    }
+}
+
+val carriedUsage: Usage = objects.named(Usage::class.java, "flick-carried-tv-apk")
+val carriedTvApks: Map<String, Configuration> = listOf("debug", "release").associateWith { type ->
+    configurations.create("carriedTvApk${type.replaceFirstChar(Char::uppercase)}In") {
+        isCanBeConsumed = false
+        isCanBeResolved = true
+        attributes.attribute(Usage.USAGE_ATTRIBUTE, carriedUsage)
+        attributes.attribute(Attribute.of("com.flick.buildType", String::class.java), type)
+    }.also { dependencies.add(it.name, project(":receiver")) }
+}
+
+val ideTestOnly: Boolean = providers.gradleProperty("android.injected.testOnly").orNull?.toBoolean() == true
+
+androidComponents {
+    onVariants { variant ->
+        val playStore = rootProject.extra["flickPlayStore"] as Boolean
+        // False compiles the adb client out: Play flags its trust-all TrustManager on sight.
+        variant.buildConfigFields?.put(
+            "TV_SETUP",
+            BuildConfigField("boolean", (!playStore).toString(), "Set up Flick on a TV over Wireless debugging"),
+        )
+        // Only a release build outside Play updates itself: debug builds come from a computer,
+        // and Play forbids it. The overlay manifest holds the install permissions and components.
+        val selfUpdate = variant.buildType == "release" && !playStore
+        if (selfUpdate) variant.sources.manifests.addStaticManifestFile("src/updates/AndroidManifest.xml")
+        variant.buildConfigFields?.put(
+            "SELF_UPDATE",
+            BuildConfigField("boolean", selfUpdate.toString(), "Updates itself from GitHub Releases (phone-updates.md)"),
+        )
+        variant.buildConfigFields?.put(
+            "UPDATE_REPO",
+            BuildConfigField("String", "\"${javaStringLiteral(updateRepo)}\"", "owner/name of the release repository"),
+        )
+        val carried = carriedTvApks[variant.buildType] ?: return@onVariants
+        if (playStore) return@onVariants
+        // Android Studio's Run passes android.injected.testOnly=true to the whole build, so the
+        // TV APK built beside it is testOnly, which PackageInstaller and `pm install -r` both
+        // refuse. Such a phone build carries no TV build (no update action, no TV setup) rather
+        // than one no TV can install; IDE Run of the phone app itself keeps working.
+        if (ideTestOnly) {
+            logger.warn("flick: android.injected.testOnly is set; ${variant.name} carries no TV build")
+            return@onVariants
+        }
+        val carry = tasks.register<CarryTvBuild>("carryTvBuild${variant.name.replaceFirstChar(Char::uppercase)}") {
+            tvApkDirectory.from(carried)
+        }
+        variant.sources.assets?.addGeneratedSourceDirectory(carry, CarryTvBuild::outputDirectory)
     }
 }
 

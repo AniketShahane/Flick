@@ -257,6 +257,9 @@ internal class TvLibrary(
 
     fun select(enabled: Boolean) = preference.select(enabled)
 
+    /** The TV holds the library link to this phone. */
+    fun linkOpen(): Boolean = link.isOpen
+
     fun selectConnectMode(mode: TvConnectMode) = connectModePreference.select(mode)
 
     // --- Link lifecycle (contract §3) ---------------------------------------

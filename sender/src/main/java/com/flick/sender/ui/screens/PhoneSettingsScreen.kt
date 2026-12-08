@@ -35,6 +35,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.ToggleButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -52,6 +53,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.flick.sender.BuildConfig
 import com.flick.sender.R
 import com.flick.sender.library.TvConnectMode
 import com.flick.sender.net.FilmPosters
@@ -94,6 +96,15 @@ fun PhoneSettingsScreen(
     val filmPosters by controller.filmPosters.collectAsState()
     val tvLibrary by controller.tvLibraryEnabled.collectAsState()
     val tvConnectMode by controller.tvConnectMode.collectAsState()
+    val tvUpdate by controller.tvUpdateState.collectAsState()
+    val tvSetup by controller.tvSetupState.collectAsState()
+
+    // Contract §9: the TV's build is read when this panel opens, and again after each
+    // control authentication while it stays open.
+    DisposableEffect(controller) {
+        controller.openTvUpdatePanel()
+        onDispose { controller.closeTvUpdatePanel() }
+    }
 
     // The dock floats over this surface too, above the nav, so the foot of the scroll has
     // to clear both of them while a cast is live — otherwise the screen's final controls sit
@@ -103,6 +114,30 @@ fun PhoneSettingsScreen(
         barHeight = LocalNavMetrics.current.height,
         dockLive = castingItem != null,
     )
+
+    if (tvSetup.screenOpen) {
+        TvSetupScreen(
+            state = tvSetup,
+            actions = remember(controller) {
+                TvSetupActions(
+                    onBack = controller::closeTvSetup,
+                    onShown = controller::tvSetupShown,
+                    onLeave = controller::closeTvSetup,
+                    onOpenWhenDone = controller::setTvSetupOpenWhenDone,
+                    onTurnOffWhenDone = controller::setTvSetupTurnOffWhenDone,
+                    onPair = controller::pairTvForSetup,
+                    onPairManually = controller::pairTvForSetupManually,
+                    onConnectPort = controller::enterTvSetupConnectPort,
+                    onConfirmReinstall = controller::confirmTvSetupReinstall,
+                    onDeclineReinstall = controller::declineTvSetupReinstall,
+                    onCancel = controller::cancelTvSetup,
+                    onRetry = controller::resetTvSetup,
+                )
+            },
+            bottomClearance = bottomClearance,
+        )
+        return
+    }
 
     Column(
         Modifier
@@ -169,6 +204,22 @@ fun PhoneSettingsScreen(
             batteryExempt = batteryExempt,
             onRequestBatteryExemption = onRequestBatteryExemption,
         )
+        if (!tvUpdate.hidden) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                TvUpdateSection(
+                    state = tvUpdate,
+                    onUpdate = controller::updateTv,
+                    onCancel = controller::cancelTvUpdate,
+                    onOpenSetup = if (tvSetup.available) controller::openTvSetup else null,
+                )
+                if (tvSetup.available) {
+                    TvSetupEntry(running = tvSetup.running, onOpen = controller::openTvSetup)
+                }
+            }
+        }
+        if (BuildConfig.SELF_UPDATE) {
+            controller.selfUpdate?.let { SelfUpdateSection(it) }
+        }
         AppearanceSection(preference = themePreference, onSelect = onSelectTheme)
         if (supportAvailable) {
             SupportFlickSection(onOpen = onOpenSupport)
@@ -371,7 +422,7 @@ internal fun TvLibrarySection(
 }
 
 @Composable
-private fun SwitchRow(title: String, summary: String, checked: Boolean, onSelect: (Boolean) -> Unit) {
+internal fun SwitchRow(title: String, summary: String, checked: Boolean, onSelect: (Boolean) -> Unit) {
     val colors = LocalFlickColors.current
     val spoken = stringResource(R.string.settings_video_names_a11y, title, summary)
     val state = stringResource(

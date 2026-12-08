@@ -131,7 +131,7 @@ internal class PromptSnooze(private val windowMs: Long = WINDOW_MS) {
 
 /** The prompt's notification and PendingIntent identities, apart from Android so they are testable. */
 internal object ConnectPromptIds {
-    /** Above every fixed notification id the app uses (the cast's 42, the ready window's 43). */
+    /** Above every fixed notification id the app uses (the cast's 42, the ready window's 43, the self-update notice's 44). */
     const val BASE = 1_000
     private const val SPAN = 1 shl 20
 

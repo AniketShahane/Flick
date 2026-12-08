@@ -247,4 +247,56 @@ class SummonLedgerTest {
 
         assertNull(ledger.wakeResumed(attempt.id))
     }
+
+    // --- Unscored attempts (update-channel §5) -----------------------------------
+
+    @Test fun anUnscoredMissMovesNoStrikeAndSetsNoLatch() {
+        val ledger = ledger(strikes = 2)
+        val attempt = ledger.issue(nowMs = 0L, interactive = true, scored = false)
+
+        assertNull(ledger.missed(attempt.id, nowMs = 8_000L, wakeResumed = false))
+        assertEquals(2, ledger.strikes)
+        assertFalse(ledger.blocked)
+        assertFalse(ledger.missedLatch)
+        assertEquals(AttemptState.Abandoned, ledger.inFlight?.state)
+        // Resolved once: nothing scores it later.
+        assertNull(ledger.missed(attempt.id, nowMs = 9_000L, wakeResumed = false))
+        assertEquals(2, ledger.strikes)
+    }
+
+    @Test fun anUnscoredMissNeverBlocksAtTheLimit() {
+        val ledger = ledger(strikes = SummonStrikePolicy.LIMIT - 1)
+        val attempt = ledger.issue(nowMs = 0L, interactive = true, scored = false)
+
+        assertNull(ledger.missed(attempt.id, nowMs = 8_000L, wakeResumed = false))
+        assertFalse(ledger.blocked)
+        assertEquals(SummonStrikePolicy.LIMIT - 1, ledger.strikes)
+    }
+
+    @Test fun anUnscoredOpenClearsNoStrikesAndOpensNoBounceWindow() {
+        val ledger = ledger(strikes = 2)
+        val attempt = ledger.issue(nowMs = 0L, interactive = true, scored = false)
+
+        assertEquals(1_000L, ledger.opened(attempt.id, nowMs = 1_000L))
+        assertEquals(AttemptState.Opened, ledger.inFlight?.state)
+        assertEquals(2, ledger.strikes)
+        // A scored open at the same moment would make this a bounce.
+        assertEquals(LatchReason.LeftDuringCast, ledger.leftDuringCast(nowMs = 2_000L, beforeReady = true))
+    }
+
+    @Test fun anUnscoredAttemptLeavesAnEarlierStrikesLateCorrectionAlone() {
+        val ledger = ledger()
+        val cast = ledger.issue(nowMs = 0L, interactive = true)
+        assertNotNull(ledger.missed(cast.id, nowMs = 8_000L, wakeResumed = false))
+        val update = ledger.issue(nowMs = 9_000L, interactive = true, scored = false)
+        assertNull(ledger.missed(update.id, nowMs = 14_000L, wakeResumed = false))
+        assertNull(ledger.wakeResumed(update.id))
+        assertEquals(1, ledger.strikes)
+        assertNotNull(ledger.wakeResumed(cast.id))
+        assertEquals(0, ledger.strikes)
+    }
+
+    @Test fun aScoredAttemptIsTheDefault() {
+        assertTrue(ledger().issue(nowMs = 0L, interactive = true).scored)
+    }
 }

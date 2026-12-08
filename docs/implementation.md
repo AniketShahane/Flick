@@ -443,10 +443,12 @@ content:// media ── CastServerService ── HTTP ranges ──> Media3 hard
        └──── application CastCoordinator <── WebSocket v2 ──────┘
        |                                            control server
        └──── TvLibrary (catalog, play) <──── /library WebSocket ──┘
+       |                                      (same port, own proof)
+       └──── TvUpdateController (one APK) ──> /update WebSocket ──┘
                                               (same port, own proof)
 ```
 
-The sender's Ktor CIO media server reads directly from a `ParcelFileDescriptor`/`FileChannel`; it does not cache or copy the whole file. The TV's Ktor CIO WebSocket server carries pairing/control/state on `/control`, and the phone's display catalog on `/library` (see [The TV library](#the-tv-library)); neither route can browse files or request arbitrary URLs.
+The sender's Ktor CIO media server reads directly from a `ParcelFileDescriptor`/`FileChannel`; it does not cache or copy the whole file. The TV's Ktor CIO WebSocket server carries pairing/control/state on `/control`, the phone's display catalog on `/library` (see [The TV library](#the-tv-library)), and one offered TV build on `/update` (see [Updating the TV from the phone](#updating-the-tv-from-the-phone)); no route can browse files or request arbitrary URLs.
 
 ## Optional one-time tips
 
@@ -514,7 +516,7 @@ Four things are known to have changed between the two versions. This is what was
 
 The receiver is on **Ktor 3.4.4** too (`ktor-server-core`, `-cio`, `-websockets`): it had both faults, its writer spinning once a peer that stopped reading let a send buffer fill, and its accept loop on a destroyed listener. Its one engine, `/control` and `/library` both, is built in one place, `controlEngine` in `net/ControlEngine.kt`, so the engine-level tests (`ControlEngineTest`, `CloseBehindEmitsTest`, `LatestFrameSenderTest`) exercise exactly what ships. It answers the same version changes:
 
-- **Stopping does not wait.** `shutdownGracePeriod = 0` and `shutdownTimeout = 800` ms, and `stopControlEngine()` stops with the same pair: a control socket is open whenever a paired phone is near, and 3.2's default 5 s grace would otherwise be waited out in full on every stop and every `relisten` after a Wi-Fi blip. Whatever is owed the peer first is the caller's to await: a revoked lease's `GOING_AWAY` close runs behind every frame already queued on that socket's emit lock (`launchBehindEmits`; the mutex is fair, and the queueing launch starts undispatched so it is ordered against the call that made it), so a terminal result (`stopped`, a cast failure) sent just before a revoke reaches the phone ahead of the close, and the stop waits up to `CLOSE_HANDOFF_MS` (250 ms) for that close before cancelling.
+- **Stopping does not wait.** `shutdownGracePeriod = 0` and `shutdownTimeout = 800` ms, and `stopControlEngine()` stops with the same pair: a control socket is open whenever a paired phone is near, and 3.2's default 5 s grace would otherwise be waited out in full on every stop and every `relisten` after a Wi-Fi blip. Whatever is owed the peer first is the caller's to await: a revoked lease's `GOING_AWAY` close runs behind every frame already queued on that socket's emit lock (`launchBehindEmits`; the mutex is fair, and the queueing launch starts undispatched so it is ordered against the call that made it), so a terminal result (`stopped`, a cast failure) sent just before a revoke reaches the phone ahead of the close, and the stop waits up to `CLOSE_HANDOFF_MS` (250 ms) for the phone to **answer** that close before cancelling (`closeGoingAwayAnswered`). A returned `close()` only means the frame reached the CIO pipeline's own buffers (the response channel, then the socket's write channel, each drained by its own coroutine), which a zero-grace stop discards: under load a stop right behind a returned close lost the frame 5 times in 300. The phone's answering close ends the session, which proves the close and everything queued before it arrived. `relisten` after a blip does not wait for an answer, since its socket went with the address.
 - **Frame queues are bounded.** `boundFrameQueues()` sets 8 frames each way, suspending (never closing), so a phone that sends faster than the TV reads is held back by TCP and a send to a phone that stopped reading waits. The decoded frame cap stays 16 KiB (`CONTROL_MAX_FRAME_BYTES`).
 - **State frames are conflated.** With bounded queues a send to a dead peer suspends until TCP gives up, and the `state` feed produces up to ten frames a second meanwhile. It therefore goes through one writer per socket, `LatestFrameSender`, which holds at most one frame waiting behind the one being sent and replaces it with a newer one. Only `state` uses it — each frame restates the whole playback state; an ack or error replaced that way would be lost.
 
@@ -616,7 +618,7 @@ The receiver persists, advertises and renders the port that **actually bound**, 
 
 `reuseAddress = true` is set on the CIO engine (`net/ControlEngine.kt`). Ktor leaves it **false**, so a same-port rebind throws `EADDRINUSE` while a prior peer socket lingers in `TIME_WAIT` — which a durable fixed port hits on every restart. The bind host remains the specific site-local IPv4 from `LanAddress.current()`, never `0.0.0.0`, and the anti-rebinding `Host` pin still compares the exact bound `host:port`.
 
-The binding is one immutable `(engine, host, port)` tuple published only after the engine has started; a socket accepted inside that publication window waits up to two seconds for it rather than being rejected. Engine start/stop run on `Dispatchers.IO` via `startSuspend`/`stopSuspend`; the blocking `start(Boolean)`/`stop(Long, Long)` bridges would hold the caller. A stop (`stopControlEngine`) uses a zero grace period and an 800 ms timeout. Before it, a stop or `relisten` that revokes a live lease waits up to 250 ms (`CLOSE_HANDOFF_MS`) for that lease's `GOING_AWAY` close to be handed to the socket, since a zero grace cancels unsent frames; the bound covers a peer that stopped reading.
+The binding is one immutable `(engine, host, port)` tuple published only after the engine has started; a socket accepted inside that publication window waits up to two seconds for it rather than being rejected. Engine start/stop run on `Dispatchers.IO` via `startSuspend`/`stopSuspend`; the blocking `start(Boolean)`/`stop(Long, Long)` bridges would hold the caller. A stop (`stopControlEngine`) uses a zero grace period and an 800 ms timeout. Before it, a stop that revokes a live lease waits up to 250 ms (`CLOSE_HANDOFF_MS`) for the phone to answer that lease's `GOING_AWAY` close, since a zero grace cancels frames still in the engine's buffers; a `relisten` waits only for the close to be handed over. The bound covers a peer that stopped reading or never answers.
 
 Connectivity callbacks are re-sample triggers, not rebind events. `LanBindingMonitor` reports an **address**; `onCapabilitiesChanged` fires for RSSI, link speed, validation and `NOT_SUSPENDED` on a link that never changed address, and those updates carry no address at all. A single reconciler owns bind state, is woken by the distinct address flow with a slow 10 s safety-net tick, and resolves a capability burst on an unchanged address to "do nothing".
 
@@ -2015,6 +2017,231 @@ contract is [library-channel.md](design/library-channel.md); this section says w
   minted and served by the phone through control v2. Titles, names, folders, ids and art paths
   never enter either device's logs or journal (§12 of the contract).
 
+## Updating the TV from the phone
+
+The paired phone can install a newer Flick TV over Wi-Fi, so only the first install of a TV build
+that has the channel needs another route: **Set up Flick on a TV** from the phone where it can run,
+a computer otherwise. The binding contract is
+[update-channel.md](design/update-channel.md), and it is **frozen**: every later TV build arrives
+on it, so later versions may only add frame types. This section says where things live.
+
+- **The phone carries the TV build of its own commit.** `:sender` depends on `:receiver`'s APK of
+  the same build type through the consumable configurations `carriedTvApkDebug` /
+  `carriedTvApkRelease` (`SingleArtifact.APK`). The `carryTvBuild<Variant>` task (`CarryTvBuild`
+  in `sender/build.gradle.kts`) copies it into a generated asset directory as `flick-tv.apk`
+  (stored uncompressed, `noCompress += "apk"`) with `flick-tv.json`
+  `{versionCode, versionName, size, sha256}`. Only `debug` and `release` carry one; benchmark and
+  baseline-profile builds do not, and show no update action. Neither does a build with
+  `android.injected.testOnly=true` (Android Studio's Run sets it for the whole build, which would
+  make the TV APK testOnly, refused by `PackageInstaller` and `pm install -r`). A release phone therefore carries a
+  release TV build (R8, debug keystore), which is also what makes the signatures match.
+- **Build numbers.** Both apps' `versionCode` is `git rev-list --count HEAD` (root
+  `build.gradle.kts`, `flickBuildNumber`; 5 when git is unavailable) and `versionName` is
+  `1.0.<versionCode>`. CI must check out full history (`fetch-depth: 0`), or every build would be
+  number 1. Two branches with the same commit count get the same number, so only builds from
+  `main` should be offered to a TV. PRs merge with a merge commit, never squash or rebase: a
+  squash replaces a branch's commits with one, so `main` would count fewer commits than the
+  branch builds already installed, and neither the phone nor the TV takes a lower `versionCode`.
+- **TV side** (`receiver/.../update/`). `ControlServer` mounts `/update` only when the build has
+  `BuildConfig.IN_APP_UPDATES`, behind the same binding, `Host` and private-peer gates as
+  `/control`, with its own permit pool (`UpdateLimits`: 2 sockets, 1 per peer). `UpdateServer`
+  runs one session: handshake (`UpdateHandshake`, `Flick-Update-V1`), then `updStatus`, then at
+  most one offer through `UpdateOfferPolicy` (busy → not newer → too large → storage of 2× size +
+  64 MiB → bring Flick to the front within 5 s → "Install unknown apps" granted). One process-wide
+  `UpdateSlot` holds the offer. The transfer (`UpdateTransfer`: ≤ 16 KiB binary frames, 180 s
+  total, 15 s gap; a larger frame is refused by the engine's `maxFrameSize` with
+  close 1009 before `UpdateServer` sees it, as contract §10 states and `UpdateServerTest` pins) streams to its own `incoming-<uuid>.apk` in app-private storage, hashing as it
+  goes. `UpdateVerification` then checks hash → parse → package → signer set → version in that
+  order (`AndroidApkInspector`, `SigningCertificates`). `AndroidSelfInstaller` stages the APK into
+  a `PackageInstaller` session (`USER_ACTION_NOT_REQUIRED`, `INSTALL_REASON_USER`), and commits
+  only if `UpdateCommitPolicy.mayCommit` still holds (no cast preparing or active, phone not
+  forgotten); otherwise it abandons the session. If Android asks for confirmation
+  (`STATUS_PENDING_USER_ACTION`), the TV shows Android's prompt and tells the phone `updConfirm`.
+- **Bringing Flick forward.** Android shows install prompts only for a foreground app, so before
+  accepting, the TV uses "Open when you cast"'s summoner (`ForegroundSummoner.requestFrontForUpdate`).
+  That attempt is unscored in `SummonLedger`, so an update never counts as a summon hit or miss.
+  If Flick is not already in front and the summoner refuses or misses (for example "Open when you
+  cast" is off, "Display over other apps" is missing, or the TV is locked), the offer is refused
+  `not_open` and the phone asks the person to open Flick on the TV.
+- **After the install.** Before committing, the TV writes an install marker (`InstallMarkerStore`,
+  device-protected prefs `flick_update`, excluded from backup). The new build's
+  `PackageReplacedReceiver` (`ACTION_MY_PACKAGE_REPLACED`) reads and clears it, and when it names
+  this build and is under 10 minutes old, starts `MainActivity` if "Display over other apps" is
+  granted, which re-arms "Open when you cast" as a launcher start does. `MainActivity` sweeps
+  leftover transfer files at every start. TV Settings shows **Updates from your phone: Allowed /
+  Not allowed** (the "Install unknown apps" grant), and selecting it opens that Android page.
+- **Phone side** (`sender/.../update/`). `TvUpdateController` (owned by `FlickController`) reads
+  the TV's status when the **Flick on your TV** panel in phone Settings opens, and after each
+  control-v2 authentication while it is open. It dials only the endpoint control v2 last verified.
+  **Update TV** appears only when the carried build is newer than the TV's and nothing is casting.
+  `TvUpdateLink` streams the asset through the WebSocket's back-pressure; a send stalled for 15 s
+  ends the attempt. While an update is offered, sending or awaiting its outcome
+  (`holdsCasts`), the phone refuses to start a cast, including TV-library `play` requests
+  (answered `busy`). After `updInstalling`, a Close frame means "not installed"; a connection that
+  just ends means Flick TV is restarting, and the phone confirms the new build by the
+  `versionCode` in `updStatus` at the next authentication, never by Flick being in front. If
+  control v2 was seen dropping after the TV began installing and is still not back after 3 minutes
+  (Android does not start Flick TV again without "Display over other apps"), the panel says Flick
+  hasn't come back on the TV and asks the person to open it there, which also re-arms "Open when
+  you cast" for those who use it; without a seen drop it shows the plain not-connected line.
+  Either way the next authentication settles it. The phone waits 10 min 30 s after `updInstalling` (`UpdateExchange.INSTALL_MS`),
+  30 s past the TV's own 10-minute limit, so the TV's Close frame arrives first. A TV without
+  `/update` (HTTP 404, read from Ktor's message by `refusedAsNotFound`, pinned by
+  `UpgradeRefusalTest`) is sent to **Set up Flick on a TV** where this phone can run it.
+- **Play builds.** `-Pflick.store=play` (`flickPlayStore`) drops the carried TV build, the
+  `src/updates` manifest overlay that declares `REQUEST_INSTALL_PACKAGES`,
+  `UPDATE_PACKAGES_WITHOUT_USER_ACTION` and both receivers, and the `/update` route.
+- **What a person sees on the TV.** A small card shows progress, then "Installing…". A refusal or
+  failure shows one fixed sentence. The first time, Android needs "Install unknown apps" for Flick
+  TV: the TV shows a card with **Open settings** and the phone says which switch to press.
+- **Journal.** `update offer=<vc> outcome=<installing|refused:<r>|failed:<r>>`, then
+  `outcome=confirm` or `outcome=failed:install`; the new build writes
+  `update replaced version=<vc> relaunch=<sent|blocked|skipped>`.
+
+## The phone updating itself
+
+A release phone build that is not a Play build installs newer builds of itself from this
+repository's GitHub releases. The contract and flow are
+[phone-updates.md](design/phone-updates.md); security notes are in SECURITY.md, "Phone
+self-update".
+
+- **Gate.** `BuildConfig.SELF_UPDATE` (sender `build.gradle.kts`): `release` and not
+  `flickPlayStore`. Only those variants merge `src/updates/AndroidManifest.xml`
+  (`REQUEST_INSTALL_PACKAGES`, `UPDATE_PACKAGES_WITHOUT_USER_ACTION`,
+  `SelfUpdateInstallReceiver`, `SelfUpdateJobService`). `BuildConfig.UPDATE_REPO` comes from
+  `-Pflick.updateRepo` (default `AniketShahane/Flick`).
+- **Publishing.** `.github/workflows/release.yml` after a green **Build** push to `main`:
+  wrapper validation, `:sender:assembleRelease` signed with the upload key from the `release`
+  environment, signer pinned by `FLICK_RELEASE_SIGNER_SHA256` (checked by `apksigner` in its
+  default pass and with `--max-sdk-version 27`), TDLS and carried-TV-build checks, then release
+  `build-<versionCode>` with `flick-phone.apk`, `flick-phone.json`
+  (`scripts/release-manifest.py`, which writes the verified pin as `signer`) and
+  `flick-tv.apk`. Newest ten kept. The `FLICK_RELEASE_*` secrets must be exactly the keystore
+  that signed the phone and TV builds already installed; any other key means GitHub builds can
+  never update them (the phone shows **Signed differently**, the TV refuses the carried build)
+  and switching costs uninstalling both apps. Bootstrap with one Mac-built release that has the
+  API keys and is signed by that keystore.
+- **Where things live** (`sender/.../selfupdate/`). `ReleaseManifest.kt` parses the manifest
+  and builds the two URLs. `SelfUpdatePolicies.kt` holds the pure rules: automatic downloads
+  only unmetered and never while busy (Check now downloads unmetered even then; anything else
+  waits for **Download (size)**), which failures are remembered as a rejected build, panel
+  checks at most every 10 minutes, the auto-install conditions, the manifest-signer pre-check
+  and `SelfUpdateVerification` (hash → parse → package → signer set → version), run right
+  after the download and again before each install. `SelfUpdateController` is the
+  main-confined state machine, owned by `FlickController` as `selfUpdate` (null outside
+  SELF_UPDATE builds), fed cast/TV-update/TV-setup/control changes. It is held off by
+  `busy()` (cast, TV update, TV setup) and, for automatic downloads and installs, by
+  `tvInUse()` (control CONNECTED, library link open, a dial or knock/silent resume running).
+  While it is Installing, `castHeldForTvUpdate` refuses casts with `reason=self_update` and a
+  play from the TV is answered busy. Events for sessions it abandoned are ignored.
+  `SelfUpdateHttp.kt` has the two Ktor requests (every early exit cancels the response and its
+  body; a CancellationException is rethrown only when the caller really was cancelled);
+  `SelfUpdateAndroid.kt` has the Ktor CIO client (redirects followed, https only), the
+  download into `noBackupFilesDir/selfupdate/`, the `PackageInstaller` session, the status
+  receiver, the confirmation notification (channel `flick_updates`, id 44), the 12-hour job
+  (rescheduled only when its shape changed) and the `flick_selfupdate` preferences (auto
+  switch, the pending build, the rejected build, the build last announced; written with
+  `apply()`).
+- **Watchdog.** A commit Android leaves unanswered for `INSTALL_WATCHDOG_MS` (10 minutes) is
+  abandoned: Failed(install), casts released, its late answers ignored like any abandoned
+  session's; the download stays for **Update now**.
+- **"An update is ready".** An automatic install held only for "Install unknown apps", with
+  Flick not in front, posts one notice per downloaded build (`SelfUpdatePolicy.readyNoticeDue`,
+  the build kept as `readyNoticeFor` once shown) on the same channel and id 44; its tap opens
+  phone Settings (`MainActivity.EXTRA_OPEN_UPDATES`).
+- **Settings.** `ui/screens/SelfUpdateSection.kt`, after **Flick on your TV**. Each resume
+  calls `panelShown()`, which re-reads "Install unknown apps" (cached otherwise; also re-read
+  on `onForeground`) and checks if due. **Allow Flick to install updates** is hidden while busy
+  and, on Android 11, which kills the app when the grant is given, also while the TV uses the
+  phone; there it says Flick restarts.
+- **API keys.** `net/ApiKeys.kt`: `FlickApplication` calls `ApiKeys.install` first; a non-empty
+  `BuildConfig` key that differs from the stored one is written to `flick_api_keys`; reads
+  prefer the build's key and fall back to the stored one. The write is a `commit()`, made only
+  when a key changed. `FilmPosters`, `FilmDetailsStore`,
+  `TvSeasons` and `OpenSubtitlesKeyStore` read through it. Install the first self-updating
+  build from the Mac once so the keys are stored.
+- **Logs.** Area `selfupdate`: trigger, version codes, sizes, fixed problem names, exception
+  class names, install status codes.
+
+## Setting up Flick on a new TV
+
+The phone can install Flick TV on a TV that has none (or an older one) over the TV's Wireless
+debugging, so a computer is never needed. Later updates then use the update channel above.
+Security notes are in SECURITY.md, "TV setup from the phone".
+
+- **Requirements.** Phone on Android 10 or later (RFC 5705 export, `SSLSockets`, is public API
+  from 29); TV on Android TV 13 or later, which has Wireless debugging. Both on the same Wi-Fi.
+  The entry is hidden when the build carries no TV build (`AssetCarriedTvBuild.load` returns
+  null: Play, benchmark and profile builds) or the phone is below Android 10. Play builds set
+  `BuildConfig.TV_SETUP = false` (sender `build.gradle.kts`), so `FlickController` never builds
+  `PlatformTvSetupBackend` and R8 strips the adb client and its trust-all TLS from them.
+- **Where things live** (`sender/.../tvsetup/`). `TvSetupApi.kt` holds the interfaces.
+  `AdbIdentities.kt` (`newAdbIdentity`), `Spake2.kt` and `AdbPairing.kt` implement `adb pair`;
+  `AdbTransport.kt` (`AdbConnector`) the connect handshake and one-at-a-time `exec:` streams;
+  `TvSetupCommands.kt` the fixed commands, their parsers and `TvSetupSteps`. `AndroidAdbTls.kt`
+  holds `AndroidAdbTls` (platform TLS 1.3, client certificate from the setup's identity, any
+  server certificate) and `PlatformTvSetupBackend`. `NsdAdbDiscovery.kt` browses
+  `_adb-tls-pairing._tcp` and `_adb-tls-connect._tcp` (API 34+ `registerServiceInfoCallback`,
+  otherwise serialized `resolveService`, retried up to 6 times with a growing 250 ms backoff on
+  `FAILURE_ALREADY_ACTIVE`, since cast discovery shares the app's one NsdManager client), keeping
+  private IPv4 hosts only, while the setup screen is composed or a setup runs. A refused cast only
+  asks Settings to show the screen (`openScreen`); discovery starts when the screen composes
+  (`screenShown`) and its disposal ends it. The list shows each TV as "TV at address:port", never
+  its mDNS instance name, which the TV chooses. `TvSetupController.kt` is the state machine, owned by `FlickController`.
+  The UI is `ui/screens/TvSetupScreen.kt`, shown inside Settings from the **Set up Flick on a TV**
+  row under **Flick on your TV**.
+- **Flow.** The person turns on Developer options and Wireless debugging on the TV and chooses
+  **Pair device with pairing code**, picks the TV from the list (or types its IPv4 address and
+  port) and types the 6-digit code. The controller then: creates a fresh identity → pairs →
+  finds the connect service on the same host (up to 10 s) → connects (an `AdbNotPairedException`
+  is retried 3 times, 700 ms apart, with the same identity, since adbd answers the pairing before
+  the framework stores the key) → reads the installed
+  version → if the TV's is newer, stops (`TV_NEWER`); if equal, skips the install; otherwise
+  streams the carried APK into `cmd package install -r -S <size>` with progress → grants "Install
+  unknown apps" and "Display over other apps" with `appops` and reads both back → opens Flick TV
+  (option, on by default) → turns Wireless debugging off (option, on by default; always last,
+  since the connection drops) → closes the connection and drops the identity.
+- **Retry.** After `WRONG_CODE`, `PAIRING_FAILED` or `NOT_PAIRED` the TV's pairing dialog has to
+  be opened again and shows a new code and usually a new port, so **Try again** clears the typed
+  port and the chosen TV (`TvSetupInput.formAfterRetry`, by `retryNeedsNewPairingPort`); the list shows the TV's fresh
+  mDNS record. The intro says that installing over an existing Flick TV restarts it and stops
+  anything playing on it, from any phone (`install -r` kills the process).
+- **Signed differently.** When Android refuses the install as `INSTALL_FAILED_UPDATE_INCOMPATIBLE`,
+  the screen asks before uninstalling (which clears Flick TV's pairing and settings); confirm
+  uninstalls and installs again, decline ends the setup with the TV untouched.
+- **Manual port.** If no connect service on the pairing host appears within 10 s, the screen asks
+  for the port shown under **IP address & Port** on the TV's Wireless debugging screen; a service
+  that turns up meanwhile is still used. If connecting then fails (`NOT_REACHABLE`, or
+  `NOT_PAIRED` after the retries), the phase returns to `WaitingForConnectPort(askPort = true,
+  retry = problem)` with a message and only a typed port is tried, with the same identity, until
+  the person cancels or leaves the screen.
+- **Time limits.** Waiting for a port (found or typed) ends after 10 minutes and the reinstall
+  question after 5, as `TIMED_OUT`, so a forgotten setup stops holding casts and its connection.
+  The connect handshake (CNXN, STLS, TLS, the device's CNXN) uses a 15 s read timeout; after that
+  each message waits up to 180 s, each command has an overall deadline (60 s, 10 minutes for the
+  install) and may receive at most 1 MiB before the connection is dropped.
+- **Threads.** Every socket and shell close runs on the IO dispatcher under `NonCancellable`:
+  closing a TLS socket sends close_notify, which Android refuses on the main thread with a
+  `RuntimeException`. Pairing and connecting hand their raw socket to the run before blocking, so
+  Cancel closes it and the blocked IO thread returns at once (a cancelled pairing cannot finish on
+  the TV). The screen stays on while a setup runs, so the phone cannot freeze the install by sleeping.
+- **Holds.** Setup refuses to start while a cast is live, queued, starting or reattaching
+  (`BUSY`) or while a TV update holds casts (`UPDATING`). From pairing until it ends,
+  `holdsCasts()` makes the phone refuse casts exactly as a TV update does (the tap lands on the
+  setup screen) and keeps **Update TV** from being offered. Cancel closes the connection, which
+  makes an install in progress fail on the TV with nothing installed.
+- **Failures.** Wrong code (the TV allows many attempts with one code, so the person rechecks it),
+  pairing failed, not reachable, TV newer, no space, install failed, kept the differently signed
+  build, connection lost, cancelled, timed out: each one fixed sentence and **Try again**, which
+  pairs afresh. Failures after a connection add that Wireless debugging is still on. A break while
+  reading the TV's PeerInfo is a network failure; only an AES-GCM failure on it is a wrong code. Steps are idempotent, so a retry after a lost connection
+  skips an install that already landed.
+- **Done.** The done screen also says the phone still pairs with the new Flick TV the usual way
+  (scan its QR or enter its details) before updates from the phone work.
+- **Logging.** Area `tvsetup`: phases, byte counts, version codes, `INSTALL_*` tokens
+  (`INSTALL_[A-Z_]{1,56}`, anything else is `unknown`) and timings
+  only — never the code, keys, addresses, service names or command output.
+
 ## Privacy and diagnostics
 
 Pairing preferences are excluded from legacy backup, cloud backup, and device transfer. The notification names the video the user is casting and the TV they are casting it to — it is a media notification and both are the point of it — and still omits URL, token, and private address. Diagnostics may show redacted probe/startup time, HTTP status, Wi-Fi band/link speed/RSSI, decoder, resolution/HDR class, and buffer/rebuffer/drop/recovery counters; export/log/committed evidence must not include pairing material, full URL/token, raw private address, SSID/BSSID, serial, or title.
@@ -2023,7 +2250,7 @@ Pairing preferences are excluded from legacy backup, cloud backup, and device tr
 
 Both modules ship one small logger with an identical shape: `FlickLog` in `receiver/util` under tag **`FlickTV`**, and `FlickLog` in `sender/util` under tag **`FlickPhone`**. Line format is `[area] key=value key=value`.
 
-The shared core `area` vocabulary is `bind`, `lan`, `nsd`, `ws`, `auth`, `pair`, `cast`, `probe`, `player`, and `http`; the receiver additionally uses `subtitle` for selection-only MIME diagnostics, and `summon` for "Open when you cast".
+The shared core `area` vocabulary is `bind`, `lan`, `nsd`, `ws`, `auth`, `pair`, `cast`, `probe`, `player`, and `http`; the receiver additionally uses `subtitle` for selection-only MIME diagnostics, and `summon` for "Open when you cast"; both use `update` for the update channel (version codes, byte counts, timings and fixed reasons only).
 
 **`summon` (receiver).** No line carries an address, a token or a cast id; attempts are a per-composition counter, so ids restart at 1 when the composition is rebuilt.
 
@@ -2118,4 +2345,4 @@ adb shell dumpsys activity com.flick.receiver/.MainActivity                # who
 
 ## Release and rollback
 
-Sender and receiver 0.2.1 must ship together. A v2 sender neither authenticates unversioned control nor falls back to optimistic v1 playback. Rollback installs a matched prior implementation on both devices using a newly higher `versionCode`; uninstall/reinstall clears pairing data. Host/token validation, explicit LAN binding, generic auth denial, no-redirect playback, and hardware-only decoding are not independently rolled back.
+Sender and receiver 0.2.1 must ship together. A v2 sender neither authenticates unversioned control nor falls back to optimistic v1 playback. Rollback installs a matched prior implementation on both devices using a newly higher `versionCode` (the TV's update channel refuses any build that is not newer, and so does Android); uninstall/reinstall clears pairing data. Host/token validation, explicit LAN binding, generic auth denial, no-redirect playback, and hardware-only decoding are not independently rolled back.

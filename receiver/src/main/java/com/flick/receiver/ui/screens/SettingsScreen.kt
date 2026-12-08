@@ -114,6 +114,7 @@ private const val SettingsPairedRowPrefix = "paired:"
 private const val SettingsPairedBackKey = "pairedBack"
 private const val SettingsOpenForCastsKey = "openForCasts"
 private const val SettingsAutoplayKey = "autoplayNext"
+private const val SettingsUpdatesKey = "updatesFromPhone"
 private const val SettingsMetricsKey = "metrics"
 private const val SettingsForgetKey = "forgetAll"
 private const val SettingsDiagnosticsKey = "diagnostics"
@@ -337,6 +338,10 @@ fun SettingsScreen(
     /** Null renders no row. */
     autoplayNext: Boolean? = null,
     onToggleAutoplayNext: () -> Unit = {},
+    /** Whether Flick TV may install its updates; null renders no row. */
+    updatesAllowed: Boolean? = null,
+    /** Opens "Install unknown apps" for Flick TV; false when this TV has no such screen. */
+    onOpenUpdateSettings: () -> Boolean = { false },
     modifier: Modifier = Modifier,
 ) {
     val safeArea = rememberTvSafeAreaPadding()
@@ -747,6 +752,20 @@ fun SettingsScreen(
                                             .fillMaxWidth()
                                             .settingsStage(stage, index = openRow, settled = entranceSettled)
                                             .testTag("settings-open-row"),
+                                    )
+                                }
+                            }
+
+                            if (updatesAllowed != null) {
+                                val updatesRow = row++
+                                item(key = SettingsUpdatesKey) {
+                                    UpdatesItem(
+                                        allowed = updatesAllowed,
+                                        onOpen = onOpenUpdateSettings,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .settingsStage(stage, index = updatesRow, settled = entranceSettled)
+                                            .testTag("settings-updates-row"),
                                     )
                                 }
                             }
@@ -1289,6 +1308,41 @@ private fun OpenForCastsItem(
         } else {
             ToggleGlyph(enabled = toggle)
         }
+    }
+}
+
+/**
+ * "Updates from your phone": whether Android lets Flick TV install its own updates. The
+ * press leaves Flick for the TV's own settings, so it carries the disclosure mark; a TV
+ * without that screen gets the path spelled out instead.
+ */
+@Composable
+private fun UpdatesItem(
+    allowed: Boolean,
+    onOpen: () -> Boolean,
+    modifier: Modifier = Modifier,
+) {
+    var unresolved by remember { mutableStateOf(false) }
+    FlickTvRow(
+        onClick = { unresolved = !onOpen() },
+        modifier = modifier,
+        contentPadding = RowPadding,
+    ) {
+        LabeledColumn(
+            modifier = Modifier.weight(1f),
+            title = stringResource(R.string.settings_updates_title),
+            summary = if (unresolved) {
+                stringResource(R.string.update_settings_fallback)
+            } else {
+                stringResource(if (allowed) R.string.settings_updates_allowed else R.string.settings_updates_not_allowed)
+            },
+            summaryColor = if (unresolved) FlickRoom.Caution else FlickRoom.OnSurfaceDim,
+        )
+        Text(
+            text = stringResource(R.string.settings_disclosure),
+            style = FlickType.body(sizeSp = 18),
+            color = FlickRoom.OnSurfaceFaint,
+        )
     }
 }
 

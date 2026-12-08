@@ -41,13 +41,16 @@ JAVA_HOME=/opt/homebrew/opt/openjdk@21 ./gradlew :sender:assembleDebug :receiver
 | Type | Minified | Debuggable | Signed with | Purpose |
 | --- | --- | --- | --- | --- |
 | `debug` | no | yes | debug | day-to-day development; interpreted/JIT, no baseline profile |
-| `release` | **yes** (R8 + resource shrinking) | no | debug keystore | the real shape of the app; carries the baseline profile |
+| `release` | **yes** (R8 + resource shrinking) | no | `flick.upload.*` keystore if configured, else debug | the real shape of the app; carries the baseline profile; non-Play phone builds update themselves from GitHub Releases |
 | `benchmark` | no | no | debug keystore | macrobenchmark measurement target — AOT-compiled but symbol-readable |
 | `nonMinifiedRelease`, `benchmarkRelease` | synthesized by the baseline-profile plugin | | | profile generation and comparison |
 
-The `release` signing config is deliberately the **debug** keystore. That is a
-local-testing identity so `installRelease` works on a developer machine; it is not a
-distribution identity, and no keystore, password or credential belongs in this repo.
+Without `flick.upload.*` the `release` signing config is deliberately the **debug**
+keystore: a local-testing identity so `installRelease` works on a developer machine. No
+keystore, password or credential belongs in this repo. Whichever key signs the release builds
+installed on the owner's phone and TV is the one the `FLICK_RELEASE_*` secrets must hold:
+GitHub-built releases signed with any other key can never update those installs, and moving
+to another key costs uninstalling both apps (`docs/design/phone-updates.md` §3).
 
 ### Performance builds
 
@@ -78,6 +81,9 @@ committed.
   is brought in only when repeated Opus rounds have failed. Partition
   parallel implementers by module (`:sender` vs `:receiver`) so they never edit the same
   files, and let only ONE agent run Gradle (concurrent builds clash).
+- **PRs merge with a merge commit, never squash or rebase.** `versionCode` is the commit count
+  of `HEAD`, so a squash would make `main`'s builds number lower than branch builds already
+  installed, and neither the phone nor the TV would take them.
 - **This repo is PUBLIC** (github.com/AniketShahane/Flick). Never commit secrets, real
   emails, Wi-Fi SSIDs/BSSIDs, device serials, private IPs, or machine-specific personal
   paths. Commits are authored with the GitHub noreply address.

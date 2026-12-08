@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
+import com.flick.sender.BuildConfig
 import com.flick.sender.CastServerService
 import com.flick.sender.CastTransportCommands
 import com.flick.sender.CastTransportSnapshot
@@ -80,6 +81,21 @@ import com.flick.sender.model.TvAvailability
 import com.flick.sender.model.VideoRotation
 import com.flick.sender.support.SupportCatalog
 import com.flick.sender.support.SupportPromptStore
+import com.flick.sender.update.AssetCarriedTvBuild
+import com.flick.sender.selfupdate.SelfUpdateController
+import com.flick.sender.selfupdate.SelfUpdatePhone
+import com.flick.sender.selfupdate.SelfUpdates
+import com.flick.sender.update.TvUpdateController
+import com.flick.sender.update.TvUpdateLink
+import com.flick.sender.update.TvUpdatePhone
+import com.flick.sender.update.TvUpdateState
+import com.flick.sender.tvsetup.NsdAdbDiscovery
+import com.flick.sender.tvsetup.PlatformTvSetupBackend
+import com.flick.sender.tvsetup.DiscoveredAdbService
+import com.flick.sender.tvsetup.TvSetupController
+import com.flick.sender.tvsetup.TvSetupInputError
+import com.flick.sender.tvsetup.TvSetupPhone
+import com.flick.sender.tvsetup.TvSetupState
 import com.flick.sender.util.FlickLog
 import com.flick.sender.util.IncidentJournal
 import kotlin.random.Random
@@ -98,6 +114,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
@@ -921,7 +938,9 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         override fun pairing(tvId: String) = store.get(tvId)?.takeIf { !it.needsRepair }
         override fun tvName() = _connectedTv.value?.name
         override fun visible() = foreground
-        override fun castStartInFlight() = this@CastCoordinator.castStartInFlight()
+        // A play during a TV update, or while this phone installs its own update, is answered busy (update contract §9).
+        override fun castStartInFlight() = this@CastCoordinator.castStartInFlight() || tvUpdate.holdsCasts() ||
+            tvSetup.holdsCasts() || selfUpdate?.holdsCasts() == true
         override fun castLive() = currentCastId != null || castProbeRunning() || pendingCast != null
         override fun play(item: MediaItem, fromStart: Boolean) = if (fromStart) startOver(item) else flickToTv(item)
         override fun refreshLibrary() = refreshMediaLibrary()
@@ -1928,6 +1947,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
     /** The app came back in front of the viewer; the socket held while it was away may not have survived that. */
     fun onForeground() {
         foreground = true
+        selfUpdate?.onForeground()
         tvLibrary.onAppForeground()
         reconcileDiscovery()
         checkHeldLine()
@@ -1963,6 +1983,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
     /** The app left the viewer's sight: discovery runs on only for what still needs it. */
     fun onBackground() {
         foreground = false
+        selfUpdate?.refresh()
         reconcileDiscovery()
         tvLibrary.onAppBackground()
     }
@@ -2942,6 +2963,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         resumePositionMs(state, PlaybackMediaFingerprint.of(item), item.durationMs)
 
     fun flickToTv(item: MediaItem) {
+        if (castHeldForTvUpdate()) return
         progressResolutionJob?.cancel()
         when (val progress = playbackProgress.value) {
             PlaybackProgressState.Loading -> {
@@ -2957,6 +2979,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
     }
 
     fun startOver(item: MediaItem) {
+        if (castHeldForTvUpdate()) return
         progressResolutionJob?.cancel()
         progressResolutionJob = null
         beginUserCast(CastRequest(item, 0L, startOver = true))
@@ -4000,7 +4023,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
     }
     fun setAudioDelay(delayMs: Int) = session.setAudioDelay(delayMs); fun nudgeAudioDelay(later: Boolean) = session.nudgeAudioDelay(later); fun resetAudioDelay() = session.resetAudioDelay()
     /** The window stands down through [beginUserCast]: a tap outranks anything waiting. */
-    fun retryCast() { retryItem?.let { request -> retryItem = null; beginUserCast(request) } }
+    fun retryCast() { if (castHeldForTvUpdate()) return; retryItem?.let { request -> retryItem = null; beginUserCast(request) } }
     /** "Keep watching": the card goes and stays gone for this cast. Playback never stopped. */
     fun dismissLinkStall() = linkMonitor.dismissStall()
     private fun requestRemoteStop(castId: String) { control.send(ControlProtocolV2.command("stop", castId)) }
@@ -4110,6 +4133,143 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         pairingGate.invalidate(); pairingJob?.cancel(); pairingJob = null; silentRun = null; control.cancelUnauthenticated()
     }
     private class CastStartupFailure(val code: String) : RuntimeException()
+
+    /**
+     * Flick on your TV (update contract §9). Declared last: it reads cast state that every
+     * earlier initializer must have set, and it starts collecting as it is built.
+     */
+    private val tvUpdate: TvUpdateController = TvUpdateController(
+        scope = scope,
+        phone = object : TvUpdatePhone {
+            override fun verifiedEndpoint() = control.authenticatedEndpoint()
+                ?.takeIf { control.connection.value == ConnectionStatus.CONNECTED }
+            override fun pairingKey(endpoint: ControlClient.AuthenticatedEndpoint) =
+                store.get(endpoint.tvId)?.takeIf { !it.needsRepair && it.keyId == endpoint.keyId }?.key
+            override fun castBusy() = tvWorkBlockedByCast()
+            override fun setupBusy() = tvSetup.holdsCasts()
+        },
+        dialer = TvUpdateLink(),
+        loadCarried = { withContext(Dispatchers.IO) { AssetCarriedTvBuild.load(appContext.assets) } },
+        log = { FlickLog.i("update", it) },
+    )
+
+    val tvUpdateState: StateFlow<TvUpdateState> = tvUpdate.state
+
+    fun openTvUpdatePanel() = tvUpdate.panelOpened()
+
+    fun closeTvUpdatePanel() = tvUpdate.panelClosed()
+
+    fun updateTv() = tvUpdate.updateTv()
+
+    fun cancelTvUpdate() = tvUpdate.cancel()
+
+    private fun tvWorkBlockedByCast(): Boolean = currentCastId != null || pendingCast != null || castProbeRunning() ||
+        reattachCastId != null || reattachJob?.isActive == true || castStartInFlight()
+
+    /**
+     * Setting up a TV over Wireless debugging. Hidden when this build carries no TV build.
+     * Play builds never construct the backend, so R8 drops the adb client and its trust-all TLS.
+     */
+    private val tvSetup: TvSetupController = TvSetupController(
+        scope = scope,
+        backend = if (BuildConfig.TV_SETUP && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) PlatformTvSetupBackend() else null,
+        discovery = NsdAdbDiscovery(appContext),
+        phone = object : TvSetupPhone {
+            override fun castBusy() = tvWorkBlockedByCast()
+            override fun tvUpdateBusy() = tvUpdate.holdsCasts()
+            override fun onHoldChanged() = tvUpdate.onCastActivity()
+        },
+        loadCarried = { withContext(Dispatchers.IO) { AssetCarriedTvBuild.load(appContext.assets) } },
+        log = { FlickLog.i("tvsetup", it) },
+    )
+
+    val tvSetupState: StateFlow<TvSetupState> = tvSetup.state
+
+    fun openTvSetup() = tvSetup.openScreen()
+
+    fun tvSetupShown() = tvSetup.screenShown()
+
+    fun closeTvSetup() = tvSetup.screenClosed()
+
+    fun setTvSetupOpenWhenDone(on: Boolean) = tvSetup.setOpenWhenDone(on)
+
+    fun setTvSetupTurnOffWhenDone(on: Boolean) = tvSetup.setTurnOffWhenDone(on)
+
+    fun pairTvForSetup(service: DiscoveredAdbService, code: String): TvSetupInputError? = tvSetup.pairWith(service, code)
+
+    fun pairTvForSetupManually(host: String, port: String, code: String): TvSetupInputError? =
+        tvSetup.pairManually(host, port, code)
+
+    fun enterTvSetupConnectPort(port: String): TvSetupInputError? = tvSetup.enterConnectPort(port)
+
+    fun confirmTvSetupReinstall() = tvSetup.confirmReinstall()
+
+    fun declineTvSetupReinstall() = tvSetup.declineReinstall()
+
+    fun cancelTvSetup() = tvSetup.cancel()
+
+    fun resetTvSetup() = tvSetup.reset()
+
+    /**
+     * This phone updating itself from GitHub Releases. Null in every build but a non-Play
+     * release, so R8 removes the whole of `selfupdate` from the others.
+     */
+    internal val selfUpdate: SelfUpdateController? = if (BuildConfig.SELF_UPDATE) {
+        SelfUpdates.create(
+            appContext,
+            scope,
+            object : SelfUpdatePhone {
+                override fun busy() = tvWorkBlockedByCast() || tvUpdate.holdsCasts() || tvSetup.holdsCasts()
+                override fun tvInUse() = control.connection.value == ConnectionStatus.CONNECTED ||
+                    tvLibrary.linkOpen() || pairingJob?.isActive == true || blockJob?.isActive == true ||
+                    knockResumeJob?.isActive == true
+                override fun foreground() = this@CastCoordinator.foreground
+            },
+        )
+    } else {
+        null
+    }
+
+    /**
+     * Update contract §9: while an update is sent or its outcome awaited this phone starts no
+     * cast. The tap lands on Settings, whose update panel says what the TV is doing. TV setup
+     * holds casts the same way, from pairing until it ends.
+     */
+    private fun castHeldForTvUpdate(): Boolean {
+        if (selfUpdate?.holdsCasts() == true) {
+            FlickLog.i("cast", "start refused reason=self_update")
+            openSettings()
+            return true
+        }
+        if (tvSetup.holdsCasts()) {
+            FlickLog.i("cast", "start refused reason=tv_setup")
+            openSettings()
+            tvSetup.openScreen()
+            return true
+        }
+        if (!tvUpdate.holdsCasts()) return false
+        FlickLog.i("cast", "start refused reason=tv_update")
+        openSettings()
+        return true
+    }
+
+    init {
+        scope.launch {
+            control.connection.collect { status ->
+                tvUpdate.onControl(status == ConnectionStatus.CONNECTED && control.authenticatedEndpoint() != null)
+            }
+        }
+        scope.launch {
+            combine(_castingItem, _castStart, _reattaching) { _, _, _ -> Unit }
+                .collect { tvUpdate.onCastActivity() }
+        }
+        selfUpdate?.let { updater ->
+            scope.launch {
+                merge(_castingItem, _castStart, _reattaching, tvUpdate.state, tvSetup.state, control.connection)
+                    .collect { updater.refresh() }
+            }
+        }
+    }
 
     private class SilentResumeRun(val tvId: String, val kind: SilentResumeKind) {
         var lateHint: String? = null

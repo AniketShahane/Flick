@@ -9,6 +9,7 @@ import io.ktor.websocket.CloseReason
 import io.ktor.websocket.Frame
 import io.ktor.websocket.close
 import io.ktor.websocket.readText
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -153,7 +154,7 @@ class ControlEngineTest {
 
     @Test fun stoppingEndsALiveSessionPromptlyAndThePortListensAgain() {
         val session = AtomicReference<DefaultWebSocketServerSession?>()
-        val ended = CountDownLatch(1)
+        val ended = Job()
         val ticks = AtomicLong()
         val port = serve {
             webSocket("/control") {
@@ -168,29 +169,27 @@ class ControlEngineTest {
                 try {
                     for (frame in incoming) Unit
                 } finally {
-                    ended.countDown()
+                    ended.complete()
                 }
             }
         }
         val phone = open(port, "/control")
+        // A real phone answers a close with its own, as Ktor's client does.
+        val frames = answeringReader(phone)
         val live = waitFor { session.get() }
 
-        // What ControlServer.stopLocked does: hand the lease its close, then stop.
         val tookMs = runBlocking {
             val startNs = System.nanoTime()
-            val closing = live.launch { runCatching { live.close(CloseReason(CloseReason.Codes.GOING_AWAY, "closed")) } }
-            withTimeoutOrNull(CLOSE_HANDOFF_MS) { closing.join() }
-            servers.single().stopControlEngine()
+            handOffAndStop(live, ended)
             (System.nanoTime() - startNs) / 1_000_000L
         }
 
         assertTrue("a stop waited $tookMs ms behind a live session", tookMs < PROMPT_STOP_MS)
-        assertTrue("the session outlived its engine", ended.await(WAIT_S, TimeUnit.SECONDS))
-        val input = phone.getInputStream()
-        val close = readFrame(input)
+        assertTrue("the session outlived its engine", runBlocking { withTimeoutOrNull(WAIT_S * 1_000) { ended.join() } } != null)
+        val close = frames.poll(WAIT_S, TimeUnit.SECONDS)
         assertEquals(OP_CLOSE, close?.opcode)
         assertEquals(CloseReason.Codes.GOING_AWAY.code.toInt(), close?.closeCode())
-        assertNull(readFrame(input))
+        assertEquals(END_OF_STREAM, frames.poll(WAIT_S, TimeUnit.SECONDS)?.opcode)
         val after = ticks.get()
         Thread.sleep(150)
         assertEquals("a session child outlived its engine", after, ticks.get())
@@ -202,6 +201,62 @@ class ControlEngineTest {
         val next = open(again, "/control")
         next.getOutputStream().write(maskedFrame(OP_PING, "again".toByteArray()))
         assertEquals(OP_PONG, readFrame(next.getInputStream())?.opcode)
+    }
+
+    /**
+     * The race the answer closes: a `close()` that has returned has only reached the engine's
+     * own buffers, so a stop right behind it could cut the frame off. A stop that waits for
+     * the phone's answer cannot, however late the engine's writer gets a thread.
+     */
+    @Test fun aStopBehindAnAnsweredCloseAlwaysDeliversIt() {
+        repeat(REPEAT_STOPS) { round ->
+            servers.clear()
+            val session = AtomicReference<DefaultWebSocketServerSession?>()
+            val ended = Job()
+            val port = serve {
+                webSocket("/control") {
+                    session.set(this)
+                    try {
+                        for (frame in incoming) Unit
+                    } finally {
+                        ended.complete()
+                    }
+                }
+            }
+            val frames = answeringReader(open(port, "/control"))
+            val live = waitFor { session.get() }
+            runBlocking { handOffAndStop(live, ended) }
+            val close = frames.poll(WAIT_S, TimeUnit.SECONDS)
+            assertEquals("round $round lost the close", OP_CLOSE, close?.opcode)
+            assertEquals(CloseReason.Codes.GOING_AWAY.code.toInt(), close?.closeCode())
+        }
+    }
+
+    @Test fun aPhoneThatNeverAnswersHoldsAStopForTheHandoffAtMost() {
+        val session = AtomicReference<DefaultWebSocketServerSession?>()
+        val ended = Job()
+        val port = serve {
+            webSocket("/control") {
+                session.set(this)
+                try {
+                    for (frame in incoming) Unit
+                } finally {
+                    ended.complete()
+                }
+            }
+        }
+        // Reads, but never answers.
+        val frames = LinkedBlockingQueue<Int>()
+        val phone = open(port, "/control")
+        thread(isDaemon = true) { runCatching { while (true) frames.put(readFrame(phone.getInputStream())?.opcode ?: break) } }
+        val live = waitFor { session.get() }
+
+        val tookMs = runBlocking {
+            val startNs = System.nanoTime()
+            handOffAndStop(live, ended)
+            (System.nanoTime() - startNs) / 1_000_000L
+        }
+        assertTrue("a stop took $tookMs ms behind a phone that never answered", tookMs < CLOSE_HANDOFF_MS + PROMPT_STOP_MS)
     }
 
     @Test fun stoppingWithAPhoneThatStoppedReadingIsStillPrompt() {
@@ -218,9 +273,8 @@ class ControlEngineTest {
 
         val tookMs = runBlocking {
             val startNs = System.nanoTime()
-            val closing = live.launch { runCatching { live.close(CloseReason(CloseReason.Codes.GOING_AWAY, "closed")) } }
-            withTimeoutOrNull(CLOSE_HANDOFF_MS) { closing.join() }
-            servers.single().stopControlEngine()
+            // Never answered: the session cannot end while its phone reads nothing.
+            handOffAndStop(live, Job())
             (System.nanoTime() - startNs) / 1_000_000L
         }
         assertTrue("a stop took $tookMs ms behind a phone that stopped reading", tookMs < CLOSE_HANDOFF_MS + PROMPT_STOP_MS)
@@ -370,6 +424,31 @@ class ControlEngineTest {
         throw AssertionError("timed out waiting for the server")
     }
 
+    /** What ControlServer.stopLocked does: hand the lease its close, wait for the answer, then stop. */
+    private suspend fun handOffAndStop(live: DefaultWebSocketServerSession, ended: Job) {
+        val closing = live.launch { runCatching { live.close(CloseReason(CloseReason.Codes.GOING_AWAY, "closed")) } }
+        withTimeoutOrNull(CLOSE_HANDOFF_MS) { closeAnswered(closing, ended).join() }
+        servers.single().stopControlEngine()
+    }
+
+    /** Every frame the phone reads, answering a close with its own; [END_OF_STREAM] last. */
+    private fun answeringReader(phone: Socket): LinkedBlockingQueue<Received> {
+        val frames = LinkedBlockingQueue<Received>()
+        thread(isDaemon = true) {
+            val input = phone.getInputStream()
+            try {
+                while (true) {
+                    val frame = readFrame(input) ?: break
+                    frames.put(frame)
+                    if (frame.opcode == OP_CLOSE) phone.getOutputStream().write(maskedFrame(OP_CLOSE, frame.payload))
+                }
+            } catch (_: Exception) {
+            }
+            frames.put(Received(END_OF_STREAM, ByteArray(0)))
+        }
+        return frames
+    }
+
     private val moduleDir: File by lazy {
         generateSequence(File("").absoluteFile) { it.parentFile }
             .flatMap { sequenceOf(it, File(it, MODULE)) }
@@ -383,6 +462,12 @@ class ControlEngineTest {
         const val OP_CLOSE = 0x8
         const val OP_PING = 0x9
         const val OP_PONG = 0xA
+
+        /** Not an opcode: the reader's marker for the end of the stream. */
+        const val END_OF_STREAM = -1
+
+        /** Enough stops that a close lost to the race would show up. */
+        const val REPEAT_STOPS = 20
         const val SETTLE_MS = 1_000L
         const val STALL_MS = 2_000L
         const val WAIT_S = 10L

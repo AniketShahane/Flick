@@ -2,10 +2,13 @@ package com.flick.receiver
 
 import android.content.ComponentCallbacks
 import android.content.Context
+import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color as AndroidColor
 import android.graphics.Matrix
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import android.util.TypedValue
 import android.view.KeyEvent as AndroidKeyEvent
 import android.view.LayoutInflater
@@ -166,6 +169,7 @@ import com.flick.receiver.ui.screens.PlaybackPanel
 import com.flick.receiver.ui.screens.PlaybackScreen
 import com.flick.receiver.ui.screens.QualityInfo
 import com.flick.receiver.ui.screens.SettingsScreen
+import com.flick.receiver.ui.screens.UpdateOverlay
 import com.flick.receiver.ui.screens.SubtitleSize
 import com.flick.receiver.ui.screens.VideoResolutionClass
 import com.flick.receiver.ui.screens.formatMbps
@@ -183,6 +187,14 @@ import com.flick.receiver.ui.theme.LocalReducedMotion
 import com.flick.receiver.ui.theme.idleAmbientBackground
 import com.flick.receiver.ui.theme.rememberReducedMotion
 import com.flick.receiver.ui.theme.rememberTvSafeAreaPadding
+import com.flick.receiver.update.AndroidApkInspector
+import com.flick.receiver.update.AndroidSelfInstaller
+import com.flick.receiver.update.InstallMarkerStore
+import com.flick.receiver.update.ReceiverUpdateHost
+import com.flick.receiver.update.UpdateFiles
+import com.flick.receiver.update.UpdateServer
+import com.flick.receiver.update.UpdateUi
+import com.flick.receiver.update.runningFacts
 import com.flick.receiver.util.FlickLog
 import com.flick.receiver.util.IncidentJournal
 import com.flick.receiver.util.LocalWindowEntrance
@@ -200,6 +212,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.isActive
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * The address flow is the real trigger; this only covers an address change that
@@ -486,10 +499,53 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
             knockBook = knockBook,
         )
     }
-    val server = remember {
-        ControlServer(pairing, session, { playbackFlow.value }, library = libraryServer) { peer, trigger, stillQuiet ->
-            DirectLinkReset.watch(context, peer, trigger, stillQuiet)
+    // Filled right after the control server is built, which needs the update server first.
+    val controlServerRef = remember { AtomicReference<ControlServer?>(null) }
+    val updateServer = remember {
+        if (!BuildConfig.IN_APP_UPDATES) {
+            null
+        } else {
+            UpdateFiles.sweepOnce(context)
+            UpdateServer(
+                tvId = { pairing.tvId },
+                findKey = { tvId, keyId -> pairing.findKey(tvId, keyId)?.key },
+                host = ReceiverUpdateHost(context, lifecycleOwner.lifecycle, summoner::requestFrontForUpdate) {
+                    controlServerRef.get()?.castActive() == true ||
+                        session.stage.let { it is MediaStage.Checking || it is MediaStage.Preparing || it is MediaStage.Active }
+                },
+                inspector = AndroidApkInspector(context),
+                running = { runningFacts(context) },
+                installer = AndroidSelfInstaller(context),
+                marker = InstallMarkerStore(context),
+                scope = scope,
+                clock = { android.os.SystemClock.elapsedRealtime() },
+            )
         }
+    }
+    val server = remember {
+        ControlServer(pairing, session, { playbackFlow.value }, library = libraryServer, update = updateServer) { peer, trigger, stillQuiet ->
+            DirectLinkReset.watch(context, peer, trigger, stillQuiet)
+        }.also(controlServerRef::set)
+    }
+    // Collected inside the overlay: a progress tick recomposes the card, not this whole shell.
+    val updateUi = remember { updateServer?.ui ?: MutableStateFlow<UpdateUi>(UpdateUi.Idle) }
+    var updatesAllowed by remember {
+        mutableStateOf(BuildConfig.IN_APP_UPDATES && context.packageManager.canRequestPackageInstalls())
+    }
+    // Re-read on every return to the front: the person may have just changed it in Settings.
+    LaunchedEffect(lifecycleOwner) {
+        if (!BuildConfig.IN_APP_UPDATES) return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            updatesAllowed = context.packageManager.canRequestPackageInstalls()
+            if (updatesAllowed && updateServer?.ui?.value == UpdateUi.InstallBlocked) updateServer.dismissNotice()
+        }
+    }
+    val openInstallSettings: () -> Boolean = {
+        runCatching {
+            context.startActivity(
+                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + context.packageName)),
+            )
+        }.onFailure { FlickLog.w("update", "install settings did not open", it) }.isSuccess
     }
     val doorbell = remember {
         TvDoorbell(
@@ -1865,7 +1921,10 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
                                                         // After `server.forget` has returned, so
                                                         // neither the manager monitor nor the
                                                         // server's lock is held.
-                                                        if (forgotten) libraryServer.forget(keyId)
+                                                        if (forgotten) {
+                                                            libraryServer.forget(keyId)
+                                                            updateServer?.forget(keyId)
+                                                        }
                                                         if (forgotten && pairing.pairedCount() == 0) leaveSettings()
                                                         forgotten
                                                     },
@@ -1897,6 +1956,7 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
                                                     onForgetAll = {
                                                         if (server.forgetAllPairings()) {
                                                             libraryServer.forgetAll()
+                                                            updateServer?.forgetAll()
                                                             leaveSettings()
                                                         }
                                                     },
@@ -1905,6 +1965,8 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
                                                         autoplayNext = !autoplayNext
                                                         libraryPrefs.autoplayNext = autoplayNext
                                                     },
+                                                    updatesAllowed = updatesAllowed.takeIf { BuildConfig.IN_APP_UPDATES },
+                                                    onOpenUpdateSettings = openInstallSettings,
                                                     onDone = leaveSettings,
                                                     diagnosticsVisible = showDiagnostics,
                                                     // Subscribed inside this lambda, not at the root
@@ -2134,6 +2196,16 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
                             }
                         }
                     },
+                )
+            }
+
+            // Over the standby surfaces only: an update is refused while a film is up (§5 busy).
+            if (stage is MediaStage.None) {
+                UpdateOverlay(
+                    ui = updateUi,
+                    onOpenInstallSettings = openInstallSettings,
+                    onDismiss = { updateServer?.dismissNotice() },
+                    modifier = Modifier.fillMaxSize(),
                 )
             }
         }

@@ -42,4 +42,8 @@
     <exclude domain="sharedpref" path="flick_tv_seasons.xml" />
     <!-- The connect prompt's tap token belongs to this install alone. -->
     <exclude domain="sharedpref" path="flick_prompt_token.xml" />
+    <!-- API keys a keyed build left for keyless self-updates; the repository never publishes them. -->
+    <exclude domain="sharedpref" path="flick_api_keys.xml" />
+    <!-- The pending self-update names a file in this phone's no-backup storage. -->
+    <exclude domain="sharedpref" path="flick_selfupdate.xml" />
 </full-backup-content>

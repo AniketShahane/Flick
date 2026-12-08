@@ -2,8 +2,8 @@ package com.flick.sender.library
 
 import android.content.Context
 import android.content.SharedPreferences
-import com.flick.sender.BuildConfig
 import com.flick.sender.media.FilmPosterPolicy
+import com.flick.sender.net.ApiKeys
 import com.flick.sender.util.FlickLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -24,7 +24,7 @@ import java.util.concurrent.ConcurrentHashMap
  * process; a refused key stops asking.
  */
 internal object TvSeasons {
-    private val tmdbKey = BuildConfig.TMDB_API_KEY.trim()
+    private val tmdbKey = ApiKeys.tmdb
 
     val available: Boolean get() = tmdbKey.isNotEmpty()
 

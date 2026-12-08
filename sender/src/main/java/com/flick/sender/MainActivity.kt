@@ -142,6 +142,7 @@ class MainActivity : ComponentActivity() {
             window.isNavigationBarContrastEnforced = false
         }
         acceptPromptTap(intent, restored = savedInstanceState != null)
+        acceptUpdatesTap(intent, restored = savedInstanceState != null)
         acceptPairIntent(intent)
         // Before the first composition, not from an effect inside it: a fresh process holds
         // MediaAccess.NONE until told otherwise, the library reads that as "nothing to show",
@@ -170,6 +171,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         acceptPromptTap(intent, restored = false)
+        acceptUpdatesTap(intent, restored = false)
         acceptPairIntent(intent)
     }
 
@@ -188,6 +190,18 @@ class MainActivity : ComponentActivity() {
         setIntent(incoming)
         val tvId = ConnectPromptTap.tvId(extra, restored, token, ConnectPrompt.tapToken(this)) ?: return
         (application as FlickApplication).coordinator.onConnectPromptChoice(tvId, connect = true)
+    }
+
+    /**
+     * The "update is ready" notice's tap: Settings, where the update section and its switch
+     * are. The extra is spent here; a recreation from saved state re-delivers the launching
+     * Intent and must not navigate again.
+     */
+    private fun acceptUpdatesTap(incoming: Intent?, restored: Boolean) {
+        if (incoming?.getBooleanExtra(EXTRA_OPEN_UPDATES, false) != true) return
+        incoming.removeExtra(EXTRA_OPEN_UPDATES)
+        setIntent(incoming)
+        if (!restored && BuildConfig.SELF_UPDATE) (application as FlickApplication).coordinator.openSettings()
     }
 
     /**
@@ -262,6 +276,11 @@ class MainActivity : ComponentActivity() {
         // parse above has already dropped it.
         if (raw != null) FlickLog.i("pair", "launch intent scheme=${raw.scheme} host=${raw.host}")
         if (parsed != null) pairEvents.value = IncomingPairEvent(PairLaunchEventIds.next(), parsed)
+    }
+
+    companion object {
+        /** On the self-update notice's Intent: open Settings. Harmless from any sender. */
+        const val EXTRA_OPEN_UPDATES = "com.flick.sender.extra.OPEN_UPDATES"
     }
 }
 

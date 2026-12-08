@@ -6,6 +6,7 @@ import android.os.SystemClock
 import com.flick.receiver.library.LibraryServer
 import com.flick.receiver.player.AudioDelayPolicy
 import com.flick.receiver.player.PlaybackFrame
+import com.flick.receiver.update.UpdateServer
 import com.flick.receiver.util.FlickLog
 import com.flick.receiver.util.IncidentJournal
 import io.ktor.http.HttpHeaders
@@ -60,6 +61,8 @@ class ControlServer(
     private val stateProvider: () -> PlaybackFrame,
     /** Serves `/library` on this engine; null leaves the route absent (HTTP 404). */
     private val library: LibraryServer? = null,
+    /** Serves `/update` on this engine; null leaves the route absent (HTTP 404, update-channel §13). */
+    private val update: UpdateServer? = null,
     private val onPeerQuiet: (peerIp: String, trigger: String, stillQuiet: () -> Boolean) -> Unit = { _, _, _ -> },
 ) {
     private data class Auth(
@@ -91,6 +94,8 @@ class ControlServer(
          * Written by the read loop, read by the state feed's coroutine.
          */
         val lastCommandAtMs: AtomicLong = AtomicLong(StateFeedCadence.NEVER),
+        /** Completed once this socket's session ends, which after a close is the phone's answer to it. */
+        val ended: Job = Job(),
     ) {
         /** A frame a later [closeGoingAway] must not overtake: a cast outcome the phone waits on. */
         fun emitBeforeClose(payload: String): Job = session.launchInCallOrder { runCatching { emit(payload) } }
@@ -98,6 +103,17 @@ class ControlServer(
         /** Callers bound their wait for the returned close; a peer that stopped reading never takes it. */
         fun closeGoingAway(reason: ControlLossReason): Job = session.launchBehindEmits(emitLock) {
             runCatching { session.close(CloseReason(CloseReason.Codes.GOING_AWAY, reason.wire)) }
+        }
+
+        /**
+         * [closeGoingAway], complete only once the phone has answered it. A returned
+         * `close()` leaves the frame in the engine's own pipeline, which a zero-grace stop
+         * discards; the phone's answering close ends this session, and proves it arrived.
+         * Waited on outside [emitLock], which the read loop may need to finish.
+         */
+        fun closeGoingAwayAnswered(reason: ControlLossReason): Job {
+            val close = closeGoingAway(reason)
+            return closeAnswered(close, ended)
         }
     }
 
@@ -237,7 +253,8 @@ class ControlServer(
      * and never as this server's own CLOSED.
      */
     suspend fun relisten(host: String, port: Int): Int = lifecycleLock.withLock {
-        val closing = revokeActive(ControlLossReason.DROPPED)
+        // The socket went with the address, so no answer to the close can come back.
+        val closing = revokeActive(ControlLossReason.DROPPED, awaitAnswer = false)
         startLocked(host, listOf(port), closing)
     }
 
@@ -252,6 +269,7 @@ class ControlServer(
                 routing {
                     webSocket("/control") { session(bound) }
                     if (library != null) webSocket("/library") { librarySession(library, bound) }
+                    if (update != null) webSocket("/update") { updateSession(update, bound) }
                 }
             }
             // NonCancellable: once an engine has begun listening it must reach
@@ -296,7 +314,7 @@ class ControlServer(
     }
 
     /** Returns the close sent to the revoked lease's socket, or null when no socket held it. */
-    private fun revokeActive(reason: ControlLossReason): Job? {
+    private fun revokeActive(reason: ControlLossReason, awaitAnswer: Boolean = true): Job? {
         val lost = synchronized(serverLock) {
             val prior = active
             active = null
@@ -304,7 +322,7 @@ class ControlServer(
             ownership.invalidate()?.also { notifyControlLost(it, reason, prior?.keyId) }
             prior
         }
-        return lost?.closeGoingAway(reason)
+        return if (awaitAnswer) lost?.closeGoingAwayAnswered(reason) else lost?.closeGoingAway(reason)
     }
 
     /**
@@ -505,6 +523,7 @@ class ControlServer(
         }
 
         val emitLock = Mutex()
+        val ended = Job()
         // When the writer last ACCEPTED a frame, which is not when TCP flushed one:
         // Ktor's send suspends once the outgoing channel backs up behind a socket
         // that is not draining. A value that stops advancing is therefore a stalled
@@ -555,7 +574,7 @@ class ControlServer(
                 )
                 if (decision == LeaseAdmission.INSTALL || decision == LeaseAdmission.TAKEOVER) {
                     val next = counter.incrementAndGet()
-                    connection = Connection(this, token, next, auth.record.keyId, peer, emit, emitLock)
+                    connection = Connection(this, token, next, auth.record.keyId, peer, emit, emitLock, ended = ended)
                     displaced = if (decision == LeaseAdmission.TAKEOVER) {
                         ownership.takeOverController(token, next).displaced
                     } else {
@@ -679,6 +698,7 @@ class ControlServer(
             }
         } finally {
             resume.getAndSet(null)?.let(outstandingResumes::remove)
+            ended.complete()
         }
     }
 
@@ -694,6 +714,17 @@ class ControlServer(
         if (hosts != listOf("$host:$port")) return closePolicy("library host_pin got=${hosts?.joinToString(",") ?: "none"} want=$host:$port")
         if (!MediaUrlValidator.isPrivateIpv4(peer)) return closePolicy("library peer_not_private peer=$peer")
         library.serve(this, peer, host, port)
+    }
+
+    /** The same pre-read gates as [librarySession] (update-channel §2); the update server has its own permit pool. */
+    private suspend fun DefaultWebSocketServerSession.updateSession(update: UpdateServer, bound: CompletableDeferred<Pair<String, Int>>) {
+        val (host, port) = withTimeoutOrNull(BIND_PUBLISH_TIMEOUT_MS) { bound.await() } ?: return closePolicy("update not_bound")
+        val hosts = call.request.headers.getAll(HttpHeaders.Host)
+        val peer = peerIdentity(call.request.local)
+        if (port !in 1..65535) return closePolicy("update port_unbound port=$port")
+        if (hosts != listOf("$host:$port")) return closePolicy("update host_pin got=${hosts?.joinToString(",") ?: "none"} want=$host:$port")
+        if (!MediaUrlValidator.isPrivateIpv4(peer)) return closePolicy("update peer_not_private peer=$peer")
+        update.serve(this, peer, host, port)
     }
 
     private suspend fun DefaultWebSocketServerSession.authenticate(
@@ -1506,6 +1537,17 @@ internal fun CoroutineScope.launchInCallOrder(block: suspend CoroutineScope.() -
  */
 internal fun CoroutineScope.launchBehindEmits(emitLock: Mutex, close: suspend () -> Unit): Job =
     launchInCallOrder { emitLock.withLock { close() } }
+
+/**
+ * Completes once [close] has been handed over and [sessionEnded], so a stop that waits for it
+ * (bounded by [CLOSE_HANDOFF_MS]) does not cut off a close still in the engine's buffers.
+ * Its own job, never a child of the session: the session could not complete while it waited.
+ */
+internal fun closeAnswered(close: Job, sessionEnded: Job): Job =
+    CoroutineScope(Dispatchers.Unconfined).launch {
+        close.join()
+        sessionEnded.join()
+    }
 
 /**
  * Whether forgetting [forgottenKeyId] must end the live control session.
