@@ -139,12 +139,19 @@ internal data class UpdateAction(val label: String, val onClick: () -> Unit, val
 
 /**
  * What one app (this phone's Flick or the TV's) is running and what it is doing about updates.
+ * [builds] names the builds under a status that does not, where they help someone fix a stuck update.
  * The actions sit under the status rather than beside it: a label such as "Download (24 MB)"
  * beside two lines of status leaves neither room on a 360 dp phone at a raised font scale.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-internal fun UpdateRow(title: String, status: String?, progress: Float?, actions: List<UpdateAction>) {
+internal fun UpdateRow(
+    title: String,
+    status: String?,
+    progress: Float?,
+    actions: List<UpdateAction>,
+    builds: String? = null,
+) {
     val colors = LocalFlickColors.current
     Column(
         modifier = Modifier.fillMaxWidth().settingsRow(),
@@ -153,6 +160,9 @@ internal fun UpdateRow(title: String, status: String?, progress: Float?, actions
         Text(title, style = FlickText.titleMedium.copy(color = colors.onSurface))
         if (!status.isNullOrEmpty()) {
             Text(status, style = FlickText.bodyMedium.copy(color = colors.onSurfaceDim))
+        }
+        if (!builds.isNullOrEmpty()) {
+            Text(builds, style = FlickText.bodySmall.copy(color = colors.onSurfaceDim))
         }
         if (progress != null) {
             LinearWavyProgressIndicator(

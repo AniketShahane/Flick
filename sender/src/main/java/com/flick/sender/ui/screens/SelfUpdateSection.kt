@@ -72,6 +72,7 @@ internal fun PhoneUpdateRow(state: SelfUpdateState, controller: SelfUpdateContro
         status = status,
         progress = (phase as? SelfUpdatePhase.Downloading)?.let { it.percent / 100f },
         actions = actions,
+        builds = phoneBuildsLine(state)?.text(),
     )
 }
 
@@ -88,6 +89,21 @@ internal fun phoneUpdateStatus(state: SelfUpdateState): StatusLine? {
         phase == SelfUpdatePhase.Available && latest != null -> StatusLine(R.string.self_update_available_build, listOf(latest))
         phase == SelfUpdatePhase.Ready && latest != null -> StatusLine(R.string.self_update_ready_build, listOf(latest))
         else -> selfUpdateMessage(phase)?.let { StatusLine(it) }
+    }
+}
+
+/** This phone's builds, under a status that names none and leaves the update stuck or waiting. */
+internal fun phoneBuildsLine(state: SelfUpdateState): StatusLine? {
+    val phase = state.phase
+    val stuck = phase is SelfUpdatePhase.Failed || phase == SelfUpdatePhase.SignedDifferently ||
+        phase == SelfUpdatePhase.Confirm || (phase == SelfUpdatePhase.Ready && state.busy)
+    if (!stuck) return null
+    val installed = state.installed.toInt()
+    val latest = state.latest?.toInt()?.takeIf { it != installed }
+    return if (latest != null) {
+        StatusLine(R.string.update_builds_phone, listOf(installed, latest))
+    } else {
+        StatusLine(R.string.update_builds_phone_only, listOf(installed))
     }
 }
 

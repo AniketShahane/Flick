@@ -570,7 +570,7 @@ The recall happens in two places, because one of them cannot see every cast. `op
 
 **Detail says so when a film is carrying one.** The recall happens on that screen, and the only other surface that names a selection is the subtitles sheet — reachable from Now Playing alone — so a remembered subtitle attached in silence and was flicked to the TV without the viewer ever being shown it, while the resume checkpoint on the same page announces itself under the flick pad. The row sits with the file's own facts, names the language when the record carries one and the file's own name when it does not, and is drawn only when `subtitleOwnerKey` matches the film the sheet is showing. That key is the identity of the film the selection belongs to, published from the same assignment that sets the owner so the two cannot drift; a live cast owns the selection, so browsing the library mid-cast is the ordinary way to reach Detail while another film's subtitle is attached, and `startCast` drops such a selection rather than send it. The row is read-only: detaching also forgets the memory behind it, and that decision stays on the sheet where attaching lives rather than becoming a destructive control on a page whose one action starts a cast. The file name is shown on the device and, like the URI, is never logged.
 
-### Readable video names and online search
+### Readable names and online search
 
 Phone Settings › Library has a default-on **Readable names** preference. It changes presentation only: Flick never renames, moves, or rewrites a video. Every phone surface that presents a `MediaItem` title and the `title` sent to the TV on a new or subtitle-triggered reload use the same live preference. Serving, URI identity, folder scope, sidecar matching, and filename parsing continue to use MediaStore's original display name. Turning the preference off restores that original filename for display, after unsafe control/bidirectional characters are removed; the only persisted value is the boolean choice, never a filename or parsed title.
 
@@ -1899,7 +1899,7 @@ contract is [library-channel.md](design/library-channel.md); this section says w
   (`prompt choice=connect`, or `skipped=<no_pairing|cast_live|setting|linked|other_tv|busy|
   resuming>`); Not now snoozes that TV for 10 min
   (`prompt choice=later`). The prompt is cancelled when control authenticates to that TV, when
-  the setting goes off, or when a knock finds the pairing gone. Settings › Show my library on my
+  the setting goes off, or when a knock finds the pairing gone. Settings › Your TV › Library on
   TV › When your TV opens Flick: "Ask me first" (default) / "Automatic", persisted as
   `connect_mode` in `flick_tv_library`.
 - **TV doorbell client** (contract §13.4). Per paired phone the TV remembers `1|host|port[|proven]`
@@ -2124,7 +2124,7 @@ self-update".
   API keys and is signed by that keystore.
 - **Where things live** (`sender/.../selfupdate/`). `ReleaseManifest.kt` parses the manifest
   and builds the two URLs. `SelfUpdatePolicies.kt` holds the pure rules: automatic downloads
-  only unmetered and never while busy (Check now downloads unmetered even then; anything else
+  only unmetered and never while busy (Check for updates downloads unmetered even then; anything else
   waits for **Download (size)**), which failures are remembered as a rejected build, panel
   checks at most every 10 minutes, the auto-install conditions, the manifest-signer pre-check
   and `SelfUpdateVerification` (hash → parse → package → signer set → version), run right

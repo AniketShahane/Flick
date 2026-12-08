@@ -14,9 +14,10 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 /**
- * The one status line each row of Settings > Updates shows. The rows replaced two sections
- * that printed the builds on lines of their own, so wherever a build is known the line must
- * still carry it, and every other phase must keep the message it had before.
+ * The lines each row of Settings > Updates shows. The rows replaced two sections that printed
+ * the builds on lines of their own: the steady states now carry the build in their status,
+ * every other phase keeps the message it had before, and a stuck or waiting update names the
+ * builds on a line of its own so someone fixing it still has them.
  */
 class SettingsUpdateStatusTest {
 
@@ -117,5 +118,64 @@ class SettingsUpdateStatusTest {
             StatusLine(R.string.tv_update_failed_lost),
             tvUpdateStatus(tv(TvUpdatePhase.Failed(TvUpdateProblem.LOST)), true),
         )
+    }
+
+    @Test
+    fun aStuckPhoneUpdateNamesItsBuilds() {
+        assertEquals(
+            StatusLine(R.string.update_builds_phone, listOf(372, 373)),
+            phoneBuildsLine(phone(SelfUpdatePhase.Failed(SelfUpdateProblem.INSTALL), latest = 373L)),
+        )
+        assertEquals(
+            StatusLine(R.string.update_builds_phone_only, listOf(372)),
+            phoneBuildsLine(phone(SelfUpdatePhase.SignedDifferently, latest = 372L)),
+        )
+        assertEquals(
+            StatusLine(R.string.update_builds_phone, listOf(372, 373)),
+            phoneBuildsLine(phone(SelfUpdatePhase.Ready, latest = 373L, busy = true)),
+        )
+    }
+
+    @Test
+    fun aPhoneLineThatCarriesTheBuildOrPassesQuicklyAddsNoBuildsLine() {
+        listOf(
+            phone(SelfUpdatePhase.Idle),
+            phone(SelfUpdatePhase.UpToDate, latest = 372L),
+            phone(SelfUpdatePhase.Available, latest = 373L),
+            phone(SelfUpdatePhase.Ready, latest = 373L),
+            phone(SelfUpdatePhase.Checking),
+            phone(SelfUpdatePhase.Downloading(10)),
+            phone(SelfUpdatePhase.Installing),
+        ).forEach { assertNull(it.phase.toString(), phoneBuildsLine(it)) }
+    }
+
+    @Test
+    fun aStuckTvUpdateNamesBothBuilds() {
+        assertEquals(
+            StatusLine(R.string.update_builds_tv, listOf(371, 372)),
+            tvBuildsLine(tv(TvUpdatePhase.Failed(TvUpdateProblem.LOST))),
+        )
+        assertEquals(
+            StatusLine(R.string.update_builds_tv, listOf(371, 372)),
+            tvBuildsLine(tv(TvUpdatePhase.Available, castBlocked = true)),
+        )
+        assertEquals(
+            StatusLine(R.string.update_builds_carried, listOf(372)),
+            tvBuildsLine(tv(TvUpdatePhase.TvTooOld, running = null)),
+        )
+    }
+
+    @Test
+    fun aTvLineThatCarriesTheBuildsOrPassesQuicklyAddsNoBuildsLine() {
+        listOf(
+            tv(TvUpdatePhase.Available),
+            tv(TvUpdatePhase.UpToDate),
+            tv(TvUpdatePhase.Checking),
+            tv(TvUpdatePhase.Offering),
+            tv(TvUpdatePhase.Sending(1L, 2L)),
+            tv(TvUpdatePhase.Installing),
+            tv(TvUpdatePhase.NotConnected, running = null),
+        ).forEach { assertNull(it.phase.toString(), tvBuildsLine(it)) }
+        assertNull(tvBuildsLine(TvUpdateState(carried = null, tv = null, phase = TvUpdatePhase.Hidden)))
     }
 }

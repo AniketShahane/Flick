@@ -38,7 +38,30 @@ internal fun TvUpdateSection(
         status = status,
         progress = (phase as? TvUpdatePhase.Sending)?.let(::sendingFraction),
         actions = actions,
+        builds = tvBuildsLine(state)?.text(),
     )
+}
+
+/**
+ * Both builds, under a status that names neither and leaves the update stuck or waiting. Not
+ * under a passing phase, where a line that comes and goes would only make the row jump.
+ */
+internal fun tvBuildsLine(state: TvUpdateState): StatusLine? {
+    val carried = state.carried ?: return null
+    val phase = state.phase
+    val stuck = when (phase) {
+        TvUpdatePhase.Available -> state.castBlocked
+        TvUpdatePhase.TvTooOld, TvUpdatePhase.ConfirmOnTv, is TvUpdatePhase.ReopenOnTv,
+        is TvUpdatePhase.Refused, is TvUpdatePhase.Failed -> true
+        else -> false
+    }
+    if (!stuck) return null
+    val tvBuild = state.tv?.versionCode
+    return if (tvBuild != null) {
+        StatusLine(R.string.update_builds_tv, listOf(tvBuild, carried.versionCode))
+    } else {
+        StatusLine(R.string.update_builds_carried, listOf(carried.versionCode))
+    }
 }
 
 internal fun sendingFraction(phase: TvUpdatePhase.Sending): Float =

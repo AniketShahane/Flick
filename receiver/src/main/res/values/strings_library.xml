@@ -149,7 +149,7 @@
     <!-- A Play the phone refused or never answered. Each names the one thing to change. -->
     <string name="libui_failed_title">That didn\'t start</string>
     <string name="libui_failed_not_on_phone">That video isn\'t in your phone\'s library any more.</string>
-    <string name="libui_failed_setting_off">Show my library on my TV is off on your phone. Turn it on in Flick, then try again.</string>
+    <string name="libui_failed_setting_off">Library on TV is off on your phone. Turn it on in Flick\'s Settings, then try again.</string>
     <string name="libui_failed_busy">Your phone is already starting a cast. Give it a moment, then try again.</string>
     <string name="libui_failed_cant_open">Your phone couldn\'t open that video. Check it\'s still on the phone, then try again.</string>
     <string name="libui_failed_background">Your phone can\'t start a cast while Flick is in the background. Open Flick on the phone, or let it run unrestricted in its battery settings.</string>

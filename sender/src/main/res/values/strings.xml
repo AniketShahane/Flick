@@ -329,7 +329,7 @@
     <!-- Says what leaves the phone, because this is the one setting that sends anything about
          the user's files off it. The notice is TMDB's required wording, verbatim. -->
     <string name="settings_film_posters_title">Film posters</string>
-    <string name="settings_film_posters_summary">Posters and synopses from TMDB. Only names are looked up, never files.</string>
+    <string name="settings_film_posters_summary">Posters and synopses from TMDB. Only the title, year and season are sent, never the file.</string>
     <string name="settings_film_posters_tmdb">TMDB</string>
     <string name="settings_film_posters_notice">This product uses the TMDB API but is not endorsed or certified by TMDB.</string>
     <string name="settings_tv_library_title">Library on TV</string>
@@ -365,6 +365,12 @@
     <string name="update_up_to_date_build">Up to date · build %1$d</string>
     <!-- %1$d is the build this phone carries for the TV, %2$d the one the TV runs. -->
     <string name="tv_update_ready_builds">Build %1$d ready · your TV has %2$d</string>
+    <!-- Under a stuck or waiting update. %1$d is the TV's build, %2$d the one this phone carries. -->
+    <string name="update_builds_tv">Your TV has build %1$d · this phone carries %2$d</string>
+    <string name="update_builds_carried">This phone carries build %1$d for your TV</string>
+    <!-- %1$d is this phone's build, %2$d the latest published. -->
+    <string name="update_builds_phone">This phone has build %1$d · latest is %2$d</string>
+    <string name="update_builds_phone_only">This phone has build %1$d</string>
     <string name="tv_update_refused_busy">Your TV is playing something. Try again after the film.</string>
     <string name="tv_update_refused_not_newer">Your TV already has this build or a newer one.</string>
     <string name="tv_update_refused_install_blocked">Your TV needs one switch: on the TV, press OK on \'Allow Flick to install its updates\'.</string>
@@ -414,8 +420,8 @@
     <string name="self_update_failed_install">Failed: Android didn\'t install the update.</string>
     <string name="self_update_check_now">Check for updates</string>
     <string name="self_update_update_now">Update now</string>
-    <string name="self_update_auto_title">Auto-update this phone</string>
-    <string name="self_update_auto_summary">While Flick is closed and the TV isn\'t using it.</string>
+    <string name="self_update_auto_title">Auto-install updates</string>
+    <string name="self_update_auto_summary">Phone updates install while Flick is closed and the TV isn\'t using this phone.</string>
     <string name="self_update_allow_title">Allow Flick to install updates</string>
     <string name="self_update_allow_summary">Turn on Install unknown apps for Flick.</string>
     <string name="self_update_allow_restarts">Android restarts Flick once you allow this.</string>
@@ -532,8 +538,6 @@
     <string name="advisory_notifications_action">Open notification settings</string>
     <string name="advisory_battery_primary">Open battery settings</string>
     <string name="advisory_battery_secondary">Later</string>
-    <!-- Plural rather than "Both": a third card can now stand here, and a footer that
-         counts wrong is the one line on this screen nobody would forgive. -->
     <!-- In-app diagnostics log (the phone-side channel; adb logcat is not available to users). -->
     <string name="diagnostics_title">Diagnostics</string>
     <string name="diagnostics_sub">The last 200 lines Flick recorded on this phone. Nothing secret is logged.</string>
@@ -913,7 +917,6 @@
          preference — a light chrome around a film competes with the film. Said here so a
          viewer who picks Light and then opens the remote reads it as intent, not a bug. -->
     <string name="settings_theme_note">The remote and connecting screens always stay dark.</string>
-    <!-- Singular of advisories_footer, for the one-card state. -->
     <!-- MediaAccess.NONE: the gallery is not empty, Flick has simply not been let into it. -->
     <string name="empty_locked_title">Flick can\'t see your videos yet</string>
     <string name="empty_locked_body">Allow access and your videos show up here. Nothing is uploaded — it all stays on your Wi-Fi.</string>

@@ -166,7 +166,7 @@ refuses a downgrade on its own.
 explicit, mutable `PendingIntent` (mutable so Android can add the status extras). Stale sessions
 of this app are abandoned before a new one is staged.
 
-- **Automatically** (switch **Auto-update this phone**, default on): only when
+- **Automatically** (switch **Auto-install updates**, default on): only when
   "Install unknown apps" is granted, no cast is live, queued, starting or reattaching, no TV
   update or TV setup runs, the TV is not using the phone (§4), and Flick is not in the
   foreground. Otherwise the next job run tries
@@ -212,7 +212,7 @@ key, nothing needs sealing.
 ## 8. The person's view
 
 Settings › **Updates**, one card shared with the TV's row: **This phone** with one status line
-(the build and "not checked yet" or "Up to date", "Build N is out", Downloading NN%, "Build N is
+(the build and "not checked yet" or "Up to date", Checking, "Build N is out", Downloading NN%, "Build N is
 ready to install", Installing, "Builds on GitHub are signed with a different key than this copy of
 Flick, so it can't update itself", or "Failed:" with the reason) and under it **Download (size)**
 while a build is available but not downloaded or **Update now** when a verified download is

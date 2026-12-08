@@ -897,7 +897,7 @@ a volatile flag, a synchronized map):
 6. otherwise → `ask`.
 
 The setting lives in `flick_tv_library` as `connect_mode` (`ask`, the default, or `auto`) and is
-shown under **Show my library on my TV**, only while that is on. "Not now" is held in memory per
+shown under **Library on TV**, only while that is on. "Not now" is held in memory per
 tvId on `elapsedRealtime`; process death forgets it, which only means the next knock asks again.
 Starting a connect on open or prompt resume to that TV clears it: the person acted.
 
