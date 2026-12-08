@@ -6,7 +6,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
+import java.net.Socket
 
 class AdbPortScanTest {
 
@@ -14,29 +16,24 @@ class AdbPortScanTest {
 
     private fun listeners(count: Int): List<ServerSocket> = List(count) { ServerSocket(0, 50, loopback) }
 
-    /** A stretch of ports around [ports] that holds every one of them. */
-    private fun around(ports: List<Int>): IntRange = (ports.min() - 40).coerceAtLeast(1024)..(ports.max() + 40).coerceAtMost(65535)
-
     @Test
-    fun findsEveryListeningPortAndNothingElse() {
+    fun findsEveryListeningPortAndNoClosedOne() {
         val servers = listeners(3)
+        // Bound and not listening: the port refuses, and nothing else on this machine can open it meanwhile.
+        val closed = List(3) { Socket().apply { bind(InetSocketAddress(loopback, 0)) } }
         try {
             val ports = servers.map { it.localPort }
+            val shut = closed.map { it.localPort }
             val heard = mutableListOf<Int>()
-            val result = AdbPortScan.scan(loopback.hostAddress!!, ranges = listOf(around(ports))) { heard += it }
+            // Only this test's own ports: a stretch around them would touch whatever else listens on this machine.
+            val result = AdbPortScan.scan(loopback.hostAddress!!, ranges = (ports + shut).sorted().map { it..it }) { heard += it }
             assertTrue(result.answered)
             assertFalse(result.cancelled)
-            assertTrue(result.open.containsAll(ports))
+            assertEquals(ports.sorted(), result.open.sorted())
             assertEquals(result.open, heard)
-            // Something else on this machine may listen in the stretch; nothing closed may be reported.
-            for (port in result.open - ports.toSet()) {
-                ServerSocket().use { probe ->
-                    val free = runCatching { probe.bind(java.net.InetSocketAddress(loopback, port)) }.isSuccess
-                    assertFalse("port $port was reported open but is free", free)
-                }
-            }
         } finally {
             servers.forEach { it.close() }
+            closed.forEach { it.close() }
         }
     }
 
