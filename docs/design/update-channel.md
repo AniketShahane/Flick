@@ -222,8 +222,9 @@ copies the file in, deletes the file, commits, and sends `updInstalling`.
 
 ## 10. Errors and unknowns
 
-- A malformed frame of a known type, an oversize frame, or a binary frame outside §6 closes the
-  update socket with 1008. Control v2 and the library are unaffected.
+- A malformed frame of a known type, or a binary frame outside §6, closes the update socket with
+  1008. A frame over 16384 bytes is refused by the WebSocket layer before the TV reads it, with
+  1009 (RFC 6455 "message too big"). Control v2 and the library are unaffected.
 - Unknown fields in a known frame are ignored.
 - After authentication an unknown `t` is ignored (logged by type only), so later versions can
   add a frame without breaking this one. A known `t` with `v` other than `1` closes the socket.

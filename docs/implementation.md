@@ -2048,9 +2048,8 @@ on it, so later versions may only add frame types. This section says where thing
   most one offer through `UpdateOfferPolicy` (busy → not newer → too large → storage of 2× size +
   64 MiB → bring Flick to the front within 5 s → "Install unknown apps" granted). One process-wide
   `UpdateSlot` holds the offer. The transfer (`UpdateTransfer`: ≤ 16 KiB binary frames, 180 s
-  total, 15 s gap; a larger frame is refused by the engine's `maxFrameSize` before
-  `UpdateServer` sees it, with Ktor's close 1009 rather than the 1008 contract §10 names, which
-  `UpdateServerTest` pins) streams to its own `incoming-<uuid>.apk` in app-private storage, hashing as it
+  total, 15 s gap; a larger frame is refused by the engine's `maxFrameSize` with
+  close 1009 before `UpdateServer` sees it, as contract §10 states and `UpdateServerTest` pins) streams to its own `incoming-<uuid>.apk` in app-private storage, hashing as it
   goes. `UpdateVerification` then checks hash → parse → package → signer set → version in that
   order (`AndroidApkInspector`, `SigningCertificates`). `AndroidSelfInstaller` stages the APK into
   a `PackageInstaller` session (`USER_ACTION_NOT_REQUIRED`, `INSTALL_REASON_USER`), and commits
