@@ -18,8 +18,10 @@ import javax.crypto.spec.SecretKeySpec
 
 /** The client side of `adb pair` (adb's pairing_connection.cpp and pairing_auth.cpp). */
 object AdbPairing {
-    const val CONNECT_TIMEOUT_MS = 10_000
-    const val READ_TIMEOUT_MS = 15_000
+    // Short, because setup tries every open port on the TV and only one of them is the pairing
+    // server, which answers each step at once.
+    const val CONNECT_TIMEOUT_MS = 5_000
+    const val READ_TIMEOUT_MS = 6_000
 
     internal const val EKM_LABEL = "adb-label\u0000"
     internal const val EKM_LENGTH = 64

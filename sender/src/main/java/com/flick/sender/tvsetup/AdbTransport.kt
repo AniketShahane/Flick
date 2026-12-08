@@ -88,8 +88,14 @@ internal data class AdbShellLimits(
 object AdbConnector {
     const val CONNECT_TIMEOUT_MS = 10_000
 
-    /** Until the device's CNXN arrives over TLS, so a wrong port fails quickly. */
+    /** Until the device's CNXN arrives over TLS. */
     const val HANDSHAKE_TIMEOUT_MS = 15_000
+
+    /**
+     * For adbd's first answer. Setup tries every open port on the TV, and a port that is not
+     * adbd's mostly says nothing at all; adbd itself answers at once.
+     */
+    const val FIRST_REPLY_TIMEOUT_MS = 3_000
 
     // adbd changes behaviour only for host features it shares; none of these alter the plain
     // exec: stream flow control used here (delayed_ack, which would, is deliberately absent).
@@ -119,7 +125,10 @@ object AdbConnector {
             val rawOut = socket.getOutputStream()
             val banner = BANNER.toByteArray(Charsets.US_ASCII)
             AdbWire.write(rawOut, AdbWire.CNXN, AdbWire.VERSION, AdbWire.MAX_PAYLOAD, banner)
+            val handshakeTimeout = socket.soTimeout
+            if (handshakeTimeout == 0 || handshakeTimeout > FIRST_REPLY_TIMEOUT_MS) socket.soTimeout = FIRST_REPLY_TIMEOUT_MS
             val first = AdbWire.read(rawIn, AdbWire.MAX_PAYLOAD)
+            socket.soTimeout = handshakeTimeout
             when (first.command) {
                 AdbWire.STLS -> Unit
                 AdbWire.AUTH -> throw AdbNotPairedException("adb: device asked for key auth")

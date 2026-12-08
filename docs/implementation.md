@@ -2186,14 +2186,18 @@ Security notes are in SECURITY.md, "TV setup from the phone".
   `FAILURE_ALREADY_ACTIVE`, since cast discovery shares the app's one NsdManager client), keeping
   private IPv4 hosts only, while the setup screen is composed or a setup runs. A refused cast only
   asks Settings to show the screen (`openScreen`); discovery starts when the screen composes
-  (`screenShown`) and its disposal ends it. The list shows each TV as "TV at address:port", never
-  its mDNS instance name, which the TV chooses. `TvSetupController.kt` is the state machine, owned by `FlickController`.
+  (`screenShown`) and its disposal ends it. `AdbPortScan.kt` finds a TV's open TCP ports with bare
+  non-blocking connects (see **Finding the ports**). The list offers the TVs this phone knows from
+  casting (the last pairing and the cast device list, by their Flick names) and any TV advertising
+  a pairing code ("TV at address"), never an adb mDNS instance name, which the TV chooses.
+  `TvSetupController.kt` is the state machine, owned by `FlickController`.
   The UI is `ui/screens/TvSetupScreen.kt`, shown inside Settings from the **Set up Flick on a TV**
   row under **Flick on your TV**.
 - **Flow.** The person turns on Developer options and Wireless debugging on the TV and chooses
-  **Pair device with pairing code**, picks the TV from the list (or types its IPv4 address and
-  port) and types the 6-digit code. The controller then: creates a fresh identity → pairs →
-  finds the connect service on the same host (up to 10 s) → connects (an `AdbNotPairedException`
+  **Pair device with pairing code**, picks the TV from the list (or types its IPv4 address, with
+  or without the port the TV shows after it) and types the 6-digit code. The controller then:
+  creates a fresh identity → finds the pairing port and pairs → finds the connect port and
+  connects (an `AdbNotPairedException`
   is retried 3 times, 700 ms apart, with the same identity, since adbd answers the pairing before
   the framework stores the key) → reads the installed
   version → if the TV's is newer, stops (`TV_NEWER`); if equal, skips the install; otherwise
@@ -2201,23 +2205,39 @@ Security notes are in SECURITY.md, "TV setup from the phone".
   unknown apps" and "Display over other apps" with `appops` and reads both back → opens Flick TV
   (option, on by default) → turns Wireless debugging off (option, on by default; always last,
   since the connection drops) → closes the connection and drops the identity.
-- **Retry.** After `WRONG_CODE`, `PAIRING_FAILED` or `NOT_PAIRED` the TV's pairing dialog has to
-  be opened again and shows a new code and usually a new port, so **Try again** clears the typed
-  port and the chosen TV (`TvSetupInput.formAfterRetry`, by `retryNeedsNewPairingPort`); the list shows the TV's fresh
-  mDNS record. The intro says that installing over an existing Flick TV restarts it and stops
+- **Finding the ports.** Wireless debugging's pairing and connect ports are picked by the TV's
+  kernel, and the mDNS records that name them do not reach every phone (on the first real TV
+  the phone's list stayed empty). So mDNS and a typed port are only shortcuts: for each of the two ports
+  the controller tries, in order, the port given (the chosen mDNS service's, or the one typed),
+  any port discovery names for that host, then every open port `AdbPortScan` finds on the TV. The
+  search starts the first time there is nothing else to try, runs once per setup and stops when
+  the setup ends. It probes 32768..60999 first (Linux's default local range, where both ports
+  are), then 1024..32767 and 61000..65535, 48 connects in flight until the TV has answered one
+  and 384 after, 900 ms each; ports left unanswered by a TV that answers others get one more
+  probe. 192 probes with no answer of any kind end it as "nothing there". A port that is not the
+  pairing server fails the TLS handshake or the first packet and the next is tried; adbd's
+  pairing server keeps listening through failed connections and wrong codes, so the probes and
+  misses leave the TV's dialog and its code as they were. Pairing with no port left ends as
+  `NO_PAIRING_CODE` when the TV answered a probe and `NOT_REACHABLE` when nothing did.
+- **Retry.** After `WRONG_CODE`, `NO_PAIRING_CODE` or `NOT_PAIRED` the TV's pairing dialog may
+  have been opened again on a new port, so **Try again** drops a typed port and keeps the
+  address (`TvSetupInput.addressAfterRetry`, by `retryNeedsNewPairingPort`); the chosen TV stays
+  chosen. The intro says that installing over an existing Flick TV restarts it and stops
   anything playing on it, from any phone (`install -r` kills the process).
 - **Signed differently.** When Android refuses the install as `INSTALL_FAILED_UPDATE_INCOMPATIBLE`,
   the screen asks before uninstalling (which clears Flick TV's pairing and settings); confirm
   uninstalls and installs again, decline ends the setup with the TV untouched.
-- **Manual port.** If no connect service on the pairing host appears within 10 s, the screen asks
-  for the port shown under **IP address & Port** on the TV's Wireless debugging screen; a service
-  that turns up meanwhile is still used. If connecting then fails (`NOT_REACHABLE`, or
-  `NOT_PAIRED` after the retries), the phase returns to `WaitingForConnectPort(askPort = true,
-  retry = problem)` with a message and only a typed port is tried, with the same identity, until
-  the person cancels or leaves the screen.
+- **Manual port.** Only if neither discovery nor the search yields a port adbd answers at does
+  the screen ask for the port shown under **IP address & Port** on the TV's Wireless debugging
+  screen (`WaitingForConnectPort`); a connect service that turns up meanwhile on a port not yet
+  tried is still used. If connecting at a typed port fails (`NOT_REACHABLE`, or `NOT_PAIRED`
+  after the retries), the phase returns to `WaitingForConnectPort(retry = problem)` with a
+  message, with the same identity, until the person cancels or leaves the screen.
 - **Time limits.** Waiting for a port (found or typed) ends after 10 minutes and the reinstall
   question after 5, as `TIMED_OUT`, so a forgotten setup stops holding casts and its connection.
-  The connect handshake (CNXN, STLS, TLS, the device's CNXN) uses a 15 s read timeout; after that
+  A pairing attempt has 5 s to connect and 6 s per read, and adbd's first answer at connect
+  (STLS) 3 s, so a port that is something else costs seconds at most. The rest of the connect
+  handshake (TLS, the device's CNXN) uses a 15 s read timeout; after that
   each message waits up to 180 s, each command has an overall deadline (60 s, 10 minutes for the
   install) and may receive at most 1 MiB before the connection is dropped.
 - **Threads.** Every socket and shell close runs on the IO dispatcher under `NonCancellable`:
@@ -2231,7 +2251,7 @@ Security notes are in SECURITY.md, "TV setup from the phone".
   setup screen) and keeps **Update TV** from being offered. Cancel closes the connection, which
   makes an install in progress fail on the TV with nothing installed.
 - **Failures.** Wrong code (the TV allows many attempts with one code, so the person rechecks it),
-  pairing failed, not reachable, TV newer, no space, install failed, kept the differently signed
+  no pairing code showing, not reachable, TV newer, no space, install failed, kept the differently signed
   build, connection lost, cancelled, timed out: each one fixed sentence and **Try again**, which
   pairs afresh. Failures after a connection add that Wireless debugging is still on. A break while
   reading the TV's PeerInfo is a network failure; only an AES-GCM failure on it is a wrong code. Steps are idempotent, so a retry after a lost connection
@@ -2239,8 +2259,16 @@ Security notes are in SECURITY.md, "TV setup from the phone".
 - **Done.** The done screen also says the phone still pairs with the new Flick TV the usual way
   (scan its QR or enter its details) before updates from the phone work.
 - **Logging.** Area `tvsetup`: phases, byte counts, version codes, `INSTALL_*` tokens
-  (`INSTALL_[A-Z_]{1,56}`, anything else is `unknown`) and timings
-  only — never the code, keys, addresses, service names or command output.
+  (`INSTALL_[A-Z_]{1,56}`, anything else is `unknown`), timings, where each port came from
+  (`given`, `found`, `scanned`, `manual`), how many ports the search found, what discovery
+  reported by kind, and the class and message of a pairing or connect error with every digit
+  replaced by `#` — never the code, keys, addresses, ports, service names or command output.
+- **Proof against a real adbd.** The unit tests replace TLS and NSD with fakes, so
+  `WirelessDebuggingInteropTest` (`sender/src/androidTest`, workflow `wireless-debugging.yml`)
+  has an emulator pair with its own Wireless debugging through the platform TLS stack and
+  NsdManager: discovery, the port search, a wrong code, then pairing and connecting at every
+  open port in turn. `tools/tvsetup-probe` runs the same client classes from a computer against
+  a real TV (`scan <tv-ip>`, `pair <tv-ip> <pairing-port> <code> …`).
 
 ## Privacy and diagnostics
 

@@ -53,18 +53,27 @@ jobs:
         run: ./gradlew :sender:assembleDebug :sender:assembleDebugAndroidTest --stacktrace
 
       - name: Start an emulator
+        timeout-minutes: 20
         run: |
           SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           IMAGE="system-images;android-${{ matrix.api }};google_apis;x86_64"
           echo "$SDK/platform-tools" >> "$GITHUB_PATH"
           export PATH="$SDK/platform-tools:$PATH"
           yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
-          "$SDK/cmdline-tools/latest/bin/sdkmanager" "emulator" "platform-tools" "$IMAGE" > /dev/null
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" "emulator" "platform-tools" "$IMAGE" > /dev/null || true
+          ls -l /dev/kvm
+          "$SDK/emulator/emulator" -accel-check
           echo no | "$SDK/cmdline-tools/latest/bin/avdmanager" create avd -n flick -k "$IMAGE" -d pixel_6 --force
-          nohup "$SDK/emulator/emulator" -avd flick -no-window -no-audio -no-boot-anim -no-snapshot \
+          nohup "$SDK/emulator/emulator" -avd flick -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics \
             -gpu swiftshader_indirect -camera-back none -camera-front none > emulator.log 2>&1 &
-          adb wait-for-device
-          timeout 900 bash -c 'until [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" = "1" ]; do sleep 3; done'
+          EMULATOR=$!
+          # An emulator that died leaves adb waiting for ever, so the wait watches the process too.
+          for i in $(seq 1 200); do
+            if ! kill -0 "$EMULATOR" 2>/dev/null; then echo "The emulator exited."; tail -n 60 emulator.log; exit 1; fi
+            if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then break; fi
+            sleep 3
+          done
+          [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] || { echo "The emulator never finished booting."; tail -n 60 emulator.log; exit 1; }
           adb shell input keyevent 82
           adb shell settings put global window_animation_scale 0
           adb shell settings put global transition_animation_scale 0

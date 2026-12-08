@@ -15,7 +15,7 @@ class PortScanResult(
     val open: List<Int>,
     /** The host answered at least one probe, open or refused: it is there and reachable. */
     val answered: Boolean,
-    /** The scan was cut short. */
+    /** The scan was cut short: cancelled, or given up on a host that answered nothing. */
     val cancelled: Boolean,
 )
 
@@ -32,9 +32,25 @@ internal object AdbPortScan {
     const val MAX_IN_FLIGHT = 384
     const val CONNECT_TIMEOUT_MS = 900L
 
-    /** A probe unanswered in the first pass gets one more, in case its SYN was lost. */
-    private const val RETRY_TIMEOUT_MS = 1_500L
-    private const val RETRY_LIMIT = 2_048
+    /**
+     * Probes in flight until the host has answered one. A dozing TV's access point holds only a
+     * few dozen frames for it, and the phone's own address lookup queues fewer still, so a full
+     * burst sent first would mostly be lost.
+     */
+    const val WARM_UP_IN_FLIGHT = 48
+
+    /**
+     * Probes sent with no answer at all before the host counts as absent. A TV that is there
+     * refuses its closed ports at once; one that drops them silently is told apart from a missing
+     * one only by an open port, and waiting out all 64,000 timeouts for that would take minutes.
+     */
+    const val GIVE_UP_AFTER = 192
+
+    /** Long enough for the kernel's own second SYN, sent a second after the first. */
+    private const val RETRY_TIMEOUT_MS = 1_600L
+
+    /** More unanswered probes than this is a host that drops them on purpose; asking again learns nothing. */
+    private const val RETRY_LIMIT = 16_384
 
     /**
      * Probes [ranges] on [host] in order; [onOpen] hears each open port as it is found, on the
@@ -45,18 +61,19 @@ internal object AdbPortScan {
         ranges: List<IntRange> = DEFAULT_RANGES,
         maxInFlight: Int = MAX_IN_FLIGHT,
         connectTimeoutMs: Long = CONNECT_TIMEOUT_MS,
+        giveUpAfter: Int = GIVE_UP_AFTER,
         prepare: (SocketChannel) -> Unit = {},
         cancelled: () -> Boolean = { false },
         onOpen: (Int) -> Unit,
     ): PortScanResult {
         val address = InetAddress.getByName(host)
         val open = ArrayList<Int>()
-        val pass = Pass(address, maxInFlight, prepare, cancelled) { port ->
+        val pass = Pass(address, maxInFlight, giveUpAfter, prepare, cancelled) { port ->
             open += port
             onOpen(port)
         }
         val unanswered = pass.run(ranges.asSequence().flatMap { it.asSequence() }.iterator(), connectTimeoutMs)
-        // A host that answers nothing drops probes rather than refusing them, so a retry learns nothing.
+        // A probe unanswered by a host that answers others was most likely lost on the way; it gets one more.
         if (!pass.cancelled && pass.answered && unanswered.size in 1..RETRY_LIMIT) {
             pass.run(unanswered.iterator(), RETRY_TIMEOUT_MS)
         }
@@ -66,6 +83,7 @@ internal object AdbPortScan {
     private class Pass(
         private val address: InetAddress,
         private val maxInFlight: Int,
+        private val giveUpAfter: Int,
         private val prepare: (SocketChannel) -> Unit,
         private val isCancelled: () -> Boolean,
         private val onOpen: (Int) -> Unit,
@@ -80,6 +98,7 @@ internal object AdbPortScan {
         }
 
         private var active = 0
+        private var silent = 0
 
         /** Probes [ports]; returns the ones that neither connected nor refused within [timeoutMs]. */
         fun run(ports: Iterator<Int>, timeoutMs: Long): List<Int> {
@@ -89,21 +108,29 @@ internal object AdbPortScan {
             val selector = Selector.open()
             try {
                 while (ports.hasNext() || active > 0) {
-                    if (isCancelled()) {
+                    if (isCancelled() || (!answered && silent >= giveUpAfter)) {
                         cancelled = true
                         break
                     }
-                    while (active < maxInFlight && ports.hasNext()) {
+                    val window = if (answered) maxInFlight else minOf(maxInFlight, WARM_UP_IN_FLIGHT)
+                    // Probes that settle at once never count as in flight, so each round is also bounded by count.
+                    var started = 0
+                    while (active < window && started < window && ports.hasNext() && (answered || silent < giveUpAfter)) {
                         val port = ports.next()
+                        started++
                         val probe = start(port, selector, timeoutMs)
-                        if (probe == null) unanswered += port else if (!probe.done) byDeadline.addLast(probe)
+                        when {
+                            probe == null -> { unanswered += port; silent++ }
+                            !probe.done -> byDeadline.addLast(probe)
+                        }
                     }
-                    selector.select(SELECT_MS)
+                    if (active > 0) selector.select(SELECT_MS) else selector.selectNow()
                     val ready = selector.selectedKeys().iterator()
                     while (ready.hasNext()) {
                         val key = ready.next()
                         ready.remove()
-                        finish(key.attachment() as Probe)
+                        val probe = key.attachment() as Probe
+                        if (!finish(probe)) { unanswered += probe.port; silent++ }
                     }
                     val now = System.nanoTime()
                     while (true) {
@@ -112,6 +139,7 @@ internal object AdbPortScan {
                         byDeadline.pollFirst()
                         if (!oldest.done) {
                             unanswered += oldest.port
+                            silent++
                             end(oldest)
                         }
                     }
@@ -152,15 +180,18 @@ internal object AdbPortScan {
             }
         }
 
-        private fun finish(probe: Probe) {
-            if (probe.done) return
+        /** False when the probe ended without an answer from the host: no route to it, say. */
+        private fun finish(probe: Probe): Boolean {
+            if (probe.done) return true
+            var heard = true
             try {
-                if (!probe.channel.finishConnect()) return
+                if (!probe.channel.finishConnect()) return true
                 settled(probe.port, open = true)
             } catch (e: IOException) {
-                if (refused(e)) settled(probe.port, open = false)
+                if (refused(e)) settled(probe.port, open = false) else heard = false
             }
             end(probe)
+            return heard
         }
 
         private fun end(probe: Probe) {

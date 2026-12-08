@@ -93,6 +93,12 @@ interface TvSetupBackend {
     /** Connects to the TV's connect port as [identity]. Blocking. [onSocket] as for [pair]. */
     @Throws(IOException::class)
     fun connect(endpoint: AdbEndpoint, identity: AdbIdentity, onSocket: (Socket) -> Unit): AdbShell
+
+    /**
+     * The TCP ports [host] has open, each given to [onOpen] as it is found. Blocking until the
+     * search ends or [cancelled] says to stop.
+     */
+    fun openPorts(host: String, cancelled: () -> Boolean, onOpen: (Int) -> Unit): PortScanResult
 }
 
 /** One adb service a TV advertises over mDNS. */

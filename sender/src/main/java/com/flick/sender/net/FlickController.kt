@@ -92,6 +92,7 @@ import com.flick.sender.update.TvUpdateState
 import com.flick.sender.tvsetup.NsdAdbDiscovery
 import com.flick.sender.tvsetup.PlatformTvSetupBackend
 import com.flick.sender.tvsetup.DiscoveredAdbService
+import com.flick.sender.tvsetup.KnownTv
 import com.flick.sender.tvsetup.TvSetupController
 import com.flick.sender.tvsetup.TvSetupInputError
 import com.flick.sender.tvsetup.TvSetupPhone
@@ -4180,6 +4181,10 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
             override fun onHoldChanged() = tvUpdate.onCastActivity()
         },
         loadCarried = { withContext(Dispatchers.IO) { AssetCarriedTvBuild.load(appContext.assets) } },
+        knownTvs = {
+            (listOfNotNull(store.last()).map { KnownTv(it.name, it.host) } + nsd.devices.value.map { KnownTv(it.name, it.host) })
+                .distinctBy { it.host }
+        },
         log = { FlickLog.i("tvsetup", it) },
     )
 

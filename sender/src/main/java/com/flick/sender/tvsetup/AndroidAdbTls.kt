@@ -98,6 +98,9 @@ class PlatformTvSetupBackend : TvSetupBackend {
             openAdbSocket(it, AdbConnector.CONNECT_TIMEOUT_MS, AdbConnector.HANDSHAKE_TIMEOUT_MS, onSocket)
         }
 
+    override fun openPorts(host: String, cancelled: () -> Boolean, onOpen: (Int) -> Unit): PortScanResult =
+        AdbPortScan.scan(host, cancelled = cancelled, onOpen = onOpen)
+
     private companion object {
         /** What the TV lists under paired devices; fixed so it never names this phone or its owner. */
         const val IDENTITY_NAME = "flick-phone"

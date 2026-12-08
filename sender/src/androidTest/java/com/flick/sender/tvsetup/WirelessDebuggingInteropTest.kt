@@ -91,26 +91,42 @@ class WirelessDebuggingInteropTest {
         note("wrong code outcome=$wrong cause=${(wrong as? PairOutcome.Failed)?.cause}")
         check("a wrong code is told apart", wrong == PairOutcome.WrongCode)
 
-        val outcome = backend.pair(foundPairing ?: shownPairing, code, identity) {}
-        note("pair outcome=$outcome cause=${(outcome as? PairOutcome.Failed)?.cause}")
-        (outcome as? PairOutcome.Failed)?.cause?.let { Log.w(TAG, "pair failure", it) }
-        check("pairing succeeds after probes and a wrong code", outcome == PairOutcome.Paired)
+        // As setup pairs when nothing names the port: every open port in turn, until one is the pairing server.
+        var pairedAt: Int? = null
+        for (port in scan.open) {
+            val started = System.currentTimeMillis()
+            val outcome = backend.pair(AdbEndpoint(wifi, port), code, identity) {}
+            note("pair at open port ${scan.open.indexOf(port) + 1}/${scan.open.size} pairing=${port == shownPairing.port} outcome=$outcome cause=${(outcome as? PairOutcome.Failed)?.cause} ms=${System.currentTimeMillis() - started}")
+            if (outcome == PairOutcome.Paired) {
+                pairedAt = port
+                break
+            }
+            check("a port that is not the pairing server does not look like a wrong code", outcome != PairOutcome.WrongCode)
+        }
+        check("pairing succeeds at the pairing port after probes and a wrong code", pairedAt == shownPairing.port)
 
         val foundConnect = awaitService(browse, DiscoveredAdbService.Kind.CONNECT, shownConnect)
         check("discovery finds the connect service", foundConnect != null)
 
-        if (outcome == PairOutcome.Paired) {
-            try {
-                connectPatiently(backend, foundConnect ?: shownConnect, identity).use { shell ->
-                    val sdk = shell.exec("getprop ro.build.version.sdk").trim()
-                    note("exec getprop sdk=$sdk")
-                    check("a command runs over the connection", sdk == Build.VERSION.SDK_INT.toString())
-                    note("installed receiver=${TvSetupSteps.installedVersion(shell)}")
+        if (pairedAt != null) {
+            // As setup connects when nothing names the port: every other open port in turn, until one is adbd.
+            var connectedAt: Int? = null
+            for (port in scan.open - pairedAt) {
+                val started = System.currentTimeMillis()
+                try {
+                    connectPatiently(backend, AdbEndpoint(wifi, port), identity).use { shell ->
+                        val sdk = shell.exec("getprop ro.build.version.sdk").trim()
+                        note("connected at the connect port=${port == shownConnect.port} ms=${System.currentTimeMillis() - started} exec getprop sdk=$sdk")
+                        check("a command runs over the connection", sdk == Build.VERSION.SDK_INT.toString())
+                        note("installed receiver=${TvSetupSteps.installedVersion(shell)}")
+                    }
+                    connectedAt = port
+                    break
+                } catch (e: Exception) {
+                    note("connect at another open port failed ms=${System.currentTimeMillis() - started}: $e")
                 }
-            } catch (e: Exception) {
-                Log.w(TAG, "connect failure", e)
-                check("connecting succeeds ($e)", false)
             }
+            check("connecting succeeds at the connect port", connectedAt == shownConnect.port)
         }
 
         assertTrue("\n" + report.joinToString("\n"), failures.isEmpty())

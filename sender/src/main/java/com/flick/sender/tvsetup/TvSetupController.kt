@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -43,10 +44,12 @@ sealed interface TvSetupPhase {
     data object Pairing : TvSetupPhase
 
     /**
-     * Paired; looking for the TV's connect port. [askPort]: the search ran out and the person may
-     * type it. [retry]: connecting failed, so only a typed port is tried, with the same pairing.
+     * Paired, but setup could not find the TV's connect port itself, so the person types it.
+     * [retry]: connecting failed; the port is asked for again, with the same pairing.
      */
-    data class WaitingForConnectPort(val askPort: Boolean, val retry: TvSetupProblem? = null) : TvSetupPhase
+    data class WaitingForConnectPort(val retry: TvSetupProblem? = null) : TvSetupPhase
+
+    /** Paired; finding the TV's connect port and connecting to it. */
     data object Connecting : TvSetupPhase
     data object Checking : TvSetupPhase
     data class Installing(val sent: Long, val total: Long) : TvSetupPhase
@@ -64,7 +67,13 @@ sealed interface TvSetupPhase {
 }
 
 enum class TvSetupProblem {
-    WRONG_CODE, PAIRING_FAILED, NOT_REACHABLE, NOT_PAIRED, TV_NEWER, NO_SPACE, INSTALL_FAILED,
+    WRONG_CODE,
+
+    /** The TV answers, but nothing on it took the pairing: its pairing code screen is not open. */
+    NO_PAIRING_CODE,
+
+    /** Nothing at the TV's address answered at all. */
+    NOT_REACHABLE, NOT_PAIRED, TV_NEWER, NO_SPACE, INSTALL_FAILED,
 
     /** The person chose to keep the differently signed Flick TV. */
     SIGNED_DIFFERENTLY,
@@ -95,6 +104,8 @@ data class TvSetupState(
     val phase: TvSetupPhase = TvSetupPhase.Choosing,
     /** TVs showing a pairing code right now. */
     val pairingServices: List<DiscoveredAdbService> = emptyList(),
+    /** TVs this phone already knows from casting, offered so their address need not be typed. */
+    val knownTvs: List<KnownTv> = emptyList(),
     val options: TvSetupOptions = TvSetupOptions(),
     val carriedVersionName: String? = null,
 ) {
@@ -105,6 +116,9 @@ internal fun isRunning(phase: TvSetupPhase): Boolean = when (phase) {
     TvSetupPhase.Choosing, is TvSetupPhase.Done, is TvSetupPhase.Failed -> false
     else -> true
 }
+
+/** A TV known by name and address, from a Flick pairing or the cast device list. */
+data class KnownTv(val name: String, val host: String)
 
 /** Input rules for setup: a 6-digit code, a private IPv4 literal, a port 1..65535. */
 internal object TvSetupInput {
@@ -119,26 +133,31 @@ internal object TvSetupInput {
         ?.toInt()?.takeIf { it in 1..65535 }
 
     /**
-     * After these the TV's pairing dialog has to be opened again, and it then shows a new code
-     * and usually a new port, so a retry must not reuse the port typed or chosen before.
+     * What the person typed for the TV: its address, or the address and port as the TV shows
+     * them (`192.168.1.20:37123`). Null when it is neither.
+     */
+    fun address(value: String): Pair<String, Int?>? {
+        val text = value.trim()
+        val colon = text.indexOf(':')
+        if (colon < 0) return host(text)?.let { it to null }
+        val host = host(text.substring(0, colon)) ?: return null
+        val port = port(text.substring(colon + 1)) ?: return null
+        return host to port
+    }
+
+    /**
+     * After these the TV's pairing dialog may have been opened again, on a new port, so a
+     * retry must not insist on the port typed before; the address still holds.
      */
     fun retryNeedsNewPairingPort(problem: TvSetupProblem): Boolean = when (problem) {
-        TvSetupProblem.WRONG_CODE, TvSetupProblem.PAIRING_FAILED, TvSetupProblem.NOT_PAIRED -> true
+        TvSetupProblem.WRONG_CODE, TvSetupProblem.NO_PAIRING_CODE, TvSetupProblem.NOT_PAIRED -> true
         else -> false
     }
 
-    /** What the setup form keeps for **Try again** after [problem]. */
-    fun formAfterRetry(form: TvSetupForm, problem: TvSetupProblem): TvSetupForm =
-        if (retryNeedsNewPairingPort(problem)) form.copy(port = "", chosen = null) else form
+    /** The typed address as **Try again** keeps it after [problem]. */
+    fun addressAfterRetry(typed: String, problem: TvSetupProblem): String =
+        if (retryNeedsNewPairingPort(problem)) typed.substringBefore(':') else typed
 }
-
-/** The setup form's target as typed or chosen; [chosen] is a discovered TV's instance name. */
-internal data class TvSetupForm(
-    val manual: Boolean = false,
-    val host: String = "",
-    val port: String = "",
-    val chosen: String? = null,
-)
 
 /** What setup needs of the rest of the phone. */
 internal interface TvSetupPhone {
@@ -162,6 +181,7 @@ internal class TvSetupController(
     private val discovery: AdbServiceDiscovery,
     private val phone: TvSetupPhone,
     loadCarried: suspend () -> CarriedTvBuild?,
+    private val knownTvs: () -> List<KnownTv> = { emptyList() },
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val log: (String) -> Unit = {},
     private val clock: () -> Long = { System.nanoTime() / 1_000_000L },
@@ -185,6 +205,9 @@ internal class TvSetupController(
 
         /** A connection was made, so Wireless debugging stays on if the setup fails from here. */
         @Volatile var connected = false
+
+        /** Set once the run is over, so its port search stops. */
+        @Volatile var over = false
         val manualPort = MutableStateFlow<Int?>(null)
         var reinstall: CompletableDeferred<Boolean>? = null
         var job: Job? = null
@@ -214,6 +237,7 @@ internal class TvSetupController(
         @Synchronized
         fun end(): List<Closeable> {
             ended = true
+            over = true
             identity = null
             val open = listOfNotNull(shell, socket)
             shell = null
@@ -279,16 +303,19 @@ internal class TvSetupController(
         if (service.kind != DiscoveredAdbService.Kind.PAIRING) return TvSetupInputError.ADDRESS
         val host = TvSetupInput.host(service.endpoint.host) ?: return TvSetupInputError.ADDRESS
         if (service.endpoint.port !in 1..65535) return TvSetupInputError.PORT
-        begin(AdbEndpoint(host, service.endpoint.port), validCode)
+        begin(host, service.endpoint.port, validCode)
         return null
     }
 
-    /** Pairs with the address and port the TV shows under "Pair device with pairing code". */
+    /**
+     * Pairs with the TV at [host]. [port] is the pairing port when the person typed it as the
+     * TV shows it; blank, setup finds the port itself.
+     */
     fun pairManually(host: String, port: String, code: String): TvSetupInputError? {
         val validHost = TvSetupInput.host(host) ?: return TvSetupInputError.ADDRESS
-        val validPort = TvSetupInput.port(port) ?: return TvSetupInputError.PORT
+        val validPort = if (port.isBlank()) null else TvSetupInput.port(port) ?: return TvSetupInputError.PORT
         val validCode = TvSetupInput.code(code) ?: return TvSetupInputError.CODE
-        begin(AdbEndpoint(validHost, validPort), validCode)
+        begin(validHost, validPort, validCode)
         return null
     }
 
@@ -324,7 +351,7 @@ internal class TvSetupController(
         publish()
     }
 
-    private fun begin(pairing: AdbEndpoint, code: String) {
+    private fun begin(host: String, pairingPort: Int?, code: String) {
         if (current != null) return
         val build = carried
         val network = backend
@@ -351,7 +378,7 @@ internal class TvSetupController(
         phone.onHoldChanged()
         run.job = scope.launch {
             val end = try {
-                setup(run, network, build, pairing, code)
+                setup(run, network, build, host, pairingPort, code)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -390,45 +417,134 @@ internal class TvSetupController(
         run: Run,
         network: TvSetupBackend,
         build: CarriedTvBuild,
-        pairing: AdbEndpoint,
+        host: String,
+        pairingPort: Int?,
         code: String,
     ): TvSetupPhase {
         val identity = blocking { network.newIdentity().also { run.identity = it } }
-        when (val paired = blocking { network.pair(pairing, code, identity, run::track) }) {
-            PairOutcome.Paired -> log("paired ms=${clock() - run.startedAt}")
-            PairOutcome.WrongCode -> return TvSetupPhase.Failed(TvSetupProblem.WRONG_CODE)
-            is PairOutcome.Failed -> {
-                log("pair failed reason=${paired.reason}")
-                return TvSetupPhase.Failed(
-                    if (paired.reason == "connect") TvSetupProblem.NOT_REACHABLE else TvSetupProblem.PAIRING_FAILED,
-                )
+        val search = PortSearch(run, network, host)
+
+        var pairedAt: Int? = null
+        val pairingTried = HashSet<Int>()
+        while (pairedAt == null) {
+            val candidate = nextCandidate(pairingTried, pairingPort, DiscoveredAdbService.Kind.PAIRING, host, search) ?: break
+            pairingTried += candidate.port
+            when (val outcome = blocking { network.pair(AdbEndpoint(host, candidate.port), code, identity, run::track) }) {
+                PairOutcome.Paired -> pairedAt = candidate.port
+                PairOutcome.WrongCode -> return TvSetupPhase.Failed(TvSetupProblem.WRONG_CODE)
+                is PairOutcome.Failed -> log("pair failed port=${candidate.source} reason=${outcome.reason}${errorText(outcome.cause)}")
             }
         }
+        if (pairedAt == null) {
+            // Only a probe the TV answered proves it is there; with none, nothing reached it.
+            val reachable = search.result.filterNotNull().first().answered
+            log("pairing not found tried=${pairingTried.size} reachable=$reachable")
+            return TvSetupPhase.Failed(if (reachable) TvSetupProblem.NO_PAIRING_CODE else TvSetupProblem.NOT_REACHABLE)
+        }
+        log("paired ms=${clock() - run.startedAt}")
 
-        moveTo(run, TvSetupPhase.WaitingForConnectPort(askPort = false))
-        var target = withTimeoutOrNull(PORT_WAIT_LIMIT_MS) { awaitConnectEndpoint(run, pairing.host) }
-            ?: return timedOut()
-
-        // The pairing stays good after a failed connect, so the person retypes the port instead of pairing again.
-        while (true) {
-            moveTo(run, TvSetupPhase.Connecting)
-            val problem = try {
-                val shell = connectPatiently(run, network, target, identity)
-                log("connected ms=${clock() - run.startedAt}")
-                return steps(run, shell, build)
+        moveTo(run, TvSetupPhase.Connecting)
+        var shell: AdbShell? = null
+        var retry: TvSetupProblem? = null
+        // The pairing server has closed its port; nothing else answers there now.
+        val connectTried = hashSetOf(pairedAt)
+        while (shell == null) {
+            val candidate = nextCandidate(connectTried, null, DiscoveredAdbService.Kind.CONNECT, host, search) ?: break
+            connectTried += candidate.port
+            try {
+                shell = connectPatiently(run, network, AdbEndpoint(host, candidate.port), identity)
+                log("connect port source=${candidate.source}")
             } catch (e: ConnectFailure) {
-                e.problem
+                // A refusal means adbd is at that port and turned this key down; anything else is another service.
+                if (e.problem == TvSetupProblem.NOT_PAIRED) retry = e.problem
             }
-            run.manualPort.value = null
-            moveTo(run, TvSetupPhase.WaitingForConnectPort(askPort = true, retry = problem))
-            val port = withTimeoutOrNull(PORT_WAIT_LIMIT_MS) { run.manualPort.filterNotNull().first() }
-                ?: return timedOut()
-            log("connect port source=manual retry")
-            target = AdbEndpoint(pairing.host, port)
         }
+
+        // The pairing stays good after a failed connect, so the person types the port instead of pairing again.
+        while (shell == null) {
+            if (retry == null) log("connect port not found tried=${connectTried.size - 1}")
+            run.manualPort.value = null
+            moveTo(run, TvSetupPhase.WaitingForConnectPort(retry))
+            // A port the TV announces only now is as good as a typed one.
+            val candidate = withTimeoutOrNull(PORT_WAIT_LIMIT_MS) {
+                combine(run.manualPort, discovery.services) { typed, services ->
+                    typed?.let { Candidate(it, "manual") }
+                        ?: services.firstOrNull {
+                            it.kind == DiscoveredAdbService.Kind.CONNECT && it.endpoint.host == host && it.endpoint.port !in connectTried
+                        }?.let { Candidate(it.endpoint.port, "found") }
+                }.filterNotNull().first()
+            } ?: return timedOut()
+            connectTried += candidate.port
+            moveTo(run, TvSetupPhase.Connecting)
+            try {
+                shell = connectPatiently(run, network, AdbEndpoint(host, candidate.port), identity)
+                log("connect port source=${candidate.source}")
+            } catch (e: ConnectFailure) {
+                retry = e.problem
+            }
+        }
+        log("connected ms=${clock() - run.startedAt}")
+        return steps(run, shell, build)
     }
 
     private class ConnectFailure(val problem: TvSetupProblem) : Exception()
+
+    /** One port worth trying and where it came from, for the log. */
+    private class Candidate(val port: Int, val source: String)
+
+    /**
+     * [host]'s open ports, looked for from the first time setup has no other port to try until
+     * [run] is over. Wireless debugging's two ports are the TV's to choose and its mDNS records
+     * do not reach every phone, so setup can find them itself.
+     */
+    private inner class PortSearch(private val run: Run, private val network: TvSetupBackend, private val host: String) {
+        val open = MutableStateFlow<List<Int>>(emptyList())
+
+        /** Set once the search is over. */
+        val result = MutableStateFlow<PortScanResult?>(null)
+        private var started = false
+
+        fun start() {
+            if (started) return
+            started = true
+            val startedAt = clock()
+            scope.launch(io + NonCancellable) {
+                val found = try {
+                    network.openPorts(host, { run.over }) { port -> open.update { it + port } }
+                } catch (e: Exception) {
+                    log("scan broken${errorText(e)}")
+                    PortScanResult(open.value, answered = open.value.isNotEmpty(), cancelled = true)
+                }
+                log("scan ended open=${found.open.size} answered=${found.answered} cut=${found.cancelled} ms=${clock() - startedAt}")
+                result.value = found
+            }
+        }
+    }
+
+    /**
+     * The next port to try for [kind] on [host]: the one given, then any discovery names, then
+     * what the search finds, in that order. Waits while the search may still find one; null
+     * once it is over and every port has been tried.
+     */
+    private suspend fun nextCandidate(
+        tried: Set<Int>,
+        given: Int?,
+        kind: DiscoveredAdbService.Kind,
+        host: String,
+        search: PortSearch,
+    ): Candidate? {
+        fun pick(services: List<DiscoveredAdbService>, open: List<Int>): Candidate? {
+            val named = services.filter { it.kind == kind && it.endpoint.host == host }.map { it.endpoint.port }
+            return given?.takeIf { it !in tried }?.let { Candidate(it, "given") }
+                ?: named.firstOrNull { it !in tried }?.let { Candidate(it, "found") }
+                ?: open.firstOrNull { it !in tried }?.let { Candidate(it, "scanned") }
+        }
+        pick(discovery.services.value, search.open.value)?.let { return it }
+        search.start()
+        return combine(discovery.services, search.open, search.result) { services, open, result ->
+            pick(services, open) ?: if (result != null) NO_CANDIDATE else null
+        }.filterNotNull().first().takeIf { it !== NO_CANDIDATE }
+    }
 
     /**
      * Connects as [identity]. adbd answers the pairing before the framework has stored the key,
@@ -445,7 +561,7 @@ internal class TvSetupController(
                 if (refusals > NOT_PAIRED_RETRIES) throw ConnectFailure(TvSetupProblem.NOT_PAIRED)
                 delay(NOT_PAIRED_RETRY_MS)
             } catch (e: IOException) {
-                log("connect failed error=${e.javaClass.simpleName}")
+                log("connect failed${errorText(e)}")
                 throw ConnectFailure(TvSetupProblem.NOT_REACHABLE)
             }
         }
@@ -454,25 +570,6 @@ internal class TvSetupController(
     private fun timedOut(): TvSetupPhase {
         log("timed out step=${phaseName(phase)}")
         return TvSetupPhase.Failed(TvSetupProblem.TIMED_OUT)
-    }
-
-    /** The TV's connect service on the pairing host, or the port the person types. */
-    private suspend fun awaitConnectEndpoint(run: Run, host: String): AdbEndpoint = coroutineScope {
-        val prompt = launch {
-            delay(CONNECT_PORT_WAIT_MS)
-            if (current === run && phase is TvSetupPhase.WaitingForConnectPort) {
-                log("connect port not found")
-                moveTo(run, TvSetupPhase.WaitingForConnectPort(askPort = true))
-            }
-        }
-        val found = combine(discovery.services, run.manualPort) { services, manual ->
-            manual?.let { AdbEndpoint(host, it) to "manual" }
-                ?: services.firstOrNull { it.kind == DiscoveredAdbService.Kind.CONNECT && it.endpoint.host == host }
-                    ?.let { it.endpoint to "found" }
-        }.filterNotNull().first()
-        prompt.cancel()
-        log("connect port source=${found.second}")
-        found.first
     }
 
     private suspend fun steps(run: Run, shell: AdbShell, build: CarriedTvBuild): TvSetupPhase {
@@ -580,16 +677,14 @@ internal class TvSetupController(
             screenOpen = screenOpen,
             phase = phase,
             pairingServices = discovery.services.value.filter { it.kind == DiscoveredAdbService.Kind.PAIRING },
+            knownTvs = if (screenOpen) knownTvs().filter { TvSetupInput.host(it.host) != null } else emptyList(),
             options = options,
             carriedVersionName = build?.manifest?.versionName,
         )
     }
 
     companion object {
-        /** How long to look for the connect service before asking the person for its port. */
-        const val CONNECT_PORT_WAIT_MS = 10_000L
-
-        /** How long a setup, which holds casts, waits for a port to be found or typed. */
+        /** How long a setup, which holds casts, waits for a port to be typed. */
         const val PORT_WAIT_LIMIT_MS = 10 * 60_000L
 
         /** How long a setup, which holds casts and a connection, waits for the reinstall answer. */
@@ -597,6 +692,18 @@ internal class TvSetupController(
 
         const val NOT_PAIRED_RETRIES = 3
         const val NOT_PAIRED_RETRY_MS = 700L
+
+        private val NO_CANDIDATE = Candidate(0, "none")
+
+        /**
+         * The exception's class and message for the log, without digits: a connect failure's
+         * message names the TV's address and port, which these logs never carry.
+         */
+        internal fun errorText(e: Throwable?): String {
+            e ?: return ""
+            val message = e.message.orEmpty().replace(Regex("[0-9]+"), "#").replace(Regex("[^\\x20-\\x7e]"), " ").take(160)
+            return " error=${e.javaClass.simpleName}" + if (message.isBlank()) "" else " ($message)"
+        }
 
         private fun phaseName(phase: TvSetupPhase): String = when (phase) {
             TvSetupPhase.Choosing -> "choosing"
