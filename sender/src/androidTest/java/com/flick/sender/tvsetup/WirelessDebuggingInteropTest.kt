@@ -90,8 +90,7 @@ class WirelessDebuggingInteropTest {
             check("a key the device was never paired with is accepted or turned down as not paired", turnedAway == null || turnedAway is AdbNotPairedException)
         }
 
-        device.wait(Until.findObject(By.text(PAIR_WITH_CODE)), 10_000)?.click() ?: fail("no '$PAIR_WITH_CODE' row")
-        val code = awaitNotNull("pairing code", 15_000) { device.findObject(By.text(CODE))?.text }
+        val code = openPairingDialog()
         val shownPairing = awaitNotNull("pairing address in the dialog", 10_000) { shownEndpoints().firstOrNull { it != shownConnect } }
         note("settings shows pairing=${shownPairing.host}:${shownPairing.port} codeLength=${code.length}")
 
@@ -206,6 +205,29 @@ class WirelessDebuggingInteropTest {
         if (row == null) fail("no '$WIRELESS_DEBUGGING' row; resumed=${resumedActivities()}")
         row!!.click()
         if (device.wait(Until.hasObject(By.text(PAIR_WITH_CODE)), 15_000) != true) fail("Wireless debugging screen did not open")
+    }
+
+    /** Opens Settings' pairing dialog and returns the code it shows, asking again when a dialog stays empty. */
+    private fun openPairingDialog(): String {
+        repeat(3) { attempt ->
+            device.wait(Until.findObject(By.text(PAIR_WITH_CODE)), 10_000)?.click() ?: fail("no '$PAIR_WITH_CODE' row")
+            awaitOrNull(12_000) { device.findObject(By.text(CODE))?.text }?.let { return it }
+            note("pairing dialog without a code, attempt=${attempt + 1}: ${screenNodes()}")
+            device.findObject(By.res("android:id/button2"))?.click() ?: device.pressBack()
+            device.wait(Until.gone(By.res("android:id/button2")), 5_000)
+        }
+        throw AssertionError("no pairing code in the dialog\n" + report.joinToString("\n"))
+    }
+
+    /** What the screen's nodes are called and say, for a dialog that shows nothing readable. */
+    private fun screenNodes(): String {
+        val dump = java.io.ByteArrayOutputStream()
+        runCatching { device.dumpWindowHierarchy(dump) }
+        return Regex("""<node [^>]*?text="([^"]*)"[^>]*?resource-id="([^"]*)"[^>]*?content-desc="([^"]*)"""")
+            .findAll(dump.toString("UTF-8"))
+            .filter { it.groupValues[2].startsWith(SETTINGS_PACKAGE) || it.groupValues[2].startsWith("android:id/") }
+            .map { "${it.groupValues[2].substringAfter('/')}='${it.groupValues[1]}'/'${it.groupValues[3]}'" }
+            .take(40).joinToString(" ")
     }
 
     /**

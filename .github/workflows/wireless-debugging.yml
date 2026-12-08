@@ -99,7 +99,7 @@ jobs:
             com.flick.sender.test/androidx.test.runner.AndroidJUnitRunner | tee instrument.log
           adb logcat -d > logcat.txt
           echo "::group::Flick and adb lines from the device log"
-          grep -E "FlickInterop|FlickPhone|adbd|AdbDebuggingManager|NsdService|MdnsDiscovery|AndroidRuntime" logcat.txt | tail -n 400 || true
+          grep -E "FlickInterop|FlickPhone|adbd|AdbDebuggingManager|WirelessDebugging|AdbWireless|NsdService|MdnsDiscovery|AndroidRuntime" logcat.txt | tail -n 400 || true
           echo "::endgroup::"
           grep -q "^OK (1 test)" instrument.log
 
