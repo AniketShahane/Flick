@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,6 +45,7 @@ import com.flick.receiver.ui.theme.tvOverscanSafeArea
 import com.flick.receiver.update.UpdateFailure
 import com.flick.receiver.update.UpdateUi
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 
 private const val FAILURE_SHOWN_MS = 5_000L
 
@@ -54,6 +56,17 @@ private const val FAILURE_SHOWN_MS = 5_000L
  * [onOpenInstallSettings] returns false when the TV has no "Install unknown apps" screen
  * to open, and the card then spells out where the setting lives.
  */
+@Composable
+fun UpdateOverlay(
+    ui: StateFlow<UpdateUi>,
+    onOpenInstallSettings: () -> Boolean,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val state by ui.collectAsState()
+    UpdateOverlay(state, onOpenInstallSettings, onDismiss, modifier)
+}
+
 @Composable
 fun UpdateOverlay(
     state: UpdateUi,

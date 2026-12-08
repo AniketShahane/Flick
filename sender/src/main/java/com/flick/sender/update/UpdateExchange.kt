@@ -416,8 +416,12 @@ internal class UpdateExchange(
         /** Hashing and parsing a large APK on a slow TV CPU. */
         const val VERIFY_MS = 120_000L
 
-        /** Android's confirmation screen waits on a person at the TV. */
-        const val INSTALL_MS = 600_000L
+        /**
+         * Android's confirmation screen waits on a person at the TV. The TV gives up after 10
+         * minutes (`UpdateServer.INSTALL_WAIT_MS` in :receiver, contract §7) and says so with a
+         * Close frame; waiting 30 s longer lets that specific answer arrive first.
+         */
+        const val INSTALL_MS = 630_000L
         const val CANCEL_MS = 5_000L
         const val LAST_WORD_MS = 1_000L
 

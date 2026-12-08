@@ -2,6 +2,7 @@ package com.flick.sender.update
 
 import com.flick.sender.library.LibraryLink
 import com.flick.sender.net.boundFrameQueues
+import com.flick.sender.net.refusedAsNotFound
 import com.flick.sender.util.FlickLog
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
@@ -82,8 +83,7 @@ internal class TvUpdateLink(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: WebSocketException) {
-                // Ktor reports a refused upgrade only through this message, naming the status last.
-                val outcome = if (e.message?.trimEnd()?.endsWith(" 404") == true) UpdateOutcome.Unsupported
+                val outcome = if (e.refusedAsNotFound()) UpdateOutcome.Unsupported
                 else UpdateOutcome.Broken("upgrade")
                 return outcome.also { logOutcome(it, startedAtNs) }
             }

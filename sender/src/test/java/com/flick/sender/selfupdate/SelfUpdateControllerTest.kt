@@ -4,6 +4,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -98,12 +99,21 @@ class SelfUpdateControllerTest {
             allowedReads++
             return allowed
         }
+
+        var readyNotices = 0
+        var noticeShown = true
+
+        override fun postReadyNotice(): Boolean {
+            readyNotices++
+            return noticeShown
+        }
     }
 
     private class FakeStore : SelfUpdateStore {
         override var autoInstall = true
         override var pending: ReleaseManifest? = null
         override var rejected: RejectedBuild? = null
+        override var readyNoticeFor: Long? = null
     }
 
     private class FakePhone : SelfUpdatePhone {
@@ -673,6 +683,106 @@ class SelfUpdateControllerTest {
         r.controller.runScheduled()
         r.controller.onInstallEvent(SelfInstallEvent.Failed(99))
         assertEquals(SelfUpdatePhase.Installing, r.state.phase)
+    }
+
+    // --- A commit Android never answers -------------------------------------------------
+
+    @Test fun anUnansweredCommitIsAbandonedAfterTheWatchdogAndReleasesCasts() = runTest {
+        val r = readyRig { _, _, phone -> phone.foreground = true }
+        r.controller.runScheduled()
+        r.controller.updateNow()
+        runCurrent()
+        assertEquals(listOf(10), r.backend.committed)
+        assertTrue(r.controller.holdsCasts())
+
+        advanceTimeBy(SelfUpdateController.INSTALL_WATCHDOG_MS - 1)
+        runCurrent()
+        assertEquals(SelfUpdatePhase.Installing, r.state.phase)
+        assertTrue(r.controller.holdsCasts())
+        assertTrue(r.backend.abandoned.isEmpty())
+
+        advanceTimeBy(2)
+        runCurrent()
+        assertEquals(SelfUpdatePhase.Failed(SelfUpdateProblem.INSTALL), r.state.phase)
+        assertFalse(r.controller.holdsCasts())
+        assertEquals(listOf(10), r.backend.abandoned)
+        assertTrue("the download stays for another try", r.state.canUpdateNow)
+
+        // Its late answer is ignored like any abandoned session's.
+        r.controller.onInstallEvent(SelfInstallEvent.Confirming(10))
+        assertEquals(SelfUpdatePhase.Failed(SelfUpdateProblem.INSTALL), r.state.phase)
+    }
+
+    @Test fun theWatchdogLeavesAnAnsweredOrNewerInstallAlone() = runTest {
+        val r = readyRig()
+        r.controller.runScheduled()
+        r.controller.onInstallEvent(SelfInstallEvent.Confirming(10))
+        advanceTimeBy(SelfUpdateController.INSTALL_WATCHDOG_MS + 1)
+        runCurrent()
+        assertEquals(SelfUpdatePhase.Confirm, r.state.phase)
+        assertTrue(r.backend.abandoned.isEmpty())
+
+        // A second commit gets its own full window.
+        advanceTimeBy(1)
+        r.controller.updateNow()
+        runCurrent()
+        assertEquals(listOf(10, 11), r.backend.committed)
+        advanceTimeBy(SelfUpdateController.INSTALL_WATCHDOG_MS - 1)
+        runCurrent()
+        assertEquals(SelfUpdatePhase.Installing, r.state.phase)
+        advanceTimeBy(2)
+        runCurrent()
+        assertEquals(SelfUpdatePhase.Failed(SelfUpdateProblem.INSTALL), r.state.phase)
+        assertTrue(11 in r.backend.abandoned)
+    }
+
+    // --- The "update is ready" notice --------------------------------------------------
+
+    @Test fun aBuildHeldForTheInstallGrantIsAnnouncedOncePerBuild() = runTest {
+        val r = readyRig { backend, _, _ -> backend.allowed = false }
+        r.controller.runScheduled()
+        assertEquals(SelfUpdatePhase.Ready, r.state.phase)
+        assertEquals(1, r.backend.readyNotices)
+        assertEquals(1250L, r.store.readyNoticeFor)
+
+        r.controller.runScheduled()
+        r.controller.runScheduled()
+        assertEquals("not again for the same build", 1, r.backend.readyNotices)
+
+        r.backend.fetch = ManifestFetch.Found(manifest(1260))
+        r.controller.runScheduled()
+        assertEquals(listOf(1250L, 1260L), r.backend.downloads)
+        assertEquals("a new build is announced", 2, r.backend.readyNotices)
+        assertEquals(1260L, r.store.readyNoticeFor)
+    }
+
+    @Test fun aNoticeThatCouldNotBeShownIsTriedAgain() = runTest {
+        val r = readyRig { backend, _, _ ->
+            backend.allowed = false
+            backend.noticeShown = false
+        }
+        r.controller.runScheduled()
+        assertNull(r.store.readyNoticeFor)
+        r.backend.noticeShown = true
+        r.controller.runScheduled()
+        assertEquals(2, r.backend.readyNotices)
+        assertEquals(1250L, r.store.readyNoticeFor)
+    }
+
+    @Test fun otherHoldsPostNoNotice() = runTest {
+        val busy = readyRig { _, _, phone -> phone.busy = true }
+        busy.controller.runScheduled()
+        val off = readyRig { backend, store, _ ->
+            backend.allowed = false
+            store.autoInstall = false
+        }
+        off.controller.runScheduled()
+        val open = readyRig { backend, _, phone ->
+            backend.allowed = false
+            phone.foreground = true
+        }
+        open.controller.runScheduled()
+        assertEquals(0, busy.backend.readyNotices + off.backend.readyNotices + open.backend.readyNotices)
     }
 
     // --- The job's own cancellation ----------------------------------------------------

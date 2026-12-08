@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.flick.sender.R
 import com.flick.sender.tvsetup.DiscoveredAdbService
+import com.flick.sender.tvsetup.TvSetupInput
 import com.flick.sender.tvsetup.TvSetupInputError
 import com.flick.sender.tvsetup.TvSetupPhase
 import com.flick.sender.tvsetup.TvSetupProblem
@@ -67,7 +68,7 @@ import com.flick.sender.ui.theme.LocalFlickColors
 import com.flick.sender.ui.theme.PillMorphShape
 import com.flick.sender.ui.theme.PressedPillShape
 
-/** The typed target, kept across a retry so the person does not type the address twice. */
+/** The typed target, kept across a retry so the person does not type the address twice; the port only where it still holds. */
 private class SetupForm {
     var manual by mutableStateOf(false)
     var host by mutableStateOf("")
@@ -139,7 +140,13 @@ internal fun TvSetupScreen(state: TvSetupState, actions: TvSetupActions, bottomC
             when (val phase = state.phase) {
                 TvSetupPhase.Choosing -> ChoosingContent(state, form, actions)
                 is TvSetupPhase.Done -> DoneContent(phase.result, actions.onBack)
-                is TvSetupPhase.Failed -> FailedContent(phase, actions.onRetry)
+                is TvSetupPhase.Failed -> FailedContent(phase) {
+                    if (TvSetupInput.retryNeedsNewPairingPort(phase.problem)) {
+                        form.port = ""
+                        form.chosen = null
+                    }
+                    actions.onRetry()
+                }
                 else -> ProgressContent(phase, actions)
             }
         }
@@ -188,6 +195,7 @@ private fun ChoosingContent(state: TvSetupState, form: SetupForm, actions: TvSet
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(stringResource(R.string.tv_setup_intro), style = FlickText.bodyMedium.copy(color = colors.onSurfaceDim))
+        Text(stringResource(R.string.tv_setup_intro_replaces), style = FlickText.bodyMedium.copy(color = colors.onSurfaceDim))
     }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(stringResource(R.string.tv_setup_steps_title), style = FlickText.titleMedium.copy(color = colors.onSurface))

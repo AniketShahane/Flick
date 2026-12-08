@@ -3,6 +3,7 @@ package com.flick.sender.selfupdate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -88,6 +89,9 @@ internal interface SelfUpdateBackend {
     fun unmetered(): Boolean
 
     fun installAllowed(): Boolean
+
+    /** "An update is ready": a tap opens Flick's update settings. False when it could not be shown. */
+    fun postReadyNotice(): Boolean
 }
 
 internal interface SelfUpdateStore {
@@ -98,6 +102,9 @@ internal interface SelfUpdateStore {
 
     /** The last build that failed verification for good, so automatic checks leave it alone. */
     var rejected: RejectedBuild?
+
+    /** The build the "update is ready" notice was last shown for. */
+    var readyNoticeFor: Long?
 }
 
 /** What the controller needs of the rest of the phone. */
@@ -142,6 +149,7 @@ internal class SelfUpdateController(
     private var running = false
     private var opToken = 0L
     private var committedSession: Int? = null
+    private var installWatchdog: Job? = null
     private val abandonedSessions = HashSet<Int>()
     private var installAllowed = false
     private var signedDifferentlyLogged = false
@@ -247,6 +255,8 @@ internal class SelfUpdateController(
         // Abandoning a session can still bring its own failure in after a newer one was committed.
         if (event.sessionId in abandonedSessions) return
         if (committedSession != null && event.sessionId >= 0 && event.sessionId != committedSession) return
+        installWatchdog?.cancel()
+        installWatchdog = null
         phase = when (event) {
             is SelfInstallEvent.Confirming -> SelfUpdatePhase.Confirm
             is SelfInstallEvent.Failed -> {
@@ -387,6 +397,12 @@ internal class SelfUpdateController(
         val hold = autoHold()
         if (hold != null) {
             log("auto install held reason=${hold.name.lowercase()}")
+            if (SelfUpdatePolicy.readyNoticeDue(hold, phone.foreground(), store.readyNoticeFor, manifest.versionCode) &&
+                backend.postReadyNotice()
+            ) {
+                store.readyNoticeFor = manifest.versionCode
+                log("ready notice versionCode=${manifest.versionCode}")
+            }
             return
         }
         install(manifest, auto = true)
@@ -442,6 +458,25 @@ internal class SelfUpdateController(
         }
         committedSession = sessionId
         log("install committed versionCode=${manifest.versionCode} auto=$auto")
+        watchInstall(sessionId)
+    }
+
+    /**
+     * Android normally answers a commit within seconds, or stops this process. One it never
+     * answers would hold casts and block checks for good, so after [INSTALL_WATCHDOG_MS] the
+     * session is abandoned and its late answers are ignored like any abandoned session's.
+     */
+    private fun watchInstall(sessionId: Int) {
+        installWatchdog?.cancel()
+        installWatchdog = scope.launch {
+            delay(INSTALL_WATCHDOG_MS)
+            if (committedSession != sessionId || phase != SelfUpdatePhase.Installing) return@launch
+            log("install unanswered session=$sessionId")
+            abandonedSessions += sessionId
+            committedSession = null
+            backend.abandon(sessionId)
+            fail(SelfUpdateProblem.INSTALL)
+        }
     }
 
     private fun fail(problem: SelfUpdateProblem) {
@@ -468,6 +503,10 @@ internal class SelfUpdateController(
             else -> false
         }
         return offerable && SelfUpdatePolicy.manualInstallAllowed(phone.busy())
+    }
+
+    companion object {
+        const val INSTALL_WATCHDOG_MS = 10L * 60 * 1000
     }
 
     private fun publish() {

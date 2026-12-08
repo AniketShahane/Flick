@@ -384,6 +384,8 @@ val carriedTvApks: Map<String, Configuration> = listOf("debug", "release").assoc
     }.also { dependencies.add(it.name, project(":receiver")) }
 }
 
+val ideTestOnly: Boolean = providers.gradleProperty("android.injected.testOnly").orNull?.toBoolean() == true
+
 androidComponents {
     onVariants { variant ->
         val playStore = rootProject.extra["flickPlayStore"] as Boolean
@@ -406,6 +408,14 @@ androidComponents {
         )
         val carried = carriedTvApks[variant.buildType] ?: return@onVariants
         if (playStore) return@onVariants
+        // Android Studio's Run passes android.injected.testOnly=true to the whole build, so the
+        // TV APK built beside it is testOnly, which PackageInstaller and `pm install -r` both
+        // refuse. Such a phone build carries no TV build (no update action, no TV setup) rather
+        // than one no TV can install; IDE Run of the phone app itself keeps working.
+        if (ideTestOnly) {
+            logger.warn("flick: android.injected.testOnly is set; ${variant.name} carries no TV build")
+            return@onVariants
+        }
         val carry = tasks.register<CarryTvBuild>("carryTvBuild${variant.name.replaceFirstChar(Char::uppercase)}") {
             tvApkDirectory.from(carried)
         }

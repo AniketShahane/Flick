@@ -117,6 +117,15 @@ internal object TvSetupInput {
     fun port(value: String): Int? = value.trim()
         .takeIf { it.length in 1..5 && it.all { c -> c in '0'..'9' } }
         ?.toInt()?.takeIf { it in 1..65535 }
+
+    /**
+     * After these the TV's pairing dialog has to be opened again, and it then shows a new code
+     * and usually a new port, so a retry must not reuse the port typed or chosen before.
+     */
+    fun retryNeedsNewPairingPort(problem: TvSetupProblem): Boolean = when (problem) {
+        TvSetupProblem.WRONG_CODE, TvSetupProblem.PAIRING_FAILED, TvSetupProblem.NOT_PAIRED -> true
+        else -> false
+    }
 }
 
 /** What setup needs of the rest of the phone. */

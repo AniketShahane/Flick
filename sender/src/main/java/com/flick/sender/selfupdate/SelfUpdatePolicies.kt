@@ -84,6 +84,13 @@ object SelfUpdatePolicy {
 
     /** "Update now" with Flick open: only a cast, a TV update or a TV setup stops it. Android asks for any grant missing. */
     fun manualInstallAllowed(busy: Boolean): Boolean = !busy
+
+    /**
+     * Without "Install unknown apps" a downloaded build waits silently, so the person is told
+     * once per build; not while Flick is open, where Settings says it.
+     */
+    fun readyNoticeDue(hold: AutoInstallHold?, foreground: Boolean, noticedFor: Long?, versionCode: Long): Boolean =
+        hold == AutoInstallHold.NOT_ALLOWED && !foreground && noticedFor != versionCode
 }
 
 /** A downloaded build that failed verification in a way a new download would repeat. */

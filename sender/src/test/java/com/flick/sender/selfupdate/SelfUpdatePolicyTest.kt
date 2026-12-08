@@ -118,4 +118,14 @@ class SelfUpdatePolicyTest {
         assertEquals(SelfUpdateProblem.VERSION, verify(running = running.copy(versionCode = 1250)))
         assertEquals(SelfUpdateProblem.VERSION, verify(running = running.copy(versionCode = 1300)))
     }
+
+    @Test fun theReadyNoticeIsDueOnlyForAMissingGrantWithFlickClosedAndOncePerBuild() {
+        assertTrue(SelfUpdatePolicy.readyNoticeDue(AutoInstallHold.NOT_ALLOWED, foreground = false, noticedFor = null, versionCode = 1250))
+        assertTrue(SelfUpdatePolicy.readyNoticeDue(AutoInstallHold.NOT_ALLOWED, false, 1244, 1250))
+        assertFalse(SelfUpdatePolicy.readyNoticeDue(AutoInstallHold.NOT_ALLOWED, false, 1250, 1250))
+        assertFalse(SelfUpdatePolicy.readyNoticeDue(AutoInstallHold.NOT_ALLOWED, true, null, 1250))
+        for (other in listOf(null, AutoInstallHold.OFF, AutoInstallHold.BUSY, AutoInstallHold.FOREGROUND)) {
+            assertFalse(other.toString(), SelfUpdatePolicy.readyNoticeDue(other, false, null, 1250))
+        }
+    }
 }

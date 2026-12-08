@@ -527,7 +527,8 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
             DirectLinkReset.watch(context, peer, trigger, stillQuiet)
         }.also(controlServerRef::set)
     }
-    val updateUi by remember { updateServer?.ui ?: MutableStateFlow<UpdateUi>(UpdateUi.Idle) }.collectAsState()
+    // Collected inside the overlay: a progress tick recomposes the card, not this whole shell.
+    val updateUi = remember { updateServer?.ui ?: MutableStateFlow<UpdateUi>(UpdateUi.Idle) }
     var updatesAllowed by remember {
         mutableStateOf(BuildConfig.IN_APP_UPDATES && context.packageManager.canRequestPackageInstalls())
     }
@@ -2201,7 +2202,7 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
             // Over the standby surfaces only: an update is refused while a film is up (§5 busy).
             if (stage is MediaStage.None) {
                 UpdateOverlay(
-                    state = updateUi,
+                    ui = updateUi,
                     onOpenInstallSettings = openInstallSettings,
                     onDismiss = { updateServer?.dismissNotice() },
                     modifier = Modifier.fillMaxSize(),

@@ -2030,13 +2030,17 @@ on it, so later versions may only add frame types. This section says where thing
   in `sender/build.gradle.kts`) copies it into a generated asset directory as `flick-tv.apk`
   (stored uncompressed, `noCompress += "apk"`) with `flick-tv.json`
   `{versionCode, versionName, size, sha256}`. Only `debug` and `release` carry one; benchmark and
-  baseline-profile builds do not, and show no update action. A release phone therefore carries a
+  baseline-profile builds do not, and show no update action. Neither does a build with
+  `android.injected.testOnly=true` (Android Studio's Run sets it for the whole build, which would
+  make the TV APK testOnly, refused by `PackageInstaller` and `pm install -r`). A release phone therefore carries a
   release TV build (R8, debug keystore), which is also what makes the signatures match.
 - **Build numbers.** Both apps' `versionCode` is `git rev-list --count HEAD` (root
   `build.gradle.kts`, `flickBuildNumber`; 5 when git is unavailable) and `versionName` is
   `1.0.<versionCode>`. CI must check out full history (`fetch-depth: 0`), or every build would be
   number 1. Two branches with the same commit count get the same number, so only builds from
-  `main` should be offered to a TV.
+  `main` should be offered to a TV. PRs merge with a merge commit, never squash or rebase: a
+  squash replaces a branch's commits with one, so `main` would count fewer commits than the
+  branch builds already installed, and neither the phone nor the TV takes a lower `versionCode`.
 - **TV side** (`receiver/.../update/`). `ControlServer` mounts `/update` only when the build has
   `BuildConfig.IN_APP_UPDATES`, behind the same binding, `Host` and private-peer gates as
   `/control`, with its own permit pool (`UpdateLimits`: 2 sockets, 1 per peer). `UpdateServer`
@@ -2044,7 +2048,9 @@ on it, so later versions may only add frame types. This section says where thing
   most one offer through `UpdateOfferPolicy` (busy → not newer → too large → storage of 2× size +
   64 MiB → bring Flick to the front within 5 s → "Install unknown apps" granted). One process-wide
   `UpdateSlot` holds the offer. The transfer (`UpdateTransfer`: ≤ 16 KiB binary frames, 180 s
-  total, 15 s gap) streams to its own `incoming-<uuid>.apk` in app-private storage, hashing as it
+  total, 15 s gap; a larger frame is refused by the engine's `maxFrameSize` before
+  `UpdateServer` sees it, with Ktor's close 1009 rather than the 1008 contract §10 names, which
+  `UpdateServerTest` pins) streams to its own `incoming-<uuid>.apk` in app-private storage, hashing as it
   goes. `UpdateVerification` then checks hash → parse → package → signer set → version in that
   order (`AndroidApkInspector`, `SigningCertificates`). `AndroidSelfInstaller` stages the APK into
   a `PackageInstaller` session (`USER_ACTION_NOT_REQUIRED`, `INSTALL_REASON_USER`), and commits
@@ -2072,8 +2078,15 @@ on it, so later versions may only add frame types. This section says where thing
   ends the attempt. While an update is offered, sending or awaiting its outcome
   (`holdsCasts`), the phone refuses to start a cast, including TV-library `play` requests
   (answered `busy`). After `updInstalling`, a Close frame means "not installed"; a connection that
-  just ends means Flick TV is restarting, and the phone confirms the new build at the next
-  authentication or reports "didn't finish" after 3 minutes.
+  just ends means Flick TV is restarting, and the phone confirms the new build by the
+  `versionCode` in `updStatus` at the next authentication, never by Flick being in front. If
+  control v2 dropped and is still not back after 3 minutes (Android does not start Flick TV again
+  without "Display over other apps"), the panel says the TV took the update and asks the person to
+  open Flick there once, which also re-arms "Open when you cast"; that next authentication
+  settles it. The phone waits 10 min 30 s after `updInstalling` (`UpdateExchange.INSTALL_MS`),
+  30 s past the TV's own 10-minute limit, so the TV's Close frame arrives first. A TV without
+  `/update` (HTTP 404, read from Ktor's message by `refusedAsNotFound`, pinned by
+  `UpgradeRefusalTest`) is sent to **Set up Flick on a TV** where this phone can run it.
 - **Play builds.** `-Pflick.store=play` (`flickPlayStore`) drops the carried TV build, the
   `src/updates` manifest overlay that declares `REQUEST_INSTALL_PACKAGES`,
   `UPDATE_PACKAGES_WITHOUT_USER_ACTION` and both receivers, and the `/update` route.
@@ -2126,7 +2139,15 @@ self-update".
   download into `noBackupFilesDir/selfupdate/`, the `PackageInstaller` session, the status
   receiver, the confirmation notification (channel `flick_updates`, id 44), the 12-hour job
   (rescheduled only when its shape changed) and the `flick_selfupdate` preferences (auto
-  switch, the pending build, the rejected build; written with `apply()`).
+  switch, the pending build, the rejected build, the build last announced; written with
+  `apply()`).
+- **Watchdog.** A commit Android leaves unanswered for `INSTALL_WATCHDOG_MS` (10 minutes) is
+  abandoned: Failed(install), casts released, its late answers ignored like any abandoned
+  session's; the download stays for **Update now**.
+- **"An update is ready".** An automatic install held only for "Install unknown apps", with
+  Flick not in front, posts one notice per downloaded build (`SelfUpdatePolicy.readyNoticeDue`,
+  the build kept as `readyNoticeFor` once shown) on the same channel and id 44; its tap opens
+  phone Settings (`MainActivity.EXTRA_OPEN_UPDATES`).
 - **Settings.** `ui/screens/SelfUpdateSection.kt`, after **Flick on your TV**. Each resume
   calls `panelShown()`, which re-reads "Install unknown apps" (cached otherwise; also re-read
   on `onForeground`) and checks if due. **Allow Flick to install updates** is hidden while busy
@@ -2179,6 +2200,11 @@ Security notes are in SECURITY.md, "TV setup from the phone".
   unknown apps" and "Display over other apps" with `appops` and reads both back → opens Flick TV
   (option, on by default) → turns Wireless debugging off (option, on by default; always last,
   since the connection drops) → closes the connection and drops the identity.
+- **Retry.** After `WRONG_CODE`, `PAIRING_FAILED` or `NOT_PAIRED` the TV's pairing dialog has to
+  be opened again and shows a new code and usually a new port, so **Try again** clears the typed
+  port and the chosen TV (`TvSetupInput.retryNeedsNewPairingPort`); the list shows the TV's fresh
+  mDNS record. The intro says that installing over an existing Flick TV restarts it and stops
+  anything playing on it, from any phone (`install -r` kills the process).
 - **Signed differently.** When Android refuses the install as `INSTALL_FAILED_UPDATE_INCOMPATIBLE`,
   the screen asks before uninstalling (which clears Flick TV's pairing and settings); confirm
   uninstalls and installs again, decline ends the setup with the TV untouched.

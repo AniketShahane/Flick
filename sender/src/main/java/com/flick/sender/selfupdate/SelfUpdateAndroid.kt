@@ -27,6 +27,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.flick.sender.BuildConfig
 import com.flick.sender.FlickApplication
+import com.flick.sender.MainActivity
 import com.flick.sender.R
 import com.flick.sender.util.FlickLog
 import io.ktor.client.HttpClient
@@ -116,6 +117,14 @@ internal class PrefsSelfUpdateStore(context: Context) : SelfUpdateStore {
             edit.apply()
         }
 
+    override var readyNoticeFor: Long?
+        get() = prefs.getLong(KEY_READY_NOTICE, -1L).takeIf { it > 0L }
+        set(value) {
+            val edit = prefs.edit()
+            if (value == null) edit.remove(KEY_READY_NOTICE) else edit.putLong(KEY_READY_NOTICE, value)
+            edit.apply()
+        }
+
     private companion object {
         const val PREFS = "flick_selfupdate"
         const val KEY_AUTO = "auto_install"
@@ -128,6 +137,7 @@ internal class PrefsSelfUpdateStore(context: Context) : SelfUpdateStore {
         const val KEY_REJECTED_CODE = "rejected_version_code"
         const val KEY_REJECTED_SHA = "rejected_sha256"
         const val KEY_REJECTED_PROBLEM = "rejected_problem"
+        const val KEY_READY_NOTICE = "ready_notice_version_code"
     }
 }
 
@@ -289,6 +299,8 @@ internal class AndroidSelfUpdateBackend(
 
     override fun installAllowed(): Boolean = context.packageManager.canRequestPackageInstalls()
 
+    override fun postReadyNotice(): Boolean = SelfUpdateNotice.postReady(context)
+
     private companion object {
         const val DIR = "selfupdate"
         const val SESSION_ENTRY = "flick-phone.apk"
@@ -396,7 +408,11 @@ class SelfUpdateInstallReceiver : BroadcastReceiver() {
     }
 }
 
-/** "Tap to finish updating Flick", when Android wants a confirmation while Flick is not in front. */
+/**
+ * The update notice: "Tap to finish updating Flick" when Android wants a confirmation while
+ * Flick is not in front, or "An update is ready" when a downloaded build waits for "Install
+ * unknown apps". One id: either replaces the other.
+ */
 internal object SelfUpdateNotice {
     private const val CHANNEL_ID = "flick_updates"
     /** Fixed ids stay below ConnectPromptIds.BASE; the cast uses 42 and the ready window 43. */
@@ -405,7 +421,24 @@ internal object SelfUpdateNotice {
 
     /** False when it could not be shown. */
     @SuppressLint("UnsafeIntentLaunch")
-    fun post(context: Context, confirm: Intent): Boolean {
+    fun post(context: Context, confirm: Intent): Boolean = show(
+        context,
+        R.string.self_update_notice_title,
+        R.string.self_update_notice_text,
+        Intent(confirm).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+    )
+
+    /** False when it could not be shown. */
+    fun postReady(context: Context): Boolean = show(
+        context,
+        R.string.self_update_ready_notice_title,
+        R.string.self_update_ready_notice_text,
+        Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            .putExtra(MainActivity.EXTRA_OPEN_UPDATES, true),
+    )
+
+    private fun show(context: Context, title: Int, text: Int, target: Intent): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -426,13 +459,13 @@ internal object SelfUpdateNotice {
         val open = PendingIntent.getActivity(
             context,
             REQUEST_CODE,
-            Intent(confirm).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            target,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
-            .setContentTitle(context.getString(R.string.self_update_notice_title))
-            .setContentText(context.getString(R.string.self_update_notice_text))
+            .setContentTitle(context.getString(title))
+            .setContentText(context.getString(text))
             .setContentIntent(open)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
             .setAutoCancel(true)

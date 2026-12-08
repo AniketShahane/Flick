@@ -84,6 +84,15 @@ not repository secrets): `FLICK_RELEASE_KEYSTORE_B64`, `FLICK_RELEASE_STORE_PASS
 `FLICK_RELEASE_SIGNER_SHA256`. Create the environment, with its branch policy, before the
 workflow first runs: a job naming an environment that does not exist creates it unprotected.
 
+Optional owner settings for the `release` environment:
+
+- **A required reviewer.** Each release run then waits for one approval before it can read the
+  secrets; it can be given from the GitHub mobile app. Trade-off: releases are no longer
+  automatic, and a run nobody approves publishes nothing.
+- **Keep the release key apart from a Play upload key.** If one keystore is both, one leak hits
+  both channels. A Play upload key can be reset through Play Console; sideloaded installs can
+  never change key without uninstalling both apps (below).
+
 **The key must be the one already installed.** Release builds are signed with the
 `flick.upload.*` keystore when it is configured and with the debug keystore otherwise, and
 Android lets an app update only with the same key. The `FLICK_RELEASE_*` secrets must

@@ -206,7 +206,12 @@ fun PhoneSettingsScreen(
         )
         if (!tvUpdate.hidden) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                TvUpdateSection(state = tvUpdate, onUpdate = controller::updateTv, onCancel = controller::cancelTvUpdate)
+                TvUpdateSection(
+                    state = tvUpdate,
+                    onUpdate = controller::updateTv,
+                    onCancel = controller::cancelTvUpdate,
+                    onOpenSetup = if (tvSetup.available) controller::openTvSetup else null,
+                )
                 if (tvSetup.available) {
                     TvSetupEntry(running = tvSetup.running, onOpen = controller::openTvSetup)
                 }

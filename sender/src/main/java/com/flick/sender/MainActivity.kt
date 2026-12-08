@@ -142,6 +142,7 @@ class MainActivity : ComponentActivity() {
             window.isNavigationBarContrastEnforced = false
         }
         acceptPromptTap(intent, restored = savedInstanceState != null)
+        acceptUpdatesTap(intent)
         acceptPairIntent(intent)
         // Before the first composition, not from an effect inside it: a fresh process holds
         // MediaAccess.NONE until told otherwise, the library reads that as "nothing to show",
@@ -170,6 +171,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         acceptPromptTap(intent, restored = false)
+        acceptUpdatesTap(intent)
         acceptPairIntent(intent)
     }
 
@@ -249,6 +251,14 @@ class MainActivity : ComponentActivity() {
      * room. A `flick://` filter cannot be autoVerify'd, so any installed app can claim
      * the scheme, appear in the chooser, and fire a URI it composed itself.
      */
+    /** The "update is ready" notice's tap: Settings, where the update section and its switch are. */
+    private fun acceptUpdatesTap(incoming: Intent?) {
+        if (incoming?.getBooleanExtra(EXTRA_OPEN_UPDATES, false) != true) return
+        incoming.removeExtra(EXTRA_OPEN_UPDATES)
+        setIntent(incoming)
+        if (BuildConfig.SELF_UPDATE) (application as FlickApplication).coordinator.openSettings()
+    }
+
     private fun acceptPairIntent(incoming: Intent?) {
         val raw = incoming?.data
         // Validate into an in-memory result FIRST: only the parsed value is carried
@@ -262,6 +272,11 @@ class MainActivity : ComponentActivity() {
         // parse above has already dropped it.
         if (raw != null) FlickLog.i("pair", "launch intent scheme=${raw.scheme} host=${raw.host}")
         if (parsed != null) pairEvents.value = IncomingPairEvent(PairLaunchEventIds.next(), parsed)
+    }
+
+    companion object {
+        /** On the self-update notice's Intent: open Settings. Harmless from any sender. */
+        const val EXTRA_OPEN_UPDATES = "com.flick.sender.extra.OPEN_UPDATES"
     }
 }
 

@@ -37,7 +37,7 @@ sealed interface TvUpdatePhase {
     data object UpToDate : TvUpdatePhase
     data object Available : TvUpdatePhase
 
-    /** The TV has no `/update` route (HTTP 404): it must be updated once from a computer. */
+    /** The TV has no `/update` route (HTTP 404): it must be updated once by TV setup or from a computer. */
     data object TvTooOld : TvUpdatePhase
 
     /** The offer is out; the TV is deciding, which may include coming to the front. */
@@ -46,6 +46,13 @@ sealed interface TvUpdatePhase {
     data object Installing : TvUpdatePhase
     data object ConfirmOnTv : TvUpdatePhase
     data class Restarting(val offered: Int) : TvUpdatePhase
+
+    /**
+     * The install ended as a success does (§7) but control v2 has not come back: Android does not
+     * start Flick TV again without "Display over other apps" (§8). The next authentication still
+     * reads the build and settles [offered].
+     */
+    data class ReopenOnTv(val offered: Int) : TvUpdatePhase
     data class Done(val build: TvBuildStatus) : TvUpdatePhase
     data class Refused(val reason: UpdateRefusal) : TvUpdatePhase
     data class Failed(val problem: TvUpdateProblem) : TvUpdatePhase
@@ -372,7 +379,7 @@ internal class TvUpdateController(
                 probe()
             } else {
                 // Control is not back: the next authentication settles it (awaitingOffered stays).
-                phase = TvUpdatePhase.NotConnected
+                phase = TvUpdatePhase.ReopenOnTv(awaitingOffered ?: return@launch)
                 tv = null
                 tvFor = null
                 publish()

@@ -455,7 +455,7 @@ class TvUpdateControllerTest {
     }
 
     @Test
-    fun restartingWithControlThatNeverCameBackLeavesRestartingAndConfirmsAtTheNextAuthentication() = runTest {
+    fun restartingWithControlThatNeverCameBackAsksForFlickToBeOpenedAndConfirmsAtTheNextAuthentication() = runTest {
         val rig = rig()
         startUpdate(rig)
         rig.dialer.installAnswer.complete(UpdateOutcome.Restarting)
@@ -465,8 +465,13 @@ class TvUpdateControllerTest {
         assertEquals(TvUpdatePhase.Restarting(1244), rig.state.phase)
         advanceTimeBy(TvUpdateController.RESTART_CONFIRM_MS + 1)
         runCurrent()
-        assertEquals(TvUpdatePhase.NotConnected, rig.state.phase)
+        // Flick TV was not started again (no "Display over other apps"): the person opens it.
+        assertEquals(TvUpdatePhase.ReopenOnTv(1244), rig.state.phase)
+        assertFalse(rig.state.canUpdate)
         assertEquals(1, rig.dialer.statusCalls.size)
+        rig.controller.panelOpened()
+        runCurrent()
+        assertEquals(TvUpdatePhase.ReopenOnTv(1244), rig.state.phase)
 
         rig.phone.endpoint = endpoint
         rig.controller.onControl(true)
@@ -491,7 +496,7 @@ class TvUpdateControllerTest {
         assertEquals(TvUpdatePhase.Restarting(1244), rig.state.phase)
         advanceTimeBy(TvUpdateController.RESTART_CONFIRM_MS + 1)
         runCurrent()
-        assertEquals(TvUpdatePhase.NotConnected, rig.state.phase)
+        assertEquals(TvUpdatePhase.ReopenOnTv(1244), rig.state.phase)
     }
 
     @Test

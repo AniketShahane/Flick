@@ -353,11 +353,14 @@
     <string name="tv_update_available">A newer build is ready for your TV.</string>
     <string name="tv_update_cast_blocked">You can update your TV when nothing is casting.</string>
     <string name="tv_update_too_old">Your TV\'s Flick is too old to update from this phone. Update it once from a computer; after that, this phone can do it.</string>
+    <string name="tv_update_too_old_setup">Your TV\'s Flick is too old to update over Wi-Fi. Use Set up Flick on a TV once to install this build over it; after that, this phone updates it from here.</string>
+    <string name="tv_update_open_setup">Set up Flick on this TV</string>
     <string name="tv_update_offering">Asking your TV…</string>
     <string name="tv_update_sending">Sending to your TV… %1$d%%</string>
     <string name="tv_update_installing">Your TV is installing the update…</string>
     <string name="tv_update_confirm">On your TV, press Update to finish.</string>
     <string name="tv_update_restarting">Installed. Flick is restarting on your TV…</string>
+    <string name="tv_update_reopen">Your TV took the update, but Flick hasn\'t reopened there. Open Flick on your TV once to finish; that also turns Open when you cast back on.</string>
     <string name="tv_update_done">Your TV now has build %1$d.</string>
     <string name="tv_update_refused_busy">Your TV is playing something. Try again after the film.</string>
     <string name="tv_update_refused_not_newer">Your TV already has this build or a newer one.</string>
@@ -416,9 +419,11 @@
     <string name="self_update_allow_summary">Turn on Install unknown apps for Flick.</string>
     <string name="self_update_allow_restarts">Android restarts Flick once you allow this.</string>
     <string name="self_update_channel_name">Flick updates</string>
-    <string name="self_update_channel_desc">When a new build of Flick needs you to confirm it</string>
+    <string name="self_update_channel_desc">When a new build of Flick is ready or needs you to confirm it</string>
     <string name="self_update_notice_title">Tap to finish updating Flick</string>
     <string name="self_update_notice_text">Android needs you to confirm the new build.</string>
+    <string name="self_update_ready_notice_title">A Flick update is ready</string>
+    <string name="self_update_ready_notice_text">Tap to allow Flick to install it.</string>
     <!-- Setting up Flick on a TV over Wireless debugging. "Developer options", "Wireless
          debugging", "Pair device with pairing code" and "IP address &amp; Port" are Android's
          own names for what the person sees on the TV. -->
@@ -428,6 +433,7 @@
     <string name="tv_setup_back">Back</string>
     <string name="tv_setup_heading">Set up Flick on a TV</string>
     <string name="tv_setup_intro">This phone installs Flick on your TV over Wi-Fi. Keep both on the same Wi-Fi. Works with TVs on Android TV 13 or later.</string>
+    <string name="tv_setup_intro_replaces">If the TV already has Flick, installing restarts it there and stops anything playing on it, even from another phone.</string>
     <string name="tv_setup_steps_title">On your TV</string>
     <string name="tv_setup_step_1">1. Open Settings, then System, then About. Select Android TV OS build seven times until it says you are a developer. This turns on Developer options.</string>
     <string name="tv_setup_step_2">2. Go back to System, open Developer options and turn on Wireless debugging.</string>
@@ -482,7 +488,7 @@
     <string name="tv_setup_done_next">Once paired, this phone updates Flick on your TV over Wi-Fi from Settings.</string>
     <string name="tv_setup_done_close">Done</string>
     <string name="tv_setup_retry">Try again</string>
-    <string name="tv_setup_failed_wrong_code">That code didn\'t match. Check the code shown on the TV and try again.</string>
+    <string name="tv_setup_failed_wrong_code">That code didn\'t match. On the TV, choose Pair device with pairing code again and enter the new code, and its new port if you type the address yourself.</string>
     <string name="tv_setup_failed_pairing">Pairing didn\'t finish. On the TV, choose Pair device with pairing code again and try once more.</string>
     <string name="tv_setup_failed_not_reachable">Couldn\'t reach your TV. Check that both are on the same Wi-Fi and that Wireless debugging is still on.</string>
     <string name="tv_setup_failed_not_paired">Your TV didn\'t accept this phone. Pair again with a new code.</string>

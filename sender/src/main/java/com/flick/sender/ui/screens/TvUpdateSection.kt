@@ -27,10 +27,18 @@ import com.flick.sender.update.TvUpdateProblem
 import com.flick.sender.update.TvUpdateState
 import com.flick.sender.update.UpdateRefusal
 
-/** Flick on your TV. Not drawn at all by a build that carries no TV build. */
+/**
+ * Flick on your TV. Not drawn at all by a build that carries no TV build. [onOpenSetup] is
+ * null where this phone cannot set up a TV, and a TV too old for `/update` is then sent to a computer.
+ */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-internal fun TvUpdateSection(state: TvUpdateState, onUpdate: () -> Unit, onCancel: () -> Unit) {
+internal fun TvUpdateSection(
+    state: TvUpdateState,
+    onUpdate: () -> Unit,
+    onCancel: () -> Unit,
+    onOpenSetup: (() -> Unit)? = null,
+) {
     val carried = state.carried ?: return
     val colors = LocalFlickColors.current
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -71,7 +79,7 @@ internal fun TvUpdateSection(state: TvUpdateState, onUpdate: () -> Unit, onCance
         } else {
             val message = when (phase) {
                 is TvUpdatePhase.Done -> stringResource(R.string.tv_update_done, phase.build.versionCode)
-                else -> tvUpdateMessage(phase, state.castBlocked)?.let { stringResource(it) }
+                else -> tvUpdateMessage(phase, state.castBlocked, setupAvailable = onOpenSetup != null)?.let { stringResource(it) }
             }
             message?.let {
                 Text(text = it, style = FlickText.bodyMedium.copy(color = colors.onSurfaceDim))
@@ -94,6 +102,19 @@ internal fun TvUpdateSection(state: TvUpdateState, onUpdate: () -> Unit, onCance
                     Text(text = stringResource(R.string.tv_update_action), style = FlickText.labelMedium)
                 }
             }
+            if (phase == TvUpdatePhase.TvTooOld && onOpenSetup != null) {
+                FilledTonalButton(
+                    onClick = onOpenSetup,
+                    shapes = ButtonDefaults.shapes(shape = PillMorphShape, pressedShape = PressedPillShape),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = colors.primaryContainer,
+                        contentColor = colors.onPrimaryContainer,
+                    ),
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(text = stringResource(R.string.tv_update_open_setup), style = FlickText.labelMedium)
+                }
+            }
             if (phase is TvUpdatePhase.Sending || phase == TvUpdatePhase.Offering) {
                 TextButton(onClick = onCancel, modifier = Modifier.heightIn(min = 48.dp)) {
                     Text(
@@ -108,18 +129,19 @@ internal fun TvUpdateSection(state: TvUpdateState, onUpdate: () -> Unit, onCance
 
 /** The fixed line for each phase; null where the phase says nothing beyond the build numbers. */
 @StringRes
-internal fun tvUpdateMessage(phase: TvUpdatePhase, castBlocked: Boolean): Int? = when (phase) {
+internal fun tvUpdateMessage(phase: TvUpdatePhase, castBlocked: Boolean, setupAvailable: Boolean = false): Int? = when (phase) {
     TvUpdatePhase.Hidden -> null
     TvUpdatePhase.NotConnected -> R.string.tv_update_not_connected
     TvUpdatePhase.Checking -> R.string.tv_update_checking
     TvUpdatePhase.UpToDate -> R.string.tv_update_up_to_date
     TvUpdatePhase.Available -> if (castBlocked) R.string.tv_update_cast_blocked else R.string.tv_update_available
-    TvUpdatePhase.TvTooOld -> R.string.tv_update_too_old
+    TvUpdatePhase.TvTooOld -> if (setupAvailable) R.string.tv_update_too_old_setup else R.string.tv_update_too_old
     TvUpdatePhase.Offering -> R.string.tv_update_offering
     is TvUpdatePhase.Sending -> null
     TvUpdatePhase.Installing -> R.string.tv_update_installing
     TvUpdatePhase.ConfirmOnTv -> R.string.tv_update_confirm
     is TvUpdatePhase.Restarting -> R.string.tv_update_restarting
+    is TvUpdatePhase.ReopenOnTv -> R.string.tv_update_reopen
     is TvUpdatePhase.Done -> R.string.tv_update_done
     is TvUpdatePhase.Refused -> refusalMessage(phase.reason)
     is TvUpdatePhase.Failed -> problemMessage(phase.problem)

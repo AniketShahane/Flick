@@ -383,6 +383,46 @@ class TvSetupControllerTest {
     }
 
     @Test
+    fun aRetryAfterAWrongCodePairsWithTheTvsNewPairingPort() = runTest {
+        val r = rig()
+        r.backend.pairOutcome = PairOutcome.WrongCode
+        r.controller.pairWith(pairingTv, "123456")
+        runCurrent()
+        assertEquals(TvSetupPhase.Failed(TvSetupProblem.WRONG_CODE), r.phase)
+        assertTrue(TvSetupInput.retryNeedsNewPairingPort(TvSetupProblem.WRONG_CODE))
+
+        // The TV closed its dialog; reopened, it advertises the same name on a new port.
+        val reopened = DiscoveredAdbService(
+            DiscoveredAdbService.Kind.PAIRING, pairingTv.instanceName, AdbEndpoint("192.168.1.20", pairingTv.endpoint.port + 1),
+        )
+        r.discovery.flow.value = listOf(reopened, connectTv)
+        runCurrent()
+        r.controller.reset()
+        assertEquals(listOf(reopened), r.controller.state.value.pairingServices)
+        r.backend.pairOutcome = PairOutcome.Paired
+        r.controller.pairWith(r.controller.state.value.pairingServices.single(), "654321")
+        runCurrent()
+        assertEquals(listOf(pairingTv.endpoint, reopened.endpoint), r.backend.pairedAt)
+
+        r.controller.cancel()
+        runCurrent()
+        r.controller.reset()
+        r.backend.pairOutcome = PairOutcome.WrongCode
+        r.controller.pairManually("192.168.1.20", "37000", "111111")
+        runCurrent()
+        r.controller.reset()
+        r.controller.pairManually("192.168.1.20", "37001", "222222")
+        runCurrent()
+        assertEquals(AdbEndpoint("192.168.1.20", 37001), r.backend.pairedAt.last())
+    }
+
+    @Test
+    fun onlyPairingProblemsDropTheTypedPairingPort() {
+        val drop = TvSetupProblem.entries.filter(TvSetupInput::retryNeedsNewPairingPort).toSet()
+        assertEquals(setOf(TvSetupProblem.WRONG_CODE, TvSetupProblem.PAIRING_FAILED, TvSetupProblem.NOT_PAIRED), drop)
+    }
+
+    @Test
     fun pairingFailures() = runTest {
         val r = rig()
         r.backend.pairOutcome = PairOutcome.Failed("tls")

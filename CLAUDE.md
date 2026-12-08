@@ -81,6 +81,9 @@ committed.
   is brought in only when repeated Opus rounds have failed. Partition
   parallel implementers by module (`:sender` vs `:receiver`) so they never edit the same
   files, and let only ONE agent run Gradle (concurrent builds clash).
+- **PRs merge with a merge commit, never squash or rebase.** `versionCode` is the commit count
+  of `HEAD`, so a squash would make `main`'s builds number lower than branch builds already
+  installed, and neither the phone nor the TV would take them.
 - **This repo is PUBLIC** (github.com/AniketShahane/Flick). Never commit secrets, real
   emails, Wi-Fi SSIDs/BSSIDs, device serials, private IPs, or machine-specific personal
   paths. Commits are authored with the GitHub noreply address.
