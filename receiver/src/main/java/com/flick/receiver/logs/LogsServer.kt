@@ -84,6 +84,8 @@ class LogsServer(
     private val wallClock: () -> Long = System::currentTimeMillis,
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val slot: LogsSlot = LogsSlot.process,
+    private val transferBudgetMs: Long = LogsLimits.REQUEST_TO_END_MS,
+    private val closeHandoffMs: Long = CLOSE_HANDOFF_MS,
 ) {
     private sealed interface PreRequest {
         data object Requested : PreRequest
@@ -113,10 +115,12 @@ class LogsServer(
 
     /** One `/logs` socket that has passed the control server's binding, Host and peer gates. */
     suspend fun serve(session: DefaultWebSocketSession, peer: String, host: String, port: Int) {
+        val handler = currentCoroutineContext()[Job]
+        val ends = Ends(session, handler)
         val permit = when (val decision = permits.tryAcquire(peer)) {
             is ConnectionPermit.Granted -> decision.permit
-            ConnectionPermit.PeerLimit -> return session.closePolicy("preauth_limit scope=peer")
-            ConnectionPermit.GlobalLimit -> return session.closePolicy("preauth_limit scope=global")
+            ConnectionPermit.PeerLimit -> return ends.closePolicy("preauth_limit scope=peer")
+            ConnectionPermit.GlobalLimit -> return ends.closePolicy("preauth_limit scope=global")
         }
         val ticket = AtomicReference<LogsTicket?>()
         try {
@@ -127,23 +131,23 @@ class LogsServer(
             }
             val proven = step as? LogsHandshake.Step.Authenticated
             if (proven == null) {
-                if (step == LogsHandshake.Step.Deny) runCatching { session.send(Frame.Text(LogsFrames.denied())) }
-                return session.closePolicy(if (step == null) "auth_timeout" else "auth_refused")
+                if (step == LogsHandshake.Step.Deny) ends.sendText(LogsFrames.denied())
+                return ends.closePolicy(if (step == null) "auth_timeout" else "auth_refused")
             }
-            val link = LogsLink(proven.keyId, session, currentCoroutineContext()[Job])
+            val link = LogsLink(proven.keyId, session, handler)
             // Registered before the ticket is read: a forget after this line finds the link,
             // and one before it has marked the ticket.
             slot.links.add(link)
             try {
                 if (ticket.get()?.revoked == true) {
                     FlickLog.i("logs", "auth refused reason=forgotten keyIdFp=${FlickLog.fp(proven.keyId)}")
-                    runCatching { session.send(Frame.Text(LogsFrames.denied())) }
-                    return session.closePolicy("auth_forgotten")
+                    ends.sendText(LogsFrames.denied())
+                    return ends.closePolicy("auth_forgotten")
                 }
                 ticket.getAndSet(null)?.let(slot.tickets::remove)
                 val admitted = claimSession()
                 try {
-                    session.serveSession(link, proven.readyFrame, admitted)
+                    ends.serveSession(link, proven.readyFrame, admitted)
                 } finally {
                     if (admitted) slot.sessions.decrementAndGet()
                 }
@@ -196,10 +200,10 @@ class LogsServer(
         return null
     }
 
-    private suspend fun DefaultWebSocketSession.serveSession(link: LogsLink, readyFrame: String, admitted: Boolean) {
+    private suspend fun Ends.serveSession(link: LogsLink, readyFrame: String, admitted: Boolean) {
         FlickLog.i("logs", "auth ok keyIdFp=${FlickLog.fp(link.keyId)}")
-        if (runCatching { send(Frame.Text(readyFrame)) }.isFailure) return
-        when (val pre = withTimeoutOrNull(REQUEST_WAIT_MS) { awaitRequest() }) {
+        if (!sendText(readyFrame)) return
+        when (val pre = withTimeoutOrNull(REQUEST_WAIT_MS) { session.awaitRequest() }) {
             null -> return closeWith(CloseReason.Codes.NORMAL, "no_request")
             PreRequest.Ended -> return
             is PreRequest.Violation -> return closePolicy("violation frame=${pre.what}")
@@ -207,7 +211,7 @@ class LogsServer(
         }
         if (!admitted) {
             FlickLog.i("logs", "failed reason=busy")
-            runCatching { send(Frame.Text(LogsFrames.failed())) }
+            sendText(LogsFrames.failed())
             return closeWith(CloseReason.Codes.NORMAL, "busy")
         }
         transfer()
@@ -226,15 +230,16 @@ class LogsServer(
     }
 
     /** §5.3, from `logRequest` to the close, within [LogsLimits.REQUEST_TO_END_MS]. */
-    private suspend fun DefaultWebSocketSession.transfer() {
+    private suspend fun Ends.transfer() {
         val startedAt = clock()
         val begun = AtomicBoolean(false)
         val violated = AtomicBoolean(false)
         coroutineScope {
-            val sender = async { withTimeoutOrNull(LogsLimits.REQUEST_TO_END_MS) { sendReport(begun) } }
+            // Covers a send suspended on a peer that has stopped reading, not only the gaps between sends.
+            val sender = async { withTimeoutOrNull(transferBudgetMs) { session.sendReport(begun) } }
             val watcher = launch {
                 // §5.3: a second logRequest, a binary frame or any known frame closes 1008.
-                val what = watchAfterRequest()
+                val what = session.watchAfterRequest()
                 if (what != null) violated.set(true)
                 sender.cancel(CancellationException(what ?: "dropped"))
                 if (what != null) closePolicy("violation frame=$what")
@@ -248,17 +253,18 @@ class LogsServer(
                 else -> when (val outcome = sender.await()) {
                     null -> {
                         FlickLog.i("logs", "failed reason=timeout ms=$ms")
-                        if (!begun.get()) runCatching { send(Frame.Text(LogsFrames.failed())) }
+                        if (!begun.get()) sendText(LogsFrames.failed())
                         closeWith(CloseReason.Codes.NORMAL, "timeout")
                     }
                     is Sent.Failed -> {
                         FlickLog.i("logs", "failed reason=${outcome.reason} ms=$ms")
-                        if (!begun.get()) runCatching { send(Frame.Text(LogsFrames.failed())) }
+                        if (!begun.get()) sendText(LogsFrames.failed())
                         closeWith(CloseReason.Codes.NORMAL, "failed")
                     }
                     is Sent.Done -> {
                         FlickLog.i("logs", "sent raw=${outcome.rawSize} gz=${outcome.size} ms=$ms")
-                        closeWith(CloseReason.Codes.NORMAL, "sent")
+                        // The close flushes the frames still queued behind logEnd, so it may use what is left of the budget.
+                        closeWith(CloseReason.Codes.NORMAL, "sent", maxOf(closeHandoffMs, transferBudgetMs - ms))
                     }
                 }
             }
@@ -266,7 +272,6 @@ class LogsServer(
     }
 
     private suspend fun DefaultWebSocketSession.sendReport(begun: AtomicBoolean): Sent {
-        val nowMs = wallClock()
         val payload = try {
             runInterruptible(io) { ReportPayload.of(host.report()) }
         } catch (cancelled: CancellationException) {
@@ -279,7 +284,7 @@ class LogsServer(
         val gzip = payload.gzip
         begun.set(true)
         try {
-            send(Frame.Text(LogsFrames.begin(host.versionCode, host.versionName, nowMs, gzip.size.toLong(), payload.rawSize.toLong(), payload.sha256)))
+            send(Frame.Text(LogsFrames.begin(host.versionCode, host.versionName, wallClock(), gzip.size.toLong(), payload.rawSize.toLong(), payload.sha256)))
             var offset = 0
             while (offset < gzip.size) {
                 val end = minOf(gzip.size, offset + LogsWire.MAX_FRAME_BYTES)
@@ -317,18 +322,40 @@ class LogsServer(
         return frame
     }
 
+    /**
+     * The socket's last writes. Ktor's `close()` is a send plus a flush with no bound, and a peer
+     * gone without a reset (a router-side peer block) leaves it suspended until TCP gives up:
+     * each write here is bounded, and one that misses its bound cancels [handler] so neither this
+     * server nor Ktor's own close after the handler returns waits on that socket.
+     */
+    private inner class Ends(val session: DefaultWebSocketSession, private val handler: Job?) {
+        suspend fun sendText(text: String): Boolean = bounded { session.send(Frame.Text(text)) }
+
+        suspend fun closePolicy(reason: String) {
+            FlickLog.i("logs", "close policy reason=$reason")
+            bounded { session.close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "policy")) }
+        }
+
+        suspend fun closeWith(code: CloseReason.Codes, reason: String, boundMs: Long = closeHandoffMs) {
+            FlickLog.i("logs", "close code=${code.code} reason=$reason")
+            bounded(boundMs) { session.close(CloseReason(code, reason)) }
+        }
+
+        private suspend fun bounded(boundMs: Long = closeHandoffMs, write: suspend () -> Unit): Boolean {
+            val outcome = withTimeoutOrNull(boundMs) { runCatching { write() }.isSuccess }
+            if (outcome == null) {
+                FlickLog.i("logs", "write stuck ms=$boundMs")
+                handler?.cancel(CancellationException("write_stuck"))
+            }
+            return outcome == true
+        }
+    }
+
     private companion object {
         /** How long an authenticated phone may take to send its one `logRequest`. */
         const val REQUEST_WAIT_MS = 30_000L
 
-        suspend fun DefaultWebSocketSession.closePolicy(reason: String) {
-            FlickLog.i("logs", "close policy reason=$reason")
-            runCatching { close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "policy")) }
-        }
-
-        suspend fun DefaultWebSocketSession.closeWith(code: CloseReason.Codes, reason: String) {
-            FlickLog.i("logs", "close code=${code.code} reason=$reason")
-            runCatching { close(CloseReason(code, reason)) }
-        }
+        /** How long one last frame or close may wait on a socket the phone is not draining. */
+        const val CLOSE_HANDOFF_MS = 2_000L
     }
 }

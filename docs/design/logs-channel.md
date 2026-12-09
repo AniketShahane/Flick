@@ -33,9 +33,10 @@ Both apps keep, under `noBackupFilesDir` (never backed up or transferred):
    2 s of a write, at once for W and E, and synchronously (bounded at 500 ms) by the crash
    recorder. A write failure loses lines, never the caller.
 3. **Crashes** — an uncaught-exception handler, chained in front of the previous one, writes
-   one journal line `crash thread=<main|other> type=<SimpleClassName>` and the full stack trace
-   (each cause, at most 60 frames each) to the detailed log, flushes, then calls the previous
-   handler. It never throws and never swallows the crash.
+   one journal line `crash thread=<main|other> type=<SimpleClassName, cut to 40 characters>`
+   and the full stack trace (each cause, at most 60 frames each, every line in the detailed
+   log's own line shape) to the detailed log, flushes, then calls the previous handler. It
+   never throws and never swallows the crash.
 
 Nothing else is stored. The following are read only when a report is built (§3):
 
@@ -163,8 +164,8 @@ then exactly `size` bytes of gzip in binary frames of 1–16384 bytes, then
 {"t":"logEnd","v":1}
 ```
 
-and closes with 1000. `nowMs` is the TV's wall clock when it built the report, so the phone can
-show clock skew. Limits: `rawSize` and `size` are each 1 … 4194304 (4 MiB). The phone checks
+and closes with 1000. `nowMs` is the TV's wall clock read right before it sends `logBegin`; the
+phone compares it with its own clock when `logBegin` arrives, to show clock skew. Limits: `rawSize` and `size` are each 1 … 4194304 (4 MiB). The phone checks
 `size`, the SHA-256, that the gzip inflates to exactly `rawSize` bytes (never inflating past
 4 MiB) and that the result is UTF-8; any failure discards the transfer and keeps the previous
 copy. The TV sends `{"t":"logFailed","v":1}` and closes 1000 if it cannot build the report.
@@ -192,9 +193,11 @@ authentication the TV closes on the third unknown frame.
   built.
 - **Refresh:** 20 s after each control-v2 authentication, the phone fetches that TV's logs if
   its copy is older than 15 minutes, or older than 2 minutes and control v2 has dropped since
-  the copy was taken. A drop before the 20 s are up cancels it. While a cast is starting the
-  fetch waits another 20 s, at most 3 times. It never retries a failed fetch before the next
-  authentication.
+  the copy was taken. A drop before the 20 s are up cancels it. While a cast is starting or
+  playing, or a TV update, TV setup or phone self-update holds the TV, the fetch waits another
+  20 s, at most 3 times, and is then skipped until the next authentication: a film's first
+  minutes must never share the TV's CPU or the link with a report. It never retries a failed
+  fetch before the next authentication.
 - **On share:** if control v2 is authenticated, the phone fetches that TV's logs live (8 s
   budget); otherwise, or if that fails, it uses the copy.
 
@@ -237,8 +240,9 @@ unmasked; the phone's copies are kept unmasked in private storage). In this orde
 3. **IPv4 → last two numbers**: `a.b.c.d` with each part 0–255, not inside a longer dotted
    run of digits, becomes `*.*.c.d`.
 4. **IPv6 → `<ipv6>`**, **MAC → `<mac>`**, **email → `<email>`**.
-5. **Paths → `<path>`**: tokens starting `/storage/`, `/sdcard/`, `/mnt/media_rw/`,
-   `/data/user/`, `/data/data/`.
+5. **Paths → `<path>`**: from `/storage/`, `/sdcard/`, `/mnt/media_rw/`, `/mnt/user/`,
+   `/data/user/` or `/data/data/` up to the next quote character or the end of the line, since
+   file names often hold spaces.
 6. **Media token**: `/v/<token>` becomes `/v/<token>` literally.
 
 The log contracts already keep pairing codes, keys, proofs, session tokens, SSIDs and BSSIDs
@@ -276,7 +280,7 @@ serverProof  Qlvd3MqWHv6tzmXNBuOrbaUDBwQA6ZM0ViXPfZbu1sI
 Masking vectors (input → output, TV names `Living Room`, `Den`):
 
 ```text
-peer=192.168.1.20 port=8080          → peer=*.*.1.20 port=8080
+peer=192.168.1.20 port=8080           → peer=*.*.1.20 port=8080
 connect failed 10.0.0.7:42421         → connect failed *.*.0.7:42421
 version 1.0.396 build 1.2.3.4.5       → version 1.0.396 build 1.2.3.4.5
 http://192.168.1.30:8080/v/abc?x=1    → http://*.*.1.30:8080
@@ -285,12 +289,12 @@ name=Living Room state=resolved          → name=TV 1 state=resolved
 fe80::1c2b:3cff:fe4d:5e6f%wlan0       → <ipv6>
 aa:bb:cc:dd:ee:ff                     → <mac>
 02:15:03.120                          → 02:15:03.120
-open /storage/emulated/0/Movies/a.mkv → open <path>
+open /storage/emulated/0/Movies/a b.mkv → open <path>
 GET /v/AbC123_-x status=206           → GET /v/<token> status=206
 ```
 
 ## 11. Logging
 
 The TV logs `[logs] auth ok`, `[logs] sent raw=<n> gz=<n> ms=<n>` or the failure; the phone
-logs `[logs] fetch outcome=<live|unsupported|denied|broken:<why>> ms=<n>` and
+logs `[logs] fetch outcome=<live|unsupported|denied|skipped:no_key|broken:<why>> ms=<n>` and
 `[logs] share tvs=<n> bytes=<n>`. Keys, nonces and proofs never enter any log.

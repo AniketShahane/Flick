@@ -4175,7 +4175,8 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
                 ?.takeIf { control.connection.value == ConnectionStatus.CONNECTED }
             override fun pairingKey(endpoint: ControlClient.AuthenticatedEndpoint) =
                 store.get(endpoint.tvId)?.takeIf { !it.needsRepair && it.keyId == endpoint.keyId }?.key
-            override fun castStarting() = castStartInFlight()
+            override fun tvBusy() = tvWorkBlockedByCast() || tvUpdate.holdsCasts() || tvSetup.holdsCasts() ||
+                selfUpdate?.holdsCasts() == true
             override fun pairings() = store.all()
             override fun snapshot() = listOfNotNull(
                 "paired_tvs" to store.all().size,

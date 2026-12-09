@@ -244,8 +244,8 @@ compares `cause.javaClass.name` against the literal
 `androidx.media3.exoplayer.source.UnrecognizedInputFormatException`, so the receiver's
 `proguard-rules.pro` pins that name; renaming it would silently reclassify every container
 rejection as `MALFORMED_MEDIA`. Both modules also keep all `Throwable` names, because
-`FlickLog` records `e.javaClass.simpleName` and the phone's Diagnostics sheet shows those
-lines to the user. Everything else is left to the rules the libraries ship in their own jars,
+`FlickLog` records `e.javaClass.simpleName` and the phone's shared log bundle carries those
+lines. Everything else is left to the rules the libraries ship in their own jars,
 with a few named exceptions:
 
 - **TV:** no blanket keep for Ktor, kotlinx-coroutines or ZXing. Ktor's `ktor.pro`, the
@@ -446,10 +446,12 @@ content:// media ── CastServerService ── HTTP ranges ──> Media3 hard
        └──── TvLibrary (catalog, play) <──── /library WebSocket ──┘
        |                                      (same port, own proof)
        └──── TvUpdateController (one APK) ──> /update WebSocket ──┘
+       |                                      (same port, own proof)
+       └──── TvLogs (TV's logs, a copy) <──── /logs WebSocket ────┘
                                               (same port, own proof)
 ```
 
-The sender's Ktor CIO media server reads directly from a `ParcelFileDescriptor`/`FileChannel`; it does not cache or copy the whole file. The TV's Ktor CIO WebSocket server carries pairing/control/state on `/control`, the phone's display catalog on `/library` (see [The TV library](#the-tv-library)), and one offered TV build on `/update` (see [Updating the TV from the phone](#updating-the-tv-from-the-phone)); no route can browse files or request arbitrary URLs.
+The sender's Ktor CIO media server reads directly from a `ParcelFileDescriptor`/`FileChannel`; it does not cache or copy the whole file. The TV's Ktor CIO WebSocket server carries pairing/control/state on `/control`, the phone's display catalog on `/library` (see [The TV library](#the-tv-library)), one offered TV build on `/update` (see [Updating the TV from the phone](#updating-the-tv-from-the-phone)), and the TV's own logs to a paired phone on `/logs` (see [Sharing logs from the phone](#sharing-logs-from-the-phone)); no route can browse files or request arbitrary URLs.
 
 ## Optional one-time tips
 
@@ -2323,7 +2325,7 @@ The shared core `area` vocabulary is `bind`, `lan`, `nsd`, `ws`, `auth`, `pair`,
 - `[summon] row pressed from=<row>`, `[summon] settings unavailable`.
 - `[nsd] readvertise trigger=on_stop|background_change port=… state=ready|sleeping` — the advertisement while stopped; `[nsd] sleeping trigger=on_stop` is still written when `ON_STOP` advertises `sleeping`.
 
-`v`/`d` are gated on `BuildConfig.DEBUG` (both modules set `buildFeatures { buildConfig = true }`; AGP 8 defaults it to false and generates no class at all). `i`/`w`/`e` always emit. Every level appends to a 200-entry in-memory ring buffer exposed as a `StateFlow`, which is never persisted to disk or backed up. Helpers: `fp(value)` returns an 8-hex SHA-256 prefix; `endpoint(url)` returns `scheme://host:port` only, because the path is the media token.
+`v`/`d` are gated on `BuildConfig.DEBUG` (both modules set `buildFeatures { buildConfig = true }`; AGP 8 defaults it to false and generates no class at all). `i`/`w`/`e` always emit. Every level appends to a 200-entry in-memory ring buffer exposed as a `StateFlow`. Since logs v1, `i`/`w`/`e` (and `v`/`d` in debug builds) are also written to `noBackupFilesDir/flick-log/` (`current.log` rotated to `previous.log` past 512 KiB) by one daemon writer, never on the caller's thread; see [Sharing logs from the phone](#sharing-logs-from-the-phone). Helpers: `fp(value)` returns an 8-hex SHA-256 prefix; `endpoint(url)` returns `scheme://host:port` only, because the path is the media token.
 
 **Redaction contract.** Safe at any level: bound host/port, peer IP, NSD name/model/state/version, `tvId`, `keyId`, device labels, enum and sealed-class simple names, wire result codes, HTTP status, counts/lengths/attempts/generations, latencies, decoder name, resolution, HDR type, selected subtitle MIME/cue shape, Wi-Fi band/RSSI. Never, at any level: the four-digit pairing code, the pairing `key`, the HMAC `proof`, the media session token, any full `/v/{token}` URL, the raw deep-link URI, subtitle cue text/bitmap payload, SSID/BSSID.
 
@@ -2380,7 +2382,7 @@ adb logcat -c && adb logcat -s FlickTV:V
 adb logcat -s FlickPhone:V
 ```
 
-`adb logcat` is unusable on some OEM builds, so both apps also render their ring buffer in-app: TV **Settings › Diagnostics**, phone **Diagnostics › Copy**.
+`adb logcat` is unusable on some OEM builds, so the TV renders its ring buffer in **Settings › Diagnostics**, and the phone shares both apps' logs as one file from **Settings › Diagnostics › Share logs** (below).
 
 ### Incident journal
 
@@ -2398,6 +2400,36 @@ adb shell dumpsys activity com.flick.sender/.MainActivity                  # who
 adb shell dumpsys activity service com.flick.sender/.CastServerService     # while a cast is served
 adb shell dumpsys activity com.flick.receiver/.MainActivity                # whole journal, TV
 ```
+
+## Sharing logs from the phone
+
+`docs/design/logs-channel.md` is the contract. **Settings › Diagnostics › Share logs** builds
+one UTF-8 text file, `flick-logs-<local yyyyMMdd-HHmm>.txt`, and hands it to Android's share
+sheet through a `FileProvider` limited to `cache/shared-logs/`; Flick uploads nothing itself.
+The file holds a device report for the phone and one for each paired TV: a state snapshot, the
+incident journal, the detailed `FlickLog` file, the newest ten Android exit records (API 30+,
+with the start of an ANR trace) and the app's own warnings from Android's log (an app without
+`READ_LOGS` reads only its own UID's lines; Flick's own tags are silenced there because they
+are already in the journal and the detailed log).
+
+- **Crashes**: an uncaught-exception handler chained in front of Android's writes a journal
+  `crash` line and the stack (each cause, 60 frames) to the detailed log, flushes within
+  500 ms, then hands the crash on unchanged.
+- **The TV's half** comes over `/logs`, a fourth WebSocket on the control port with the same
+  gates as `/update`, its own permit pool and its own proof (`Flick-Logs-V1`); it exists in
+  every build. After `logRequest` the TV gzips its report and sends `logBegin`, binary frames
+  of at most 16 KiB and `logEnd`. Every last write on that socket is bounded at 2 s, so a phone
+  that vanishes mid-transfer cannot hold one of the two session slots.
+- **Copies**: the phone keeps the newest verified copy of each TV's report in
+  `noBackupFilesDir/tv-logs/`, refreshed 20 s after a control-v2 authentication when the copy
+  is over 15 minutes old (2 minutes after a drop). While a cast is starting or playing, or a
+  TV update, TV setup or phone self-update holds the TV, it waits 20 s up to three times and
+  then skips until the next authentication. Share fetches the connected TV live (8 s budget)
+  and falls back to the copy, labelled with its age.
+- **Masking** happens once, on the phone, as the file is written: TV names become `TV n`,
+  URLs keep only scheme and host, IPv4 keeps its last two numbers, IPv6/MAC/email are replaced
+  and storage paths are masked to the end of the line. The log contracts above remain the
+  first layer. A bundle is private: it never goes into this repository, an issue or a PR.
 
 ## Release and rollback
 

@@ -40,4 +40,15 @@ class CrashTextTest {
         assertEquals(5, lines.size)
         assertTrue(lines[3].startsWith("Caused by:"))
     }
+
+    private class ForegroundServiceDidNotStartInTimeException : RuntimeException()
+
+    @Test
+    fun aLongTypeNameIsCutToFortyCharacters() {
+        val error = ForegroundServiceDidNotStartInTimeException().apply { stackTrace = frames(1) }
+        assertEquals("ForegroundServiceDidNotStartInTimeExcept", CrashText.typeName(error))
+        assertEquals(40, CrashText.typeName(error).length)
+        assertEquals(CrashText.typeName(error), JournalLine.value(CrashText.typeName(error)))
+        assertEquals("thread=other type=ForegroundServiceDidNotStartInTimeExcept", CrashText.lines(onMain = false, error = error)[0])
+    }
 }

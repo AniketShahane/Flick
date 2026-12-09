@@ -34,8 +34,8 @@ internal interface TvLogsPhone {
     /** The pairing key for exactly that endpoint's tvId and keyId, or null. */
     fun pairingKey(endpoint: ControlClient.AuthenticatedEndpoint): String?
 
-    /** A cast is starting: the refresh waits for it. */
-    fun castStarting(): Boolean
+    /** A cast is starting or playing, or a TV update, TV setup or this phone's own update holds the TV: the refresh waits. */
+    fun tvBusy(): Boolean
 
     /** Every paired TV, in the store's order. */
     fun pairings(): List<PairingStore.Pairing>
@@ -87,7 +87,7 @@ internal class TvLogs(
         scope = scope,
         clock = System::currentTimeMillis,
         host = object : TvLogRefresh.Host {
-            override fun castStarting() = phone.castStarting()
+            override fun tvBusy() = phone.tvBusy()
             override suspend fun copiedAtMs(tvId: String) = withContext(Dispatchers.IO) { copies.record(tvId)?.copiedAtMs }
             override suspend fun fetch(tvId: String) {
                 val endpoint = phone.verifiedEndpoint()?.takeIf { it.tvId == tvId } ?: return
@@ -116,7 +116,7 @@ internal class TvLogs(
                 val live = endpoint?.let { target ->
                     val outcome = withTimeoutOrNull(SHARE_FETCH_MS) { fetchFrom(target) }
                     if (outcome == null) log("fetch outcome=broken:budget ms=$SHARE_FETCH_MS")
-                    (outcome as? LogsOutcome.Fetched)?.let { target.tvId to LogBundle.Tv.Live(it.logs, System.currentTimeMillis()) }
+                    (outcome as? LogsOutcome.Fetched)?.let { target.tvId to LogBundle.Tv.Live(it.logs) }
                 }
                 val pairings = phone.pairings()
                 val names = LinkedHashMap<String, Int>()
@@ -156,9 +156,12 @@ internal class TvLogs(
         }
     }
 
-    private suspend fun fetchFrom(endpoint: ControlClient.AuthenticatedEndpoint): LogsOutcome? {
+    private suspend fun fetchFrom(endpoint: ControlClient.AuthenticatedEndpoint): LogsOutcome {
         if (endpoint.tvId in tooOld) return LogsOutcome.Unsupported
-        val key = phone.pairingKey(endpoint) ?: return null
+        val key = phone.pairingKey(endpoint) ?: run {
+            log("fetch outcome=skipped:no_key ms=0")
+            return LogsOutcome.Broken(NO_KEY)
+        }
         val target = LibraryLink.Target(endpoint.tvId, endpoint.keyId, key, endpoint.peerIp, endpoint.host, endpoint.port)
         return dial.withLock {
             val startedAt = SystemClock.elapsedRealtime()
@@ -225,5 +228,6 @@ internal class TvLogs(
         const val SHARE_FETCH_MS = 8_000L
         const val SHARE_DIR = "shared-logs"
         const val AUTHORITY_SUFFIX = ".logs"
+        private const val NO_KEY = "no_key"
     }
 }

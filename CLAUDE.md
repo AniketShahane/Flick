@@ -107,5 +107,9 @@ committed.
   forward through a throwaway `WakeActivity` trampoline that needs "Display over other apps".
   Android blocks background launches **silently**, so success is judged only by the Activity
   reaching STARTED; anything unverified falls back to today's `tv_backgrounded`. No wire change.
+- Logs without a computer: phone **Settings › Diagnostics › Share logs** produces one masked
+  text file with the phone's and every paired TV's logs (`docs/design/logs-channel.md`). When
+  the owner shares one, read it from where he put it (Drive or an upload). Bundles are private:
+  never commit them or paste unmasked excerpts into issues or PRs.
 - Verified TV hardware: Google TV Streamer (Wi-Fi 5, MediaTek) — decoders `c2.mtk.avc.decoder`,
   `c2.mtk.dvhe.sth.decoder`. Prefer DV Profile 8.1 in MP4; 2.4 GHz cannot sustain 4K VBR peaks.

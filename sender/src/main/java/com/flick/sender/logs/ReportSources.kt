@@ -76,11 +76,17 @@ internal object SystemLog {
         data class Unavailable(val why: String) : Result
     }
 
-    /** [PRIMARY], then [FALLBACK] if that fails. */
-    fun read(run: (List<String>) -> Result = ::run): Result {
-        val first = run(PRIMARY)
+    /** [PRIMARY], then [FALLBACK] if that fails, both within one [TIMEOUT_MS]. */
+    fun read(
+        nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
+        run: (command: List<String>, timeoutMs: Long) -> Result = { command, timeoutMs -> SystemLog.run(command, timeoutMs) },
+    ): Result {
+        val deadline = nowMs() + TIMEOUT_MS
+        val first = run(PRIMARY, TIMEOUT_MS)
         if (first is Result.Lines) return first
-        return run(FALLBACK)
+        val left = deadline - nowMs()
+        if (left <= 0L) return first
+        return run(FALLBACK, left)
     }
 
     /** One `logcat` run, bounded to [timeoutMs] and the newest [maxBytes]. */

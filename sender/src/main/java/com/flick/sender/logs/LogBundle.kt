@@ -20,8 +20,8 @@ internal object LogBundle {
 
     /** What the bundle holds for one paired TV, in pairing-store order. */
     sealed interface Tv {
-        /** Fetched just now; [receivedAtMs] is the phone's clock when it arrived. */
-        class Live(val logs: FetchedLogs, val receivedAtMs: Long) : Tv
+        /** Fetched just now. */
+        class Live(val logs: FetchedLogs) : Tv
 
         class Copy(val copy: TvLogCopy) : Tv
 
@@ -60,7 +60,7 @@ internal object LogBundle {
     }
 
     fun status(tv: Tv, nowMs: Long): String = when (tv) {
-        is Tv.Live -> "live, Flick ${tv.logs.versionName} (${tv.logs.versionCode}), TV clock ${skew(tv.logs.nowMs - tv.receivedAtMs)} vs phone"
+        is Tv.Live -> "live, Flick ${tv.logs.versionName} (${tv.logs.versionCode}), TV clock ${skew(tv.logs.nowMs - tv.logs.receivedAtMs)} vs phone"
         is Tv.Copy -> copyLine(tv.copy.record, nowMs)
         Tv.NoCopy -> "no copy yet"
         is Tv.TooOld -> "Flick too old to send logs" + (tv.copy?.let { ", " + copyLine(it.record, nowMs) } ?: "")

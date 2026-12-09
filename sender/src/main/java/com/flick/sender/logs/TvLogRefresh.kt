@@ -15,7 +15,8 @@ internal class TvLogRefresh(
     private val host: Host,
 ) {
     interface Host {
-        fun castStarting(): Boolean
+        /** A cast is starting or playing, or an update or setup holds the TV. */
+        fun tvBusy(): Boolean
 
         /** When [tvId]'s copy was taken, or null when there is none. */
         suspend fun copiedAtMs(tvId: String): Long?
@@ -40,7 +41,10 @@ internal class TvLogRefresh(
         job = scope.launch {
             delay(AFTER_AUTH_MS)
             var waits = 0
-            while (host.castStarting() && waits < MAX_CAST_WAITS) {
+            while (host.tvBusy()) {
+                // Skipped until the next authentication: a film's first minutes never share
+                // the TV's CPU or the link with a report.
+                if (waits == MAX_BUSY_WAITS) return@launch
                 delay(AFTER_AUTH_MS)
                 waits++
             }
@@ -50,7 +54,7 @@ internal class TvLogRefresh(
 
     companion object {
         const val AFTER_AUTH_MS = 20_000L
-        const val MAX_CAST_WAITS = 3
+        const val MAX_BUSY_WAITS = 3
         const val STALE_MS = 15 * 60_000L
         const val STALE_AFTER_DROP_MS = 2 * 60_000L
 

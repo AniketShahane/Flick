@@ -81,12 +81,35 @@ class ReportPartsTest {
             SystemLog.PRIMARY,
         )
         var calls = 0
-        val result = SystemLog.read { command ->
+        val result = SystemLog.read(nowMs = { 0L }) { command, _ ->
             calls++
             if (command == SystemLog.PRIMARY) SystemLog.Result.Unavailable("exit 1") else SystemLog.Result.Lines(listOf("ok"))
         }
         assertEquals(2, calls)
         assertEquals(listOf("ok"), (result as SystemLog.Result.Lines).lines)
+    }
+
+    @Test
+    fun bothLogcatAttemptsShareOneDeadline() {
+        var now = 0L
+        val budgets = mutableListOf<Long>()
+        val result = SystemLog.read(nowMs = { now }) { command, timeoutMs ->
+            budgets += timeoutMs
+            now += 2_200L
+            if (command == SystemLog.PRIMARY) SystemLog.Result.Unavailable("exit 1") else SystemLog.Result.Lines(listOf("ok"))
+        }
+        assertEquals(listOf(3_000L, 800L), budgets)
+        assertTrue(result is SystemLog.Result.Lines)
+
+        now = 0L
+        budgets.clear()
+        val spent = SystemLog.read(nowMs = { now }) { _, timeoutMs ->
+            budgets += timeoutMs
+            now += 3_000L
+            SystemLog.Result.Unavailable("timeout")
+        }
+        assertEquals(listOf(3_000L), budgets)
+        assertEquals(SystemLog.Result.Unavailable("timeout"), spent)
     }
 
     @Test
@@ -101,6 +124,25 @@ class ReportPartsTest {
         assertEquals("    ... 20 more", lines.last())
         assertEquals("IllegalStateException", CrashRecorder.typeName(outer))
         assertEquals("unknown", CrashRecorder.typeName(object : RuntimeException() {}))
+    }
+
+    private class ForegroundServiceDidNotStartInTimeException : RuntimeException("late")
+
+    @Test
+    fun crashTypesAreCutToTheJournalsTokenLimit() {
+        val type = CrashRecorder.typeName(ForegroundServiceDidNotStartInTimeException())
+        assertEquals("ForegroundServiceDidNotStartInTimeExcept", type)
+        assertEquals(40, type.length)
+    }
+
+    @Test
+    fun crashLinesTakeTheDetailedLogsLineShape() {
+        val error = IllegalStateException("outer", RuntimeException("inner"))
+        val lines = CrashRecorder.diskLines(1_796_782_503_120L, main = true, error = error)
+        assertEquals("2026-12-09T02:15:03.120Z E [crash] uncaught thread=main type=IllegalStateException", lines.first())
+        assertEquals("2026-12-09T02:15:03.120Z E [crash] java.lang.IllegalStateException: outer", lines[1])
+        assertTrue(lines.contains("2026-12-09T02:15:03.120Z E [crash] Caused by: java.lang.RuntimeException: inner"))
+        assertTrue(lines.all { it.startsWith("2026-12-09T02:15:03.120Z E [crash] ") })
     }
 
     @Test
@@ -127,8 +169,8 @@ class ReportPartsTest {
         val text = "== snapshot\napp: 1.0.1244\n"
         val gz = LogsFixture.gzip(text.toByteArray())
         assertNull(copies.read(tv))
-        assertTrue(copies.save(tv, FetchedLogs(1244, "1.0.1244", 5L, gz, text), 1_000L))
-        assertTrue(copies.save(other, FetchedLogs(1244, "1.0.1244", 5L, gz, text), 2_000L))
+        assertTrue(copies.save(tv, FetchedLogs(1244, "1.0.1244", 5L, gz, text, 6L), 1_000L))
+        assertTrue(copies.save(other, FetchedLogs(1244, "1.0.1244", 5L, gz, text, 6L), 2_000L))
         val read = copies.read(tv)!!
         assertEquals(text, read.text)
         assertEquals(TvLogRecord(1_000L, 1244, "1.0.1244", 5L, text.length, LogsPayload.sha256Hex(gz)), read.record)
@@ -141,6 +183,6 @@ class ReportPartsTest {
         assertNull(copies.record(other))
         copies.delete(tv)
         assertEquals(0, temp.root.listFiles()!!.size)
-        assertTrue(!copies.save("../escape", FetchedLogs(1, "1", 1, gz, text), 1))
+        assertTrue(!copies.save("../escape", FetchedLogs(1, "1", 1, gz, text, 1), 1))
     }
 }

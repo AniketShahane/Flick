@@ -5,8 +5,23 @@ import com.flick.receiver.net.stopControlEngine
 import io.ktor.server.engine.EmbeddedServer
 import io.ktor.server.routing.routing
 import io.ktor.server.websocket.webSocket
+import io.ktor.utils.io.InternalAPI
 import io.ktor.websocket.CloseReason
+import io.ktor.websocket.DefaultWebSocketSession
+import io.ktor.websocket.Frame
+import io.ktor.websocket.WebSocketExtension
+import io.ktor.websocket.readText
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.channels.SendChannel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -27,7 +42,9 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.GZIPInputStream
+import kotlin.coroutines.CoroutineContext
 
 /**
  * [LogsServer] end to end on the engine the TV ships ([controlEngine]), against a phone made
@@ -42,12 +59,14 @@ class LogsServerTest {
         @Volatile var text: String = noise()
         @Volatile var gate: CountDownLatch? = null
         @Volatile var fail = false
+        @Volatile var onBuilt: () -> Unit = {}
         val built = AtomicInteger(0)
 
         override fun report(): String {
             gate?.await(WAIT_S, TimeUnit.SECONDS)
             if (fail) throw IllegalStateException("no report")
             built.incrementAndGet()
+            onBuilt()
             return text
         }
     }
@@ -55,16 +74,18 @@ class LogsServerTest {
     private val host = Host()
     private val sockets = CopyOnWriteArrayList<Socket>()
     private val boundPort = AtomicInteger(-1)
+    private val wall = AtomicLong(NOW_MS - 5_000)
     private lateinit var logs: LogsServer
     private lateinit var engine: EmbeddedServer<*, *>
 
     @Before fun setUp() {
+        host.onBuilt = { wall.set(NOW_MS) }
         logs = LogsServer(
             tvId = { TV_ID },
             findKey = { tvId, keyId -> KEYS[keyId]?.takeIf { tvId == TV_ID } },
             host = host,
             clock = System::currentTimeMillis,
-            wallClock = { NOW_MS },
+            wallClock = { wall.get() },
             slot = LogsSlot(),
         )
         engine = controlEngine(LOOPBACK, 0) {
@@ -89,7 +110,7 @@ class LogsServerTest {
         val received = phone.receiveTransfer()
         assertEquals("1244", received.field("versionCode"))
         assertEquals("1.0.1244", received.field("versionName"))
-        assertEquals(NOW_MS.toString(), received.field("nowMs"))
+        assertEquals("the wall clock as logBegin leaves, not as the build starts", NOW_MS.toString(), received.field("nowMs"))
         assertEquals(raw.size.toString(), received.field("rawSize"))
         assertEquals(received.gzip.size.toString(), received.field("size"))
         assertEquals(sha256(received.gzip), received.field("sha256"))
@@ -175,6 +196,84 @@ class LogsServerTest {
         assertEquals(CloseReason.Codes.VIOLATED_POLICY.code.toInt(), phone.nextClose())
         other.request()
         other.receiveTransfer()
+    }
+
+    @Test fun aPhoneThatStopsReadingMidTransferFreesItsSessionWithinTheBudgetAndCloseBound() {
+        host.text = noise().repeat(4)
+        val stalled = stalledTransfer()
+        assertTrue("released after ${stalled.heldMs} ms, before the budget ran out", stalled.heldMs >= STALLED_BUDGET_MS)
+        assertEquals("logBegin", typeOf((stalled.queued.first() as Frame.Text).readText()))
+        assertEquals(listOf("logBegin") + List(OUTGOING_QUEUE - 1) { "binary" }, stalled.queued.map(::describe))
+    }
+
+    @Test fun aCloseThatCannotFlushAfterLogEndFreesTheSession() {
+        host.text = "== snapshot\napp: 1.0.1244\n"
+        val stalled = stalledTransfer()
+        assertEquals(listOf("logBegin", "binary", "logEnd", "close"), stalled.queued.map(::describe))
+    }
+
+    private class Stalled(val heldMs: Long, val queued: List<Frame>)
+
+    /**
+     * A phone gone without a reset, at the session seam: loopback buffers swallow a whole 4 MiB
+     * report, so a socket phone never blocks the TV. After `logReady` nothing drains the 8-frame
+     * outgoing queue Ktor has, and a flush never completes.
+     */
+    private fun stalledTransfer(): Stalled = runBlocking {
+        val stalledSlot = LogsSlot()
+        val server = LogsServer(
+            tvId = { TV_ID },
+            findKey = { tvId, keyId -> KEYS[keyId]?.takeIf { tvId == TV_ID } },
+            host = host,
+            clock = System::currentTimeMillis,
+            wallClock = { wall.get() },
+            slot = stalledSlot,
+            transferBudgetMs = STALLED_BUDGET_MS,
+            closeHandoffMs = STALLED_CLOSE_MS,
+        )
+        val session = StalledSession()
+        val served = launch(Dispatchers.Default) { server.serve(session, LOOPBACK, LOOPBACK, STALLED_PORT) }
+        val (keyId, secret) = KEY_A
+        session.toTv.send(Frame.Text("""{"t":"logHello","v":1,"tvId":"$TV_ID","keyId":"$keyId","clientNonce":"$CLIENT_NONCE"}"""))
+        val challenge = (session.fromTv.receive() as Frame.Text).readText()
+        val serverNonce = Regex("\"serverNonce\":\"([^\"]+)\"").find(challenge)!!.groupValues[1]
+        val proof = LogsAuth.proof(secret, "client", TV_ID, keyId, CLIENT_NONCE, serverNonce, LOOPBACK, LOOPBACK, STALLED_PORT)
+        session.toTv.send(Frame.Text("""{"t":"logProof","v":1,"clientNonce":"$CLIENT_NONCE","serverNonce":"$serverNonce","proof":"$proof"}"""))
+        assertEquals("logReady", typeOf((session.fromTv.receive() as Frame.Text).readText()))
+        assertEquals(1, stalledSlot.sessions.get())
+
+        val requestedAt = System.nanoTime()
+        session.toTv.send(Frame.Text("""{"t":"logRequest","v":1}"""))
+        val ended = withTimeoutOrNull(STALLED_BUDGET_MS + STALLED_CLOSE_MS + 3_000) { served.join() }
+        val heldMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - requestedAt)
+        assertTrue("serve still running after $heldMs ms", ended != null)
+        assertEquals("session slot still held", 0, stalledSlot.sessions.get())
+        val queued = generateSequence { session.fromTv.tryReceive().getOrNull() }.toList()
+        served.cancel()
+        session.coroutineContext[Job]?.cancel()
+        Stalled(heldMs, queued)
+    }
+
+    private class StalledSession : DefaultWebSocketSession {
+        val toTv = Channel<Frame>(Channel.UNLIMITED)
+        val fromTv = Channel<Frame>(OUTGOING_QUEUE)
+        override val coroutineContext: CoroutineContext = Job()
+        override var masking = false
+        override var maxFrameSize = Long.MAX_VALUE
+        override val incoming: ReceiveChannel<Frame> get() = toTv
+        override val outgoing: SendChannel<Frame> get() = fromTv
+        override val extensions: List<WebSocketExtension<*>> get() = emptyList()
+        override var pingIntervalMillis = 0L
+        override var timeoutMillis = 0L
+        override val closeReason: Deferred<CloseReason> = CompletableDeferred()
+
+        override suspend fun flush(): Unit = awaitCancellation()
+
+        @Deprecated("Use cancel() instead.", ReplaceWith("cancel()"))
+        override fun terminate() = Unit
+
+        @OptIn(InternalAPI::class)
+        override fun start(negotiatedExtensions: List<WebSocketExtension<*>>) = Unit
     }
 
     @Test fun aFrameOver16KiBIsRefusedWith1009() {
@@ -335,6 +434,10 @@ class LogsServerTest {
         const val OP_BINARY = 0x2
         const val OP_CLOSE = 0x8
         const val NOW_MS = 1_765_246_503_120L
+        const val STALLED_BUDGET_MS = 1_000L
+        const val STALLED_CLOSE_MS = 300L
+        const val STALLED_PORT = 8_081
+        const val OUTGOING_QUEUE = 8
         const val TV_ID = "dHYtaWQtMDAwMDAwMDAwMA"
         const val CLIENT_NONCE = "Y2xpZW50LW5vbmNlLTAwMA"
 
@@ -349,6 +452,13 @@ class LogsServerTest {
                 append("== snapshot\napp: 1.0.1244\n== log\n")
                 repeat(6_000) { append("2026-12-09T02:15:03.120Z I [ws] ").append(java.lang.Long.toHexString(random.nextLong())).append('\n') }
             }
+        }
+
+        fun describe(frame: Frame): String = when (frame) {
+            is Frame.Text -> typeOf(frame.readText())
+            is Frame.Binary -> "binary"
+            is Frame.Close -> "close"
+            else -> frame.frameType.name
         }
 
         fun sha256(bytes: ByteArray): String =

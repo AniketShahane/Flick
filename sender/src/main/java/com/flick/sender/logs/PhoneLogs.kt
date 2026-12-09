@@ -37,8 +37,7 @@ internal object PhoneLogs {
                 val thread = if (main) "main" else "other"
                 val type = CrashRecorder.typeName(error)
                 IncidentJournal.record("crash", "thread" to thread, "type" to type)
-                val head = DiskLog.line(System.currentTimeMillis(), 'E', "crash", "uncaught thread=$thread type=$type")
-                disk.appendAll(listOf(head) + CrashRecorder.traceLines(error), urgent = true)
+                disk.appendAll(CrashRecorder.diskLines(System.currentTimeMillis(), main, error), urgent = true)
                 disk.flushSync(CRASH_FLUSH_MS)
                 // The journal writes on its own thread; a read queued behind the crash line
                 // returns only once that line is on disk.

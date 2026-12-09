@@ -43,8 +43,9 @@ internal class DiskLog(
 
     fun appendAll(lines: List<String>, urgent: Boolean) {
         submit {
-            val writer = open() ?: return@submit
             for (line in lines) {
+                // Rotation closes the writer mid-batch, so each line asks for the open one.
+                val writer = open() ?: return@submit
                 val text = line + "\n"
                 writer.write(text)
                 size += text.toByteArray(StandardCharsets.UTF_8).size

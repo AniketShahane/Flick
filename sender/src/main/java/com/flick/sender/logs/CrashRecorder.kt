@@ -11,6 +11,8 @@ import java.util.IdentityHashMap
 internal object CrashRecorder {
 
     const val MAX_FRAMES = 60
+    const val MAX_TYPE = 40
+    const val AREA = "crash"
 
     /** [record] receives whether the crashing thread is the main thread, and the throwable. */
     fun install(record: (main: Boolean, error: Throwable) -> Unit, isMain: (Thread) -> Boolean) {
@@ -44,6 +46,15 @@ internal object CrashRecorder {
         return lines
     }
 
-    /** The journal's `type`: the simple class name, or `unknown` for an anonymous class. */
-    fun typeName(error: Throwable): String = error.javaClass.simpleName.ifEmpty { "unknown" }
+    /**
+     * The journal's `type`: the simple class name cut to [MAX_TYPE] characters, or `unknown` for
+     * an anonymous class. The journal refuses a longer token whole.
+     */
+    fun typeName(error: Throwable): String = error.javaClass.simpleName.take(MAX_TYPE).ifEmpty { "unknown" }
+
+    /** What the crash writes to the detailed log: a head line, then [traceLines], each in the log's own line shape. */
+    fun diskLines(epochMs: Long, main: Boolean, error: Throwable): List<String> {
+        val head = "uncaught thread=${if (main) "main" else "other"} type=${typeName(error)}"
+        return (listOf(head) + traceLines(error)).map { DiskLog.line(epochMs, 'E', AREA, it) }
+    }
 }

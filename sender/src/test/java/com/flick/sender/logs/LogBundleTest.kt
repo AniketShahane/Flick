@@ -17,7 +17,7 @@ class LogBundleTest {
     )
 
     private fun live(text: String, tvNow: Long) =
-        LogBundle.Tv.Live(FetchedLogs(1244, "1.0.1244", tvNow, ByteArray(0), text), now)
+        LogBundle.Tv.Live(FetchedLogs(1244, "1.0.1244", tvNow, ByteArray(0), text, now))
 
     @Test
     fun theHeaderAndSectionsFollowTheLayout() {

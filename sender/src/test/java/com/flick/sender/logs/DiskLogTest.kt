@@ -66,6 +66,15 @@ class DiskLogTest {
     }
 
     @Test
+    fun oneBatchSurvivesRotatingPartWayThrough() {
+        val log = DiskLog(temp.root, maxBytes = 100, flushDelayMs = 60_000)
+        log.appendAll((0 until 10).map { "$it" + "x".repeat(28) }, urgent = false)
+        val lines = log.readLines(2_000)!!
+        // Lines 0–3 filled the first file and 4–7 the second, which pushed the first out.
+        assertEquals((4 until 10).map { "$it" }, lines.map { it.take(1) })
+    }
+
+    @Test
     fun appendsToAnExistingFileAndCountsItsSize() {
         temp.root.resolve(DiskLog.CURRENT).writeText("a".repeat(95) + "\n")
         val log = DiskLog(temp.root, maxBytes = 100, flushDelayMs = 60_000)

@@ -53,10 +53,12 @@ object CrashRecorder {
 internal object CrashText {
     const val MAX_FRAMES = 60
     private const val MAX_CAUSES = 16
+    const val MAX_TYPE_CHARS = 40
 
     fun threadName(onMain: Boolean): String = if (onMain) "main" else "other"
 
-    fun typeName(error: Throwable): String = error.javaClass.simpleName.ifEmpty { "Anonymous" }
+    /** The journal grammar caps a token at [MAX_TYPE_CHARS]; a longer one would be recorded as `type=invalid`. */
+    fun typeName(error: Throwable): String = error.javaClass.simpleName.ifEmpty { "Anonymous" }.take(MAX_TYPE_CHARS)
 
     /** The header line, then each throwable in the cause chain with at most [MAX_FRAMES] frames. */
     fun lines(onMain: Boolean, error: Throwable, maxFrames: Int = MAX_FRAMES): List<String> {

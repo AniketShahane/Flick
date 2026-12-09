@@ -23,7 +23,9 @@ class LogsExchangeTest {
         fun bytes(bytes: ByteArray) { incoming.trySend(LogsWireFrame.Binary(bytes)) }
 
         override suspend fun sendText(text: String) { texts += text }
-        override suspend fun receive(): LogsWireFrame = incoming.receive()
+        var received = 0
+
+        override suspend fun receive(): LogsWireFrame = incoming.receive().also { received++ }
         override suspend fun close(code: Short) { closes += code }
     }
 
@@ -80,6 +82,55 @@ class LogsExchangeTest {
             wire.texts,
         )
         assertEquals(listOf(LogsCloseCodes.NORMAL), wire.closes)
+    }
+
+    @Test
+    fun theReceiversFramesByteForByteFetchEndToEnd() = runTest {
+        // Literal frames in the field order receiver/.../logs/LogsFrames.kt writes them: a
+        // change on either side of the wire breaks this test.
+        val sha = LogsPayload.sha256Hex(gz)
+        val tvFrames = listOf(
+            """{"t":"logChallenge","v":1,"tvId":"dHYtaWQtMDAwMDAwMDAwMA","keyId":"a2V5LWlkLTAwMDAwMDAwMA",""" +
+                """"clientNonce":"Y2xpZW50LW5vbmNlLTAwMA","serverNonce":"c2VydmVyLW5vbmNlLTAwMA",""" +
+                """"peerIp":"192.168.1.20","serverHost":"192.168.1.30","serverPort":42421}""",
+            """{"t":"logReady","v":1,"serverNonce":"c2VydmVyLW5vbmNlLTAwMA",""" +
+                """"proof":"Qlvd3MqWHv6tzmXNBuOrbaUDBwQA6ZM0ViXPfZbu1sI"}""",
+            """{"t":"logBegin","v":1,"versionCode":1244,"versionName":"1.0.1244","nowMs":1765246503120,""" +
+                """"size":${gz.size},"rawSize":${raw.size},"sha256":"$sha"}""",
+        )
+        val wire = FakeWire()
+        tvFrames.forEach(wire::tv)
+        sendPayload(wire, frame = 16_384)
+        wire.tv("""{"t":"logEnd","v":1}""")
+        val outcome = run(wire)
+        val logs = (outcome as LogsOutcome.Fetched).logs
+        assertEquals(report, logs.text)
+        assertEquals(1765246503120L, logs.nowMs)
+        assertEquals(
+            listOf(
+                """{"t":"logHello","v":1,"tvId":"dHYtaWQtMDAwMDAwMDAwMA","keyId":"a2V5LWlkLTAwMDAwMDAwMA",""" +
+                    """"clientNonce":"Y2xpZW50LW5vbmNlLTAwMA"}""",
+                """{"t":"logProof","v":1,"clientNonce":"Y2xpZW50LW5vbmNlLTAwMA","serverNonce":"c2VydmVyLW5vbmNlLTAwMA",""" +
+                    """"proof":"TzQ8l8nXxgzMalXf0LnU2mTfXZUBZa-LQwOtuOrX7SU"}""",
+                """{"t":"logRequest","v":1}""",
+            ),
+            wire.texts,
+        )
+        assertEquals(listOf(LogsCloseCodes.NORMAL), wire.closes)
+    }
+
+    @Test
+    fun thePhoneReadsItsClockWhenLogBeginArrives() = runTest {
+        val wire = FakeWire()
+        handshake(wire)
+        wire.tv(begin())
+        sendPayload(wire)
+        wire.tv(LogsFixture.END)
+        // Each frame received moves the phone's clock a second on: logBegin is the third.
+        val exchange = LogsExchange(wire, LogsFixture.target, wallClock = { 1_000L * wire.received })
+        assertEquals(LogsExchange.Auth.Ok, exchange.authenticate(LogsFixture.CLIENT_NONCE))
+        val logs = (exchange.fetch() as LogsOutcome.Fetched).logs
+        assertEquals(3_000L, logs.receivedAtMs)
     }
 
     @Test

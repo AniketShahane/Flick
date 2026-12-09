@@ -22,7 +22,7 @@ class LogMaskerTest {
         check("fe80::1c2b:3cff:fe4d:5e6f%wlan0", "<ipv6>")
         check("aa:bb:cc:dd:ee:ff", "<mac>")
         check("02:15:03.120", "02:15:03.120")
-        check("open /storage/emulated/0/Movies/a.mkv", "open <path>")
+        check("open /storage/emulated/0/Movies/a b.mkv", "open <path>")
         check("GET /v/AbC123_-x status=206", "GET /v/<token> status=206")
     }
 
@@ -56,7 +56,7 @@ class LogMaskerTest {
         )
         check(
             "2026-12-09 02:15:03.120  1234  5678 E Example : open failed: /sdcard/Download/x.mp4 (ENOENT)",
-            "2026-12-09 02:15:03.120  1234  5678 E Example : open failed: <path> (ENOENT)",
+            "2026-12-09 02:15:03.120  1234  5678 E Example : open failed: <path>",
         )
     }
 
@@ -89,8 +89,56 @@ class LogMaskerTest {
         check("mac AA-BB-CC-DD-EE-FF seen", "mac <mac> seen")
         check("from someone.else@example.com today", "from <email> today")
         check("at /data/user/0/com.flick.sender/files/x", "at <path>")
-        check("at /data/data/com.flick.sender/x and /mnt/media_rw/ABCD/y", "at <path> and <path>")
+        check("at /data/data/com.flick.sender/x\nand /mnt/media_rw/ABCD/y", "at <path>\nand <path>")
         check("keep /system/lib/x.so and /proc/self", "keep /system/lib/x.so and /proc/self")
+    }
+
+    @Test
+    fun pathsRunToAQuoteOrTheEndOfTheLine() {
+        check("open /mnt/user/0/emulated/0/x y.mkv", "open <path>")
+        check("open \"/storage/emulated/0/Movies/a b.mkv\" failed", "open \"<path>\" failed")
+        check("uri='/sdcard/My Films/c d.mp4' size=12", "uri='<path>' size=12")
+        check("a /data/user/0/x y\r\nnext line", "a <path>\r\nnext line")
+    }
+
+    @Test
+    fun emailsTakeTheLongestDomainEndingInLetters() {
+        check("a@b.com.123 x", "<email>.123 x")
+        check("a@b.com1", "<email>1")
+        check("a@b.c@d.com", "a@<email>")
+        check("mail a@b.com.", "mail <email>.")
+        check("a@b..com", "a@b..com")
+        check("a@.com", "a@.com")
+        check("x@y.z", "x@y.z")
+    }
+
+    @Test
+    fun urlsAfterPunctuationAreStillMasked() {
+        check("-http://10.1.2.3/x", "-http://*.*.2.3")
+        check("x.http://h/p", "x.http://h")
+    }
+
+    @Test
+    fun adversarialRunsMaskInBoundedTime() {
+        val dotted = "a.".repeat(100_000)
+        val base64 = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo+/=".repeat(5_000)
+        val inputs = listOf(
+            dotted,
+            "x@$dotted" + "1",
+            base64,
+            "a@".repeat(100_000),
+            ("x@" + "a.".repeat(50) + "1 ").repeat(2_000),
+            "http.".repeat(50_000),
+            "1.".repeat(100_000),
+            "aa:".repeat(100_000),
+            ("/storage/" + "x".repeat(200) + "\n").repeat(1_000),
+        )
+        for (input in inputs) {
+            val started = System.nanoTime()
+            masker.mask(input)
+            val ms = (System.nanoTime() - started) / 1_000_000
+            assertTrue("${input.take(20)}… took $ms ms", ms < 3_000)
+        }
     }
 
     @Test

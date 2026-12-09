@@ -43,13 +43,14 @@ internal object LogsCloseCodes {
     const val VIOLATED: Short = 1008
 }
 
-/** One TV's verified report, as it arrived. */
+/** One TV's verified report, as it arrived. [receivedAtMs] is the phone's clock when `logBegin` arrived. */
 internal class FetchedLogs(
     val versionCode: Int,
     val versionName: String,
     val nowMs: Long,
     val gzip: ByteArray,
     val text: String,
+    val receivedAtMs: Long,
 )
 
 /** How one logs session ended. */
@@ -74,6 +75,7 @@ internal class LogsExchange(
     private val wire: LogsWire,
     private val target: LibraryLink.Target,
     private val log: (String) -> Unit = {},
+    private val wallClock: () -> Long = System::currentTimeMillis,
 ) {
     sealed interface Auth {
         data object Ok : Auth
@@ -141,6 +143,9 @@ internal class LogsExchange(
             is Inbound.Bytes -> return end("binary", LogsCloseCodes.VIOLATED)
             is Inbound.Stop -> return next.outcome
         }
+        // §5.3: the skew compares the TV's `nowMs` with this moment, not with whenever the
+        // transfer finishes.
+        val beganAtMs = wallClock()
         val gzip = ByteArrayOutputStream(begin.size)
         while (gzip.size() < begin.size) {
             when (val next = receiveAuthenticated()) {
@@ -174,7 +179,7 @@ internal class LogsExchange(
         return when (val verified = LogsPayload.verify(begin, bytes)) {
             is LogsPayload.Result.Ok -> {
                 log("received raw=${begin.rawSize} gz=${begin.size}")
-                LogsOutcome.Fetched(FetchedLogs(begin.versionCode, begin.versionName, begin.nowMs, bytes, verified.text))
+                LogsOutcome.Fetched(FetchedLogs(begin.versionCode, begin.versionName, begin.nowMs, bytes, verified.text, beganAtMs))
             }
             is LogsPayload.Result.Bad -> {
                 log("rejected reason=${verified.reason}")

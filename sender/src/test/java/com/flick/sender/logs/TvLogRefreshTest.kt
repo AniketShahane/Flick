@@ -19,9 +19,9 @@ class TvLogRefreshTest {
 
     private class Host(private val scope: TestScope) : TvLogRefresh.Host {
         var copiedAt: Long? = null
-        var starting = false
+        var busy = false
         val fetches = mutableListOf<Pair<String, Long>>()
-        override fun castStarting() = starting
+        override fun tvBusy() = busy
         override suspend fun copiedAtMs(tvId: String) = copiedAt
         override suspend fun fetch(tvId: String) { fetches += tvId to scope.currentTime }
     }
@@ -97,25 +97,43 @@ class TvLogRefreshTest {
     }
 
     @Test
-    fun aStartingCastDefersAtMostThreeTimes() = runTest {
+    fun aBusyTvDefersThreeTimesThenSkipsUntilTheNextAuthentication() = runTest {
         val host = Host(this)
-        host.starting = true
+        host.busy = true
         val refresh = refresh(host)
         refresh.onControl(tv)
-        advanceTimeBy(79_999); runCurrent()
+        advanceTimeBy(30 * minute); runCurrent()
         assertTrue(host.fetches.isEmpty())
-        advanceTimeBy(1); runCurrent()
+        // Still authenticated and now idle: nothing until control v2 authenticates again.
+        host.busy = false
+        advanceTimeBy(30 * minute); runCurrent()
+        assertTrue(host.fetches.isEmpty())
+        refresh.onControl(null)
+        refresh.onControl(tv)
+        advanceTimeBy(20_000); runCurrent()
+        assertEquals(1, host.fetches.size)
+    }
+
+    @Test
+    fun aTvFreeByTheLastDeferralIsFetched() = runTest {
+        val host = Host(this)
+        host.busy = true
+        val refresh = refresh(host)
+        refresh.onControl(tv)
+        advanceTimeBy(79_000)
+        host.busy = false
+        advanceTimeBy(1_000); runCurrent()
         assertEquals(listOf(tv to 80_000L), host.fetches)
     }
 
     @Test
-    fun aCastThatFinishesStartingLetsTheFetchGo() = runTest {
+    fun aTvThatFreesUpLetsTheFetchGo() = runTest {
         val host = Host(this)
-        host.starting = true
+        host.busy = true
         val refresh = refresh(host)
         refresh.onControl(tv)
         advanceTimeBy(25_000)
-        host.starting = false
+        host.busy = false
         advanceTimeBy(15_000); runCurrent()
         assertEquals(listOf(tv to 40_000L), host.fetches)
     }
