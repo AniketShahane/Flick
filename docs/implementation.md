@@ -355,7 +355,10 @@ GPU work per frame was over the 8.3 ms budget, so the costly effects are bounded
   Photos Access can change while the app is away), but `LibraryReloadPolicy.worthPublishing`
   publishes a read, and re-walks the film art for it, only when its rows (compared whole, so a
   rename counts) or its completeness verdict differ from the last published read; an art walk
-  that an earlier read left unfinished still re-runs on an unchanged one. The resume right behind
+  that an earlier read left unfinished still re-runs on an unchanged one: at once when it was
+  cancelled, and ten minutes on (the lookups' own back-off) when it ended with a lookup or an
+  image failed, which nothing else fetches for a title nobody scrolls to
+  (`LibraryReloadPolicy.artWalkDue`). The resume right behind
   `onCreate` skips its read only while the creation-time read for the same access is still in
   flight (`resumeReadRedundant`); any other read in flight never stands in for it. `VideoNames.parse`
   is memoised (an access-ordered LRU of 2,048 names, synchronised), since the library walk, the
