@@ -12,6 +12,7 @@ import javax.net.ssl.SSLException
 import javax.net.ssl.SSLHandshakeException
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -19,9 +20,12 @@ import org.junit.Test
 class AdbTransportTest {
 
     /** The device end of one connection: plain TCP, with the fake TLS keeping the same streams. */
-    private class Device(socket: Socket) {
+    private class Device(private val socket: Socket) {
         val input = DataInputStream(socket.getInputStream())
         val output: OutputStream = socket.getOutputStream()
+
+        /** Ends the device's side, so the client's next read meets the end of the stream. */
+        fun hangUp() = socket.shutdownOutput()
 
         fun read(): AdbWire.Message {
             val header = ByteArray(24).also { input.readFully(it) }
@@ -201,15 +205,46 @@ class AdbTransportTest {
         }
     }
 
-    @Test fun authInsteadOfStlsMeansNotPaired() {
+    @Test fun authInsteadOfStlsIsAnotherPortNotARefusal() {
         withDevice({ d ->
             d.expect(AdbWire.CNXN)
             d.send(AdbWire.AUTH, 1, 0, ByteArray(20))
         }) { endpoint, connector ->
             try {
                 AdbConnector.connect(endpoint, testIdentity, FakeTls(), connector)
-                fail("expected AdbNotPairedException")
-            } catch (_: AdbNotPairedException) {
+                fail("expected IOException")
+            } catch (e: IOException) {
+                // adbd's plain port asks for a key before any was offered; setup moves on to the next port.
+                assertFalse(e is AdbNotPairedException)
+            }
+        }
+    }
+
+    @Test fun aPortThatClosesBeforeAnsweringHungUp() {
+        withDevice({ d ->
+            d.expect(AdbWire.CNXN)
+            d.hangUp()
+        }) { endpoint, connector ->
+            try {
+                AdbConnector.connect(endpoint, testIdentity, FakeTls(), connector)
+                fail("expected AdbHungUpException")
+            } catch (_: AdbHungUpException) {
+            }
+        }
+    }
+
+    @Test fun aConnectionLostAfterStlsIsTheRightPortBreaking() {
+        withDevice({ d ->
+            d.expect(AdbWire.CNXN)
+            d.send(AdbWire.STLS, AdbWire.STLS_VERSION, 0)
+            d.expect(AdbWire.STLS)
+            // The fake TLS passes bytes through, so the client's first read after it meets the end.
+            d.hangUp()
+        }) { endpoint, connector ->
+            try {
+                AdbConnector.connect(endpoint, testIdentity, FakeTls(), connector)
+                fail("expected AdbWirelessPortException")
+            } catch (_: AdbWirelessPortException) {
             }
         }
     }

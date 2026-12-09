@@ -18,8 +18,10 @@ import javax.crypto.spec.SecretKeySpec
 
 /** The client side of `adb pair` (adb's pairing_connection.cpp and pairing_auth.cpp). */
 object AdbPairing {
-    const val CONNECT_TIMEOUT_MS = 10_000
-    const val READ_TIMEOUT_MS = 15_000
+    // Short, because setup tries every open port on the TV and only one of them is the pairing
+    // server, which answers each step at once.
+    const val CONNECT_TIMEOUT_MS = 5_000
+    const val READ_TIMEOUT_MS = 6_000
 
     internal const val EKM_LABEL = "adb-label\u0000"
     internal const val EKM_LENGTH = 64
@@ -53,23 +55,23 @@ object AdbPairing {
 
         val socket = try {
             connect(endpoint)
-        } catch (_: IOException) {
-            return PairOutcome.Failed("connect")
+        } catch (e: IOException) {
+            return PairOutcome.Failed("connect", e)
         }
         var connection: AdbTlsConnection? = null
         try {
             connection = try {
                 tls.upgrade(socket, identity)
-            } catch (_: IOException) {
-                return PairOutcome.Failed("tls")
+            } catch (e: IOException) {
+                return PairOutcome.Failed("tls", e)
             }
             return exchange(connection, code, peerInfo)
         } catch (e: SocketTimeoutException) {
-            return PairOutcome.Failed("timeout")
+            return PairOutcome.Failed("timeout", e)
         } catch (e: IOException) {
-            return PairOutcome.Failed("io")
+            return PairOutcome.Failed("io", e)
         } catch (e: GeneralSecurityException) {
-            return PairOutcome.Failed("crypto")
+            return PairOutcome.Failed("crypto", e)
         } finally {
             peerInfo.fill(0)
             closeQuietly(connection)
@@ -96,6 +98,8 @@ object AdbPairing {
         try {
             writePacket(output, TYPE_SPAKE2_MSG, ourMessage)
             val theirMessage = readPacket(input, TYPE_SPAKE2_MSG)
+            // Setup offers this exchange to every open port; one that echoes bytes would agree on the key.
+            if (theirMessage.contentEquals(ourMessage)) return PairOutcome.Failed("echo")
             val keyMaterial = spake.processMessage(theirMessage) ?: return PairOutcome.Failed("spake2")
             cipher = PairingCipher(keyMaterial)
             keyMaterial.fill(0)

@@ -46,7 +46,15 @@ sealed interface PairOutcome {
     data object WrongCode : PairOutcome
 
     /** Anything else; [reason] is a fixed token for logs, never shown or built from peer text. */
-    data class Failed(val reason: String) : PairOutcome
+    data class Failed(val reason: String) : PairOutcome {
+        /** What was thrown, for logs only; no part of equality. */
+        var cause: Throwable? = null
+            private set
+
+        constructor(reason: String, cause: Throwable?) : this(reason) {
+            this.cause = cause
+        }
+    }
 }
 
 /** An adb connection to a TV, authenticated with a paired [AdbIdentity]. One command at a time. */
@@ -70,6 +78,12 @@ interface AdbShell : Closeable {
 /** adbd refused this identity at connect: it was never paired, or the pairing was forgotten. */
 class AdbNotPairedException(message: String) : IOException(message)
 
+/** The port took the connection and closed it before answering adb's greeting. */
+class AdbHungUpException(message: String, cause: Throwable? = null) : IOException(message, cause)
+
+/** adbd's Wireless debugging port answered as itself, and the connection then broke before it was up. */
+class AdbWirelessPortException(message: String, cause: Throwable? = null) : IOException(message, cause)
+
 /** What setup needs from the network, so the flow can be driven by fakes in tests. */
 interface TvSetupBackend {
     /** A fresh identity for one setup. */
@@ -85,6 +99,12 @@ interface TvSetupBackend {
     /** Connects to the TV's connect port as [identity]. Blocking. [onSocket] as for [pair]. */
     @Throws(IOException::class)
     fun connect(endpoint: AdbEndpoint, identity: AdbIdentity, onSocket: (Socket) -> Unit): AdbShell
+
+    /**
+     * The TCP ports [host] has open, each given to [onOpen] as it is found. Blocking until the
+     * search ends or [cancelled] says to stop.
+     */
+    fun openPorts(host: String, cancelled: () -> Boolean, onOpen: (Int) -> Unit): PortScanResult
 }
 
 /** One adb service a TV advertises over mDNS. */

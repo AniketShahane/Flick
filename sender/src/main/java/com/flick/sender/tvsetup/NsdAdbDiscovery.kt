@@ -88,6 +88,7 @@ internal class NsdAdbDiscovery(context: Context) : AdbServiceDiscovery {
                 if (gen != generation) return
                 if (serviceInfo.serviceType?.contains(matchOf(kind)) != true) return
                 val name = serviceInfo.serviceName ?: return
+                FlickLog.i("tvsetup", "browse found kind=${kind.name.lowercase()}")
                 if (!monitor(kind, name, serviceInfo, gen)) {
                     pending.addLast(kind to serviceInfo)
                     pumpResolve()
@@ -117,6 +118,7 @@ internal class NsdAdbDiscovery(context: Context) : AdbServiceDiscovery {
     private fun resolve(kind: DiscoveredAdbService.Kind, info: NsdServiceInfo, gen: Long, attempt: Int) {
         val listener = object : NsdManager.ResolveListener {
             override fun onResolveFailed(serviceInfo: NsdServiceInfo?, errorCode: Int) {
+                FlickLog.w("tvsetup", "resolve failed kind=${kind.name.lowercase()} code=$errorCode attempt=$attempt")
                 synchronized(lock) {
                     // The app's cast discovery shares this NsdManager client and its one legacy resolve.
                     if (errorCode == NsdManager.FAILURE_ALREADY_ACTIVE && attempt < RESOLVE_ATTEMPTS && gen == generation) {
@@ -161,11 +163,13 @@ internal class NsdAdbDiscovery(context: Context) : AdbServiceDiscovery {
         val port = info.port
         val key = Key(kind, name)
         if (host == null || port !in 1..65535) {
+            FlickLog.i("tvsetup", "browse resolved kind=${kind.name.lowercase()} usable=false")
             if (found.remove(key) != null) publish()
             return
         }
         val service = DiscoveredAdbService(kind, name, AdbEndpoint(host, port))
         if (found[key] == service) return
+        FlickLog.i("tvsetup", "browse resolved kind=${kind.name.lowercase()} usable=true")
         found[key] = service
         publish()
     }
@@ -230,6 +234,7 @@ internal class NsdAdbDiscovery(context: Context) : AdbServiceDiscovery {
         }
 
         override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
+            FlickLog.w("tvsetup", "monitor failed kind=${kind.name.lowercase()} code=$errorCode")
             synchronized(lock) {
                 if (!current()) return
                 monitors.remove(key)

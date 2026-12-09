@@ -55,7 +55,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.flick.sender.R
 import com.flick.sender.tvsetup.DiscoveredAdbService
-import com.flick.sender.tvsetup.TvSetupForm
 import com.flick.sender.tvsetup.TvSetupInput
 import com.flick.sender.tvsetup.TvSetupInputError
 import com.flick.sender.tvsetup.TvSetupPhase
@@ -69,20 +68,29 @@ import com.flick.sender.ui.theme.LocalFlickColors
 import com.flick.sender.ui.theme.PillMorphShape
 import com.flick.sender.ui.theme.PressedPillShape
 
-/** The typed target, kept across a retry so the person does not type the address twice; the port only where it still holds. */
+/** The chosen or typed TV, kept across a retry so the person does not pick or type it twice. */
 private class SetupForm {
-    var manual by mutableStateOf(false)
-    var host by mutableStateOf("")
-    var port by mutableStateOf("")
+    /** The address of the TV picked from the list. */
     var chosen by mutableStateOf<String?>(null)
 
+    /** The person is typing an address instead of picking a TV. */
+    var manual by mutableStateOf(false)
+    var address by mutableStateOf("")
+
     fun retryAfter(problem: TvSetupProblem) {
-        val next = TvSetupInput.formAfterRetry(TvSetupForm(manual, host, port, chosen), problem)
-        manual = next.manual
-        host = next.host
-        port = next.port
-        chosen = next.chosen
+        address = TvSetupInput.addressAfterRetry(address, problem)
     }
+}
+
+/** One TV the person can pick: known by name from casting, showing a pairing code now, or both. */
+private class TvChoice(val host: String, val name: String?, val service: DiscoveredAdbService?)
+
+private fun tvChoices(state: TvSetupState): List<TvChoice> {
+    val services = state.pairingServices.associateBy { it.endpoint.host }
+    val known = state.knownTvs.distinctBy { it.host }
+    return known.map { TvChoice(it.host, it.name, services[it.host]) } +
+        services.values.filter { service -> known.none { it.host == service.endpoint.host } }
+            .map { TvChoice(it.endpoint.host, null, it) }
 }
 
 /** Everything the setup screen can ask of the controller. */
@@ -183,15 +191,24 @@ private fun ChoosingContent(state: TvSetupState, form: SetupForm, actions: TvSet
     var error by rememberSaveable { mutableStateOf<TvSetupInputError?>(null) }
     var noTarget by rememberSaveable { mutableStateOf(false) }
 
-    val services = state.pairingServices
-    val selected = services.firstOrNull { it.instanceName == form.chosen } ?: services.singleOrNull()
+    val choices = tvChoices(state)
+    val typing = form.manual || choices.isEmpty()
+    // Unpicked, only the one TV showing a pairing code is taken as meant. A TV known from casting
+    // is never picked for the person: the one being set up may be new, and invisible to this phone.
+    val selected = if (form.chosen != null) {
+        choices.firstOrNull { it.host == form.chosen }
+    } else {
+        choices.singleOrNull { it.service != null }
+    }
 
     fun submit() {
         noTarget = false
-        error = if (form.manual) {
-            actions.onPairManually(form.host, form.port, code)
+        error = if (typing) {
+            // The TV shows its address with a port; either form is taken, and the port is found when left out.
+            TvSetupInput.address(form.address)?.let { (host, port) -> actions.onPairManually(host, port?.toString().orEmpty(), code) }
+                ?: TvSetupInputError.ADDRESS
         } else if (selected != null) {
-            actions.onPair(selected, code)
+            selected.service?.let { actions.onPair(it, code) } ?: actions.onPairManually(selected.host, "", code)
         } else {
             noTarget = true
             null
@@ -212,52 +229,45 @@ private fun ChoosingContent(state: TvSetupState, form: SetupForm, actions: TvSet
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(stringResource(R.string.tv_setup_tvs_title), style = FlickText.titleMedium.copy(color = colors.onSurface))
-        if (!form.manual) {
-            if (services.isEmpty()) {
-                Text(
-                    stringResource(R.string.tv_setup_tvs_searching),
-                    style = FlickText.bodyMedium.copy(color = colors.onSurfaceDim),
-                )
-            } else {
-                Column(Modifier.selectableGroup()) {
-                    services.forEach { service ->
-                        ServiceRow(
-                            service = service,
-                            selected = service == selected,
-                            onSelect = { form.chosen = service.instanceName; noTarget = false },
-                        )
-                    }
+        if (choices.isNotEmpty()) {
+            Column(Modifier.selectableGroup()) {
+                choices.forEach { choice ->
+                    ChoiceRow(
+                        title = choice.name ?: stringResource(R.string.tv_setup_tv_address, choice.host),
+                        summary = when {
+                            choice.service != null -> stringResource(R.string.tv_setup_tv_showing_code)
+                            choice.name != null -> choice.host
+                            else -> null
+                        },
+                        selected = !form.manual && choice === selected,
+                        onSelect = { form.chosen = choice.host; form.manual = false; error = null; noTarget = false },
+                    )
                 }
-            }
-        } else {
-            Text(stringResource(R.string.tv_setup_manual_hint), style = FlickText.bodyMedium.copy(color = colors.onSurfaceDim))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = form.host,
-                    onValueChange = { form.host = it.filter { c -> c.isDigit() || c == '.' }.take(15); error = null },
-                    label = { Text(stringResource(R.string.tv_setup_manual_address)) },
-                    singleLine = true,
-                    isError = error == TvSetupInputError.ADDRESS,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next),
-                    shape = RoundedCornerShape(FlickCorners.tuneBtn),
-                    modifier = Modifier.weight(2f),
-                )
-                OutlinedTextField(
-                    value = form.port,
-                    onValueChange = { form.port = it.filter(Char::isDigit).take(5); error = null },
-                    label = { Text(stringResource(R.string.tv_setup_manual_port)) },
-                    singleLine = true,
-                    isError = error == TvSetupInputError.PORT,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
-                    shape = RoundedCornerShape(FlickCorners.tuneBtn),
-                    modifier = Modifier.weight(1f),
+                ChoiceRow(
+                    title = stringResource(R.string.tv_setup_other_tv),
+                    summary = null,
+                    selected = form.manual,
+                    onSelect = { form.manual = true; error = null; noTarget = false },
                 )
             }
         }
-        TextButton(onClick = { form.manual = !form.manual; error = null; noTarget = false }, modifier = Modifier.heightIn(min = 48.dp)) {
-            Text(
-                text = stringResource(if (form.manual) R.string.tv_setup_manual_hide else R.string.tv_setup_manual_toggle),
-                style = FlickText.labelMedium.copy(color = colors.primary),
+        if (typing) {
+            Text(stringResource(R.string.tv_setup_manual_hint), style = FlickText.bodyMedium.copy(color = colors.onSurfaceDim))
+            OutlinedTextField(
+                value = form.address,
+                onValueChange = {
+                    form.address = it.filter { c -> c.isDigit() || c == '.' || c == ':' }.take(21)
+                    // A TV turning up in the list must not take the field away mid-entry.
+                    form.manual = true
+                    error = null
+                },
+                label = { Text(stringResource(R.string.tv_setup_manual_address)) },
+                singleLine = true,
+                isError = error == TvSetupInputError.ADDRESS,
+                // No keypad has both the dot and the colon, so the full keyboard opens on its number row.
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
+                shape = RoundedCornerShape(FlickCorners.tuneBtn),
+                modifier = Modifier.fillMaxWidth(),
             )
         }
     }
@@ -297,7 +307,7 @@ private fun ChoosingContent(state: TvSetupState, form: SetupForm, actions: TvSet
 }
 
 @Composable
-private fun ServiceRow(service: DiscoveredAdbService, selected: Boolean, onSelect: () -> Unit) {
+private fun ChoiceRow(title: String, summary: String?, selected: Boolean, onSelect: () -> Unit) {
     val colors = LocalFlickColors.current
     Row(
         modifier = Modifier
@@ -310,11 +320,10 @@ private fun ServiceRow(service: DiscoveredAdbService, selected: Boolean, onSelec
     ) {
         RadioButton(selected = selected, onClick = null)
         Spacer(Modifier.width(12.dp))
-        // The mDNS instance name is the TV's to choose, so only the address it resolved to is shown.
-        Text(
-            stringResource(R.string.tv_setup_tv_address, service.endpoint.host, service.endpoint.port),
-            style = FlickText.bodyLarge.copy(color = colors.onSurface),
-        )
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = FlickText.bodyLarge.copy(color = colors.onSurface))
+            summary?.let { Text(it, style = FlickText.bodyMedium.copy(color = colors.onSurfaceDim)) }
+        }
     }
 }
 
@@ -353,12 +362,15 @@ private fun ProgressContent(phase: TvSetupPhase, actions: TvSetupActions) {
             style = FlickText.bodyLarge.copy(color = colors.onSurface),
         )
     } else {
-        LinearWavyProgressIndicator(color = colors.primary, trackColor = colors.outlineSoft, modifier = Modifier.fillMaxWidth())
+        // Nothing runs while the port is waited for, so nothing may look busy.
+        if (phase !is TvSetupPhase.WaitingForConnectPort) {
+            LinearWavyProgressIndicator(color = colors.primary, trackColor = colors.outlineSoft, modifier = Modifier.fillMaxWidth())
+        }
         progressMessage(phase)?.let {
             Text(stringResource(it), style = FlickText.bodyLarge.copy(color = colors.onSurface))
         }
     }
-    if (phase is TvSetupPhase.WaitingForConnectPort && phase.askPort) {
+    if (phase is TvSetupPhase.WaitingForConnectPort) {
         phase.retry?.let {
             Text(stringResource(connectRetryMessage(it)), style = FlickText.bodyMedium.copy(color = colors.caution))
         }
@@ -474,7 +486,7 @@ private fun setupInputErrorMessage(error: TvSetupInputError): Int = when (error)
 @StringRes
 private fun setupProblemMessage(problem: TvSetupProblem): Int = when (problem) {
     TvSetupProblem.WRONG_CODE -> R.string.tv_setup_failed_wrong_code
-    TvSetupProblem.PAIRING_FAILED -> R.string.tv_setup_failed_pairing
+    TvSetupProblem.NO_PAIRING_CODE -> R.string.tv_setup_failed_no_pairing_code
     TvSetupProblem.NOT_REACHABLE -> R.string.tv_setup_failed_not_reachable
     TvSetupProblem.NOT_PAIRED -> R.string.tv_setup_failed_not_paired
     TvSetupProblem.TV_NEWER -> R.string.tv_setup_failed_tv_newer
