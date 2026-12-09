@@ -2161,8 +2161,13 @@ self-update".
   `BuildConfig` key that differs from the stored one is written to `flick_api_keys`; reads
   prefer the build's key and fall back to the stored one. The write is a `commit()`, made only
   when a key changed. `FilmPosters`, `FilmDetailsStore`,
-  `TvSeasons` and `OpenSubtitlesKeyStore` read through it. Install the first self-updating
-  build from the Mac once so the keys are stored.
+  `TvSeasons` and `OpenSubtitlesKeyStore` read through it. A phone with no stored key needs one
+  keyed build: a GitHub build when the `release` environment holds the keys (phone-updates.md
+  §7), else one from the Mac. Where each key came from is logged at every process start,
+  `[keys] tmdb=<bundled|stored|none> opensubtitles=<…>` at info level (release builds drop
+  debug lines) and as `tmdb_key` / `subtitles_key` on the journal's `process_start`; never the
+  key. With no TMDB key, Settings › Library shows Film posters as off with the reason instead of
+  hiding the row, and the build prints `Flick phone build: TMDB key absent` when it configures.
 - **Logs.** Area `selfupdate`: trigger, version codes, sizes, fixed problem names, exception
   class names, install status codes.
 

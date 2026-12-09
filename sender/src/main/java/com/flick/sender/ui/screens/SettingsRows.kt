@@ -128,6 +128,19 @@ internal fun SettingsNavRow(title: String, summary: String, onClick: () -> Unit)
     }
 }
 
+/** A row that only says something: nothing to switch and nowhere to go. */
+@Composable
+internal fun SettingsNoteRow(title: String, summary: String) {
+    val colors = LocalFlickColors.current
+    Column(
+        modifier = Modifier.fillMaxWidth().settingsRow().semantics(mergeDescendants = true) {},
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(title, style = FlickText.titleMedium.copy(color = colors.onSurfaceDim))
+        Text(summary, style = FlickText.bodyMedium.copy(color = colors.onSurfaceDim))
+    }
+}
+
 /** An update row's one line of status: a string and the numbers it formats. */
 internal data class StatusLine(@StringRes val res: Int, val args: List<Int> = emptyList())
 
