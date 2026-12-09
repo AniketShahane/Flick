@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
@@ -34,6 +35,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.flick.sender.R
 import com.flick.sender.logs.CopyAge
+import com.flick.sender.logs.TvLogsState
 import com.flick.sender.logs.TvLogsStatus
 import com.flick.sender.net.FlickController
 import com.flick.sender.ui.theme.FlickCorners
@@ -55,7 +57,6 @@ fun DiagnosticsSheet(
     onLeaving: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val colors = LocalFlickColors.current
     val context = LocalContext.current
     val logs = controller.tvLogs
     val state by logs.state.collectAsState()
@@ -81,6 +82,15 @@ fun DiagnosticsSheet(
     BottomSheet(onDismiss = onDismiss, visible = visible, onLeaving = onLeaving) {
         SheetGrabber()
         Spacer(Modifier.height(4.dp))
+        DiagnosticsBody(state, now, onShare = logs::share)
+    }
+}
+
+/** The sheet's content without its controller, so it can be drawn from any state. */
+@Composable
+internal fun DiagnosticsBody(state: TvLogsState, now: Long, onShare: () -> Unit) {
+    val colors = LocalFlickColors.current
+    Column(Modifier.fillMaxWidth()) {
         Text(stringResource(R.string.diagnostics_title), style = FlickText.headlineMedium.copy(color = colors.onSurface))
         Text(
             stringResource(R.string.diagnostics_sub),
@@ -103,7 +113,7 @@ fun DiagnosticsSheet(
         }
 
         Spacer(Modifier.height(16.dp))
-        ShareButton(collecting = state.collecting, onClick = logs::share)
+        ShareButton(collecting = state.collecting, onClick = onShare)
     }
 }
 
@@ -125,11 +135,12 @@ private fun DeviceRow(name: String, status: String) {
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
+        // Measured before the weighted name, so a short status leaves the name its room.
         Text(
             status,
             style = FlickText.bodyMedium.copy(color = colors.onSurfaceDim),
             textAlign = TextAlign.End,
-            modifier = Modifier.weight(1.4f),
+            modifier = Modifier.widthIn(max = StatusMaxWidth),
         )
     }
 }
@@ -141,8 +152,8 @@ private fun statusText(status: TvLogsStatus, now: Long): String = when (status) 
     TvLogsStatus.TooOld -> stringResource(R.string.diagnostics_tv_too_old)
     is TvLogsStatus.Copied -> when (val age = CopyAge.of(now - status.copiedAtMs)) {
         CopyAge.JustNow -> stringResource(R.string.diagnostics_tv_copied_now)
-        is CopyAge.Minutes -> stringResource(R.string.diagnostics_tv_copied_minutes, age.n)
-        is CopyAge.Hours -> stringResource(R.string.diagnostics_tv_copied_hours, age.n)
+        is CopyAge.Minutes -> pluralStringResource(R.plurals.diagnostics_tv_copied_minutes, age.n, age.n)
+        is CopyAge.Hours -> pluralStringResource(R.plurals.diagnostics_tv_copied_hours, age.n, age.n)
         is CopyAge.Days -> pluralStringResource(R.plurals.diagnostics_tv_copied_days, age.n, age.n)
     }
 }
@@ -155,15 +166,14 @@ private fun ShareButton(collecting: Boolean, onClick: () -> Unit) {
     val enabled = !collecting
     Text(
         text = stringResource(if (collecting) R.string.diagnostics_collecting else R.string.diagnostics_share),
-        style = FlickText.titleSmall.copy(
-            color = if (enabled) colors.onInverseSurface else colors.onInverseSurface.copy(alpha = 0.6f),
-        ),
+        // Full contrast while collecting: the label is the only sign that work is under way.
+        style = FlickText.titleSmall.copy(color = colors.onInverseSurface),
         textAlign = TextAlign.Center,
         modifier = Modifier
             .fillMaxWidth()
             .pressScale(interaction)
             .clip(PillShape)
-            .background(if (enabled) colors.inverseSurface else colors.inverseSurface.copy(alpha = 0.55f))
+            .background(colors.inverseSurface)
             .clickable(
                 interactionSource = interaction,
                 indication = flickRipple(colors.onInverseSurface),
@@ -175,5 +185,7 @@ private fun ShareButton(collecting: Boolean, onClick: () -> Unit) {
             .padding(vertical = 16.dp),
     )
 }
+
+private val StatusMaxWidth = 200.dp
 
 private const val AGE_TICK_MS = 30_000L

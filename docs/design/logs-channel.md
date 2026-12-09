@@ -255,7 +255,7 @@ bundle or an unmasked excerpt never goes into this repository, an issue or a PR.
 Settings → About → Diagnostics (and the Diagnostics button on the connect screen) opens one
 sheet: a title, one line on what it is for, a row for **This phone** and one per paired TV
 (by its own name — this is the person's own screen) saying `Connected`, `Copied <n> h ago`,
-`No copy yet` or `Update this TV's Flick to include its logs`, and one **Share logs** button.
+`No copy yet` or `Update Flick on this TV`, and one **Share logs** button.
 While it collects (at most the 8 s live fetch) the button says so and cannot be pressed again.
 The raw scrolling log and its Copy and Clear buttons are gone.
 

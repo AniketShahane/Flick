@@ -3,6 +3,7 @@ package com.flick.receiver.util
 import android.content.Context
 import android.os.Looper
 import android.os.Process
+import androidx.annotation.VisibleForTesting
 import java.util.Collections
 import java.util.IdentityHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -21,6 +22,12 @@ object CrashRecorder {
     fun install(context: Context) {
         DetailedLog.install(runCatching { context.applicationContext.noBackupFilesDir }.getOrNull())
         if (!installed.compareAndSet(false, true)) return
+        chain()
+    }
+
+    /** Puts the recorder in front of the current default handler, without [install]'s once-only guard. */
+    @VisibleForTesting
+    internal fun chain() {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             try {

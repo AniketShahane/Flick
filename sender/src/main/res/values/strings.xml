@@ -544,14 +544,20 @@
     <string name="diagnostics_phone_ready">Ready</string>
     <string name="diagnostics_tv_connected">Connected</string>
     <string name="diagnostics_tv_copied_now">Copied just now</string>
-    <string name="diagnostics_tv_copied_minutes">Copied %1$d min ago</string>
-    <string name="diagnostics_tv_copied_hours">Copied %1$d h ago</string>
+    <plurals name="diagnostics_tv_copied_minutes">
+        <item quantity="one">Copied %1$d minute ago</item>
+        <item quantity="other">Copied %1$d minutes ago</item>
+    </plurals>
+    <plurals name="diagnostics_tv_copied_hours">
+        <item quantity="one">Copied %1$d hour ago</item>
+        <item quantity="other">Copied %1$d hours ago</item>
+    </plurals>
     <plurals name="diagnostics_tv_copied_days">
         <item quantity="one">Copied %1$d day ago</item>
         <item quantity="other">Copied %1$d days ago</item>
     </plurals>
     <string name="diagnostics_tv_no_copy">No copy yet</string>
-    <string name="diagnostics_tv_too_old">Update this TV\'s Flick to include its logs</string>
+    <string name="diagnostics_tv_too_old">Update Flick on this TV</string>
     <string name="diagnostics_share">Share logs</string>
     <string name="diagnostics_collecting">Collecting…</string>
     <string name="diagnostics_share_chooser">Share Flick logs</string>

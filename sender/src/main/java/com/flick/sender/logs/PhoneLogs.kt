@@ -10,6 +10,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import androidx.annotation.RequiresApi
+import androidx.annotation.VisibleForTesting
 import androidx.core.app.NotificationManagerCompat
 import com.flick.sender.BuildConfig
 import com.flick.sender.NetworkUtils
@@ -32,6 +33,12 @@ internal object PhoneLogs {
         val dir = runCatching { File(context.applicationContext.noBackupFilesDir, DIR) }.getOrNull() ?: return
         val disk = DiskLog(dir)
         FlickLog.persistTo(disk)
+        installCrashRecorder(disk)
+    }
+
+    /** Chains the crash recorder, writing to [disk], in front of the current default handler. */
+    @VisibleForTesting
+    internal fun installCrashRecorder(disk: DiskLog) {
         CrashRecorder.install(
             record = { main, error ->
                 val thread = if (main) "main" else "other"

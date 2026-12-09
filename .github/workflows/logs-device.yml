@@ -1,0 +1,131 @@
+name: Logs on device
+
+# The parts of the log bundle (docs/design/logs-channel.md) that unit tests replace with fakes:
+# logcat read without READ_LOGS, exit history, the crash handler writing to storage, the device
+# reports built from a real Context, and the FileProvider grant another uid reads through.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'sender/src/main/java/com/flick/sender/logs/**'
+      - 'receiver/src/main/java/com/flick/receiver/logs/**'
+      - 'sender/src/main/java/com/flick/sender/util/FlickLog.kt'
+      - 'sender/src/main/java/com/flick/sender/util/IncidentJournal.kt'
+      - 'receiver/src/main/java/com/flick/receiver/util/FlickLog.kt'
+      - 'receiver/src/main/java/com/flick/receiver/util/IncidentJournal.kt'
+      - 'receiver/src/main/java/com/flick/receiver/util/DetailedLog.kt'
+      - 'receiver/src/main/java/com/flick/receiver/util/CrashRecorder.kt'
+      - 'sender/src/main/res/xml/logs_paths.xml'
+      - 'sender/src/androidTest/java/com/flick/sender/logs/**'
+      - 'receiver/src/androidTest/java/com/flick/receiver/logs/**'
+      - '.github/workflows/logs-device.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: logs-device-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  emulator:
+    name: ${{ matrix.module == 'sender' && 'Phone' || 'TV' }} logs on API ${{ matrix.api }} (${{ matrix.image }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # The receiver requires android.software.leanback; this leg only answers whether a phone
+    # image installs and runs it anyway, so it must not fail the run.
+    continue-on-error: ${{ matrix.probe == true }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { module: sender, api: 30, image: google_apis, abi: x86_64, device: pixel_6, tests: 6 }
+          - { module: sender, api: 34, image: google_apis, abi: x86_64, device: pixel_6, tests: 6 }
+          - { module: sender, api: 36, image: google_apis, abi: x86_64, device: pixel_6, tests: 6 }
+          # No x86_64 Android TV image is published for API 34.
+          - { module: receiver, api: 34, image: android-tv, abi: x86, device: tv_1080p, tests: 4 }
+          - { module: receiver, api: 36, image: android-tv, abi: x86_64, device: tv_1080p, tests: 4 }
+          - { module: receiver, api: 34, image: google_apis, abi: x86_64, device: pixel_6, tests: 4, probe: true }
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+
+      - name: Give Gradle a larger heap
+        run: |
+          mkdir -p ~/.gradle
+          echo 'org.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8' >> ~/.gradle/gradle.properties
+
+      # Runners expose /dev/kvm to root only; the emulator is unusably slow without it.
+      - name: Let the emulator use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Build the app and its device tests
+        run: ./gradlew :${{ matrix.module }}:assembleDebug :${{ matrix.module }}:assembleDebugAndroidTest --stacktrace
+
+      - name: Start an emulator
+        timeout-minutes: 20
+        run: |
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          IMAGE="system-images;android-${{ matrix.api }};${{ matrix.image }};${{ matrix.abi }}"
+          echo "$SDK/platform-tools" >> "$GITHUB_PATH"
+          export PATH="$SDK/platform-tools:$PATH"
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" "emulator" "platform-tools" "$IMAGE" > /dev/null || true
+          "$SDK/emulator/emulator" -accel-check
+          # avdmanager and the emulator disagree about where AVDs live unless both are told.
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$SDK/cmdline-tools/latest/bin/avdmanager" create avd -n flick -k "$IMAGE" -d ${{ matrix.device }} --force
+          "$SDK/emulator/emulator" -list-avds
+          nohup "$SDK/emulator/emulator" -avd flick -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics \
+            -gpu swiftshader_indirect -camera-back none -camera-front none > emulator.log 2>&1 &
+          EMULATOR=$!
+          # An emulator that died leaves adb waiting for ever, so the wait watches the process too.
+          for i in $(seq 1 200); do
+            if ! kill -0 "$EMULATOR" 2>/dev/null; then echo "The emulator exited."; tail -n 60 emulator.log; exit 1; fi
+            if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then break; fi
+            sleep 3
+          done
+          [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] || { echo "The emulator never finished booting."; tail -n 60 emulator.log; exit 1; }
+          adb shell input keyevent 82
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
+          adb shell getprop ro.build.fingerprint
+          adb shell pm list features | grep -E "leanback|television" || echo "no TV features"
+
+      - name: Run the logs device tests
+        run: |
+          MODULE=${{ matrix.module }}
+          adb install -r -t "$MODULE/build/outputs/apk/debug/$MODULE-debug.apk"
+          adb install -r -t "$MODULE/build/outputs/apk/androidTest/debug/$MODULE-debug-androidTest.apk"
+          adb logcat -c
+          adb shell am instrument -w -e class com.flick.$MODULE.logs.LogsDeviceTest \
+            com.flick.$MODULE.test/androidx.test.runner.AndroidJUnitRunner | tee instrument.log
+          adb logcat -d > logcat.txt
+          echo "::group::Flick lines from the device log"
+          grep -E "FlickLogsProbe|FlickLogsTest|FlickPhone|FlickTV|FlickJournal|AndroidRuntime|TestRunner" logcat.txt | tail -n 400 || true
+          echo "::endgroup::"
+          echo "Which logcat command an app without READ_LOGS could run:"
+          grep "FlickLogsProbe" logcat.txt || echo "no FlickLogsProbe line"
+          {
+            echo "### ${MODULE} on API ${{ matrix.api }} (${{ matrix.image }})"
+            echo '```'
+            grep "FlickLogsProbe" logcat.txt | sed -E 's/^.*FlickLogsProbe[^:]*: //' || echo "no FlickLogsProbe line"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          grep -q "^OK (${{ matrix.tests }} tests)" instrument.log
+
+      - name: Emulator log, if it failed
+        if: failure()
+        run: tail -n 60 emulator.log || true

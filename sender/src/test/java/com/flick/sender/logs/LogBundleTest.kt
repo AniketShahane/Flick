@@ -100,7 +100,7 @@ class LogBundleTest {
         assertEquals(CopyAge.JustNow, CopyAge.of(59_999))
         assertEquals(CopyAge.Minutes(1), CopyAge.of(60_000))
         assertEquals(CopyAge.Hours(1), CopyAge.of(hour))
-        assertEquals(CopyAge.Hours(47), CopyAge.of(48 * hour - 1))
-        assertEquals(CopyAge.Days(2), CopyAge.of(48 * hour))
+        assertEquals(CopyAge.Hours(23), CopyAge.of(24 * hour - 1))
+        assertEquals(CopyAge.Days(1), CopyAge.of(24 * hour))
     }
 }

@@ -11,6 +11,7 @@ import android.os.StatFs
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.Display
+import androidx.annotation.VisibleForTesting
 import com.flick.receiver.BuildConfig
 import com.flick.receiver.summon.OpenForCastsStore
 import com.flick.receiver.util.DetailedLog
@@ -135,13 +136,20 @@ internal object OwnLogcat {
     private val BUFFERS = listOf("-b", "main", "-b", "system", "-b", "crash")
     private val FILTER = listOf("FlickPhone:S", "FlickTV:S", "FlickJournal:S", "*:W")
 
-    private class Attempt(val exit: Int?, val text: String)
+    @VisibleForTesting
+    internal val PRIMARY = BASE + BUFFERS + FILTER
+
+    @VisibleForTesting
+    internal val FALLBACK = BASE + FILTER
+
+    @VisibleForTesting
+    internal class Attempt(val exit: Int?, val text: String)
 
     fun read(): ReportSection {
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(BUDGET_MS)
-        var attempt = run(BASE + BUFFERS + FILTER, deadline)
+        var attempt = run(PRIMARY, deadline)
         if (attempt != null && attempt.exit != null && attempt.exit != 0 && remainingMs(deadline) > 0) {
-            attempt = run(BASE + FILTER, deadline)
+            attempt = run(FALLBACK, deadline)
         }
         return when {
             attempt == null -> ReportSection("system", emptyList(), unavailable = "logcat did not start")
@@ -153,7 +161,8 @@ internal object OwnLogcat {
     }
 
     /** Null when the process could not be started; [Attempt.exit] null when it ran past [deadline]. */
-    private fun run(command: List<String>, deadline: Long): Attempt? {
+    @VisibleForTesting
+    internal fun run(command: List<String>, deadline: Long): Attempt? {
         val process = runCatching { ProcessBuilder(command).redirectErrorStream(true).start() }.getOrNull() ?: return null
         val sink = NewestBytes(MAX_BYTES)
         val reader = thread(isDaemon = true, name = "flick-logcat") {
