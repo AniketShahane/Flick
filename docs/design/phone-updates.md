@@ -51,7 +51,10 @@ the signature again.
 ## 3. The release workflow
 
 `.github/workflows/release.yml` runs after the **Build** workflow succeeds for a push to `main`,
-or by hand on `main`. One release runs at a time (`concurrency: release`). It:
+or by hand on `main`. **Build** is green only when both apps assemble, the unit tests pass and
+its emulator job has started both release builds (`scripts/release-smoke.sh`: the TV app binds
+its control server and answers a `negotiate` over a WebSocket; the phone app starts and stays
+up), so a minified build that cannot start is never published. One release runs at a time (`concurrency: release`). It:
 
 1. Stops with a notice, green, when the secret `FLICK_RELEASE_KEYSTORE_B64` is empty.
 2. Checks out the built commit with full history, and stops with a notice when `build-<code>`

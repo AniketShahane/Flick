@@ -2115,7 +2115,8 @@ self-update".
   (`REQUEST_INSTALL_PACKAGES`, `UPDATE_PACKAGES_WITHOUT_USER_ACTION`,
   `SelfUpdateInstallReceiver`, `SelfUpdateJobService`). `BuildConfig.UPDATE_REPO` comes from
   `-Pflick.updateRepo` (default `AniketShahane/Flick`).
-- **Publishing.** `.github/workflows/release.yml` after a green **Build** push to `main`:
+- **Publishing.** `.github/workflows/release.yml` after a green **Build** push to `main`
+  (which includes starting both release builds on an emulator, `scripts/release-smoke.sh`):
   wrapper validation, `:sender:assembleRelease` signed with the upload key from the `release`
   environment, signer pinned by `FLICK_RELEASE_SIGNER_SHA256` (checked by `apksigner` in its
   default pass and with `--max-sdk-version 27`), TDLS and carried-TV-build checks, then release
