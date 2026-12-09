@@ -1,0 +1,63 @@
+package com.flick.sender.logs
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/**
+ * Contract §6's refresh: 20 s after each control-v2 authentication, fetch that TV's logs if
+ * its copy is old enough. Main-confined.
+ */
+internal class TvLogRefresh(
+    private val scope: CoroutineScope,
+    private val clock: () -> Long,
+    private val host: Host,
+) {
+    interface Host {
+        fun castStarting(): Boolean
+
+        /** When [tvId]'s copy was taken, or null when there is none. */
+        suspend fun copiedAtMs(tvId: String): Long?
+
+        /** One fetch; its outcome is the host's to record. Never retried here. */
+        suspend fun fetch(tvId: String)
+    }
+
+    // A process start counts as a drop: control v2 cannot have stayed up across it.
+    private var lastDropAtMs = clock()
+    private var authenticated: String? = null
+    private var job: Job? = null
+
+    /** Every change of control v2; [tvId] is the authenticated TV, null when control v2 is not authenticated. */
+    fun onControl(tvId: String?) {
+        if (tvId == authenticated) return
+        job?.cancel()
+        job = null
+        if (authenticated != null) lastDropAtMs = clock()
+        authenticated = tvId
+        if (tvId == null) return
+        job = scope.launch {
+            delay(AFTER_AUTH_MS)
+            var waits = 0
+            while (host.castStarting() && waits < MAX_CAST_WAITS) {
+                delay(AFTER_AUTH_MS)
+                waits++
+            }
+            if (due(host.copiedAtMs(tvId), clock(), lastDropAtMs)) host.fetch(tvId)
+        }
+    }
+
+    companion object {
+        const val AFTER_AUTH_MS = 20_000L
+        const val MAX_CAST_WAITS = 3
+        const val STALE_MS = 15 * 60_000L
+        const val STALE_AFTER_DROP_MS = 2 * 60_000L
+
+        fun due(copiedAtMs: Long?, nowMs: Long, lastDropAtMs: Long): Boolean {
+            if (copiedAtMs == null) return true
+            val age = nowMs - copiedAtMs
+            return age >= STALE_MS || (age >= STALE_AFTER_DROP_MS && lastDropAtMs > copiedAtMs)
+        }
+    }
+}

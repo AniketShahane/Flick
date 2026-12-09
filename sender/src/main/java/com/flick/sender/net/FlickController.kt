@@ -85,6 +85,8 @@ import com.flick.sender.update.AssetCarriedTvBuild
 import com.flick.sender.selfupdate.SelfUpdateController
 import com.flick.sender.selfupdate.SelfUpdatePhone
 import com.flick.sender.selfupdate.SelfUpdates
+import com.flick.sender.logs.TvLogs
+import com.flick.sender.logs.TvLogsPhone
 import com.flick.sender.update.TvUpdateController
 import com.flick.sender.update.TvUpdateLink
 import com.flick.sender.update.TvUpdatePhone
@@ -4163,6 +4165,36 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
     fun updateTv() = tvUpdate.updateTv()
 
     fun cancelTvUpdate() = tvUpdate.cancel()
+
+    /** Sharing this phone's and the TVs' logs (logs contract §5–9). */
+    internal val tvLogs: TvLogs = TvLogs(
+        context = appContext,
+        scope = scope,
+        phone = object : TvLogsPhone {
+            override fun verifiedEndpoint() = control.authenticatedEndpoint()
+                ?.takeIf { control.connection.value == ConnectionStatus.CONNECTED }
+            override fun pairingKey(endpoint: ControlClient.AuthenticatedEndpoint) =
+                store.get(endpoint.tvId)?.takeIf { !it.needsRepair && it.keyId == endpoint.keyId }?.key
+            override fun castStarting() = castStartInFlight()
+            override fun pairings() = store.all()
+            override fun snapshot() = listOfNotNull(
+                "paired_tvs" to store.all().size,
+                "control" to control.connection.value.name,
+                "casting" to (_castingItem.value != null),
+                "tv_connect" to tvConnectMode.value.stored,
+                selfUpdate?.let { "auto_install_updates" to it.state.value.autoInstall },
+            )
+        },
+        log = { FlickLog.i("logs", it) },
+    )
+
+    init {
+        scope.launch {
+            control.connection.collect { status ->
+                tvLogs.onControl(status == ConnectionStatus.CONNECTED && control.authenticatedEndpoint() != null)
+            }
+        }
+    }
 
     private fun tvWorkBlockedByCast(): Boolean = currentCastId != null || pendingCast != null || castProbeRunning() ||
         reattachCastId != null || reattachJob?.isActive == true || castStartInFlight()

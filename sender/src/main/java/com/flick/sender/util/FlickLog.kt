@@ -2,16 +2,18 @@ package com.flick.sender.util
 
 import android.util.Log
 import com.flick.sender.BuildConfig
+import com.flick.sender.logs.DiskLog
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.security.MessageDigest
 
 /**
- * Phone-side diagnostics channel. Every line is written to logcat under [TAG] and
- * appended to a bounded in-memory ring buffer that the in-app diagnostics sheet
- * renders — the ring is the primary channel, because `adb logcat` is unusable on
- * some OEM builds and the user cannot be asked to attach a cable.
+ * Phone-side diagnostics channel. Every line is written to logcat under [TAG],
+ * appended to a bounded in-memory ring buffer, and written to the detailed log file
+ * that the Diagnostics sheet's shared bundle carries — that file is the primary
+ * channel, because `adb logcat` is unusable on some OEM builds and the user cannot be
+ * asked to attach a cable.
  *
  * Line format is `[area] key=value key=value`, with the `area` vocabulary shared
  * byte-for-byte with the receiver's FlickLog: `bind`, `lan`, `nsd`, `ws`, `auth`,
@@ -36,7 +38,8 @@ import java.security.MessageDigest
  * user-facing copy, and is a deliberate recorded exception to the strings.xml
  * rule. The diagnostics UI chrome around it does live in strings.xml.
  *
- * The ring buffer is memory only and is never persisted to disk.
+ * The ring buffer is memory only. Once [persistTo] has run, every recorded line is also
+ * written to the detailed log on disk (logs contract §2.2), which the shared log bundle reads.
  */
 object FlickLog {
 
@@ -49,6 +52,8 @@ object FlickLog {
 
     private val lock = Any()
     private val ring = ArrayDeque<Entry>()
+
+    @Volatile private var disk: DiskLog? = null
 
     private val _entries = MutableStateFlow<List<Entry>>(emptyList())
 
@@ -87,6 +92,20 @@ object FlickLog {
         record('E', area, message)
     }
 
+    /**
+     * Starts writing lines to [log]; the ring's lines so far go first, so nothing recorded
+     * before the application started persisting is missing from the file.
+     */
+    internal fun persistTo(log: DiskLog) {
+        synchronized(lock) {
+            if (disk != null) return
+            log.appendAll(ring.map { DiskLog.line(it.timestampMs, it.level, it.area, it.message) }, urgent = false)
+            disk = log
+        }
+    }
+
+    internal fun diskLog(): DiskLog? = disk
+
     /** Oldest-first snapshot of the ring. */
     fun recent(): List<Entry> = _entries.value
 
@@ -123,7 +142,9 @@ object FlickLog {
 
     private fun record(level: Char, area: String, message: String) {
         synchronized(lock) {
-            ring.addLast(Entry(System.currentTimeMillis(), level, area, message))
+            val entry = Entry(System.currentTimeMillis(), level, area, message)
+            ring.addLast(entry)
+            disk?.append(DiskLog.line(entry.timestampMs, level, area, message), urgent = level == 'W' || level == 'E')
             while (ring.size > CAPACITY) ring.removeFirst()
             _entries.value = ring.toList()
             _revision.value = _revision.value + 1L

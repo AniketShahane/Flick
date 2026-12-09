@@ -79,6 +79,16 @@ object IncidentJournal {
         out.flush()
     }
 
+    /** Every stored line, oldest first; null when the writer is busy past [timeoutMs]. */
+    fun lines(timeoutMs: Long): List<String>? = runCatching {
+        writer.submit(Callable { file?.let { storedLines(it) }.orEmpty() }).get(timeoutMs, TimeUnit.MILLISECONDS)
+    }.getOrNull()
+
+    /** Waits at most [timeoutMs] for the lines already recorded to reach the file. */
+    fun awaitWrites(timeoutMs: Long): Boolean = runCatching {
+        writer.submit(Callable { true }).get(timeoutMs, TimeUnit.MILLISECONDS)
+    }.getOrElse { false }
+
     private fun submit(work: () -> Unit) {
         runCatching { writer.execute { runCatching(work) } }
     }

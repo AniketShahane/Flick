@@ -90,6 +90,8 @@ import com.flick.receiver.library.SocketKnockTransport
 import com.flick.receiver.library.TvDoorbell
 import com.flick.receiver.library.TvLibrary
 import com.flick.receiver.library.decodeLibraryThumbnail
+import com.flick.receiver.logs.LogsServer
+import com.flick.receiver.logs.ReceiverLogsHost
 import com.flick.receiver.net.ControlPortStore
 import com.flick.receiver.net.ControlServer
 import com.flick.receiver.net.DirectLinkReset
@@ -522,8 +524,18 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
             )
         }
     }
+    val logsServer = remember {
+        LogsServer(
+            tvId = { pairing.tvId },
+            findKey = { tvId, keyId -> pairing.findKey(tvId, keyId)?.key },
+            host = ReceiverLogsHost(context) { pairing.snapshot.value.pairedCount },
+            clock = { android.os.SystemClock.elapsedRealtime() },
+        )
+    }
     val server = remember {
-        ControlServer(pairing, session, { playbackFlow.value }, library = libraryServer, update = updateServer) { peer, trigger, stillQuiet ->
+        ControlServer(
+            pairing, session, { playbackFlow.value }, library = libraryServer, update = updateServer, logs = logsServer,
+        ) { peer, trigger, stillQuiet ->
             DirectLinkReset.watch(context, peer, trigger, stillQuiet)
         }.also(controlServerRef::set)
     }
@@ -1924,6 +1936,7 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
                                                         if (forgotten) {
                                                             libraryServer.forget(keyId)
                                                             updateServer?.forget(keyId)
+                                                            logsServer.forget(keyId)
                                                         }
                                                         if (forgotten && pairing.pairedCount() == 0) leaveSettings()
                                                         forgotten
@@ -1957,6 +1970,7 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
                                                         if (server.forgetAllPairings()) {
                                                             libraryServer.forgetAll()
                                                             updateServer?.forgetAll()
+                                                            logsServer.forgetAll()
                                                             leaveSettings()
                                                         }
                                                     },

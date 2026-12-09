@@ -851,6 +851,7 @@ fun FlickApp(
                                         onDismiss = { overlayGone(Overlay.QUALITY) },
                                     )
                                     Overlay.DIAGNOSTICS -> DiagnosticsSheet(
+                                        controller = controller,
                                         visible = activeOverlay == Overlay.DIAGNOSTICS,
                                         onLeaving = { overlayLeaving(Overlay.DIAGNOSTICS) },
                                         onDismiss = { overlayGone(Overlay.DIAGNOSTICS) },

@@ -9,6 +9,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import com.flick.receiver.net.NsdAdvertiser
 import com.flick.receiver.ui.theme.warmBundledTypefaces
 import com.flick.receiver.update.UpdateFiles
+import com.flick.receiver.util.CrashRecorder
 import com.flick.receiver.util.FlickLog
 import com.flick.receiver.util.IncidentJournal
 import com.flick.receiver.util.LocalWindowEntrance
@@ -47,6 +48,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         IncidentJournal.install(this)
+        CrashRecorder.install(this)
         UpdateFiles.sweepOnce(this)
         FlickLog.i(
             "bind",
