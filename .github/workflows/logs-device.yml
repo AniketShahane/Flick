@@ -32,9 +32,6 @@ jobs:
     name: ${{ matrix.module == 'sender' && 'Phone' || 'TV' }} logs on API ${{ matrix.api }} (${{ matrix.image }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    # The receiver requires android.software.leanback; this leg only answers whether a phone
-    # image installs and runs it anyway, so it must not fail the run.
-    continue-on-error: ${{ matrix.probe == true }}
     strategy:
       fail-fast: false
       matrix:
@@ -45,7 +42,8 @@ jobs:
           # No x86_64 Android TV image is published for API 34.
           - { module: receiver, api: 34, image: android-tv, abi: x86, device: tv_1080p, tests: 4 }
           - { module: receiver, api: 36, image: android-tv, abi: x86_64, device: tv_1080p, tests: 4 }
-          - { module: receiver, api: 34, image: google_apis, abi: x86_64, device: pixel_6, tests: 4, probe: true }
+          # PackageManager does not enforce uses-feature at install, so a phone image runs the TV app.
+          - { module: receiver, api: 34, image: google_apis, abi: x86_64, device: pixel_6, tests: 4 }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -87,6 +85,9 @@ jobs:
           mkdir -p "$ANDROID_AVD_HOME"
           echo no | "$SDK/cmdline-tools/latest/bin/avdmanager" create avd -n flick -k "$IMAGE" -d ${{ matrix.device }} --force
           "$SDK/emulator/emulator" -list-avds
+          # A user-build image (android-tv on API 34) trusts only the host key the emulator hands it
+          # at boot, and the emulator hands none unless adb has already made ~/.android/adbkey.
+          adb start-server
           nohup "$SDK/emulator/emulator" -avd flick -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics \
             -gpu swiftshader_indirect -camera-back none -camera-front none > emulator.log 2>&1 &
           EMULATOR=$!
