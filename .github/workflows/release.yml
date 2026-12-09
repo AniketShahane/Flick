@@ -112,17 +112,26 @@ jobs:
           chmod 600 "$keystore"
           echo "FLICK_UPLOAD_STORE_FILE=$keystore" >> "$GITHUB_ENV"
 
-      # :sender:assembleRelease also builds the release TV APK and carries it. The API keys are
-      # forced empty: GitHub builds never contain them (phone-updates.md §7).
+      # :sender:assembleRelease also builds the release TV APK and carries it. The API keys and
+      # support links are the release environment's when the owner put them there, and empty
+      # otherwise: such a build relies on a key an earlier build stored (phone-updates.md §7).
       - name: Build the release apps
         if: steps.gate.outputs.enabled == 'true' && steps.version.outputs.skip == 'false'
         env:
           FLICK_UPLOAD_STORE_PASSWORD: ${{ secrets.FLICK_RELEASE_STORE_PASSWORD }}
           FLICK_UPLOAD_KEY_ALIAS: ${{ secrets.FLICK_RELEASE_KEY_ALIAS }}
           FLICK_UPLOAD_KEY_PASSWORD: ${{ secrets.FLICK_RELEASE_KEY_PASSWORD }}
-          TMDB_API_KEY: ""
-          OPENSUBTITLES_API_KEY: ""
-        run: ./gradlew :sender:assembleRelease --stacktrace
+          TMDB_API_KEY: ${{ secrets.FLICK_TMDB_API_KEY }}
+          OPENSUBTITLES_API_KEY: ${{ secrets.FLICK_OPENSUBTITLES_API_KEY }}
+          FLICK_SUPPORT_STRIPE_3_URL: ${{ secrets.FLICK_SUPPORT_STRIPE_3_URL }}
+          FLICK_SUPPORT_STRIPE_8_URL: ${{ secrets.FLICK_SUPPORT_STRIPE_8_URL }}
+          FLICK_SUPPORT_STRIPE_15_URL: ${{ secrets.FLICK_SUPPORT_STRIPE_15_URL }}
+        run: |
+          # Presence only: a keyless release looks like any other until its posters are missing.
+          for name in TMDB_API_KEY OPENSUBTITLES_API_KEY FLICK_SUPPORT_STRIPE_3_URL; do
+            if [ -z "${!name}" ]; then echo "::notice title=Keyless release::$name is not set in the release environment, so this build carries none."; fi
+          done
+          ./gradlew :sender:assembleRelease --stacktrace
 
       - name: Verify the APKs
         id: verify
