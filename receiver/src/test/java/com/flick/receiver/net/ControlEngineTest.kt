@@ -13,6 +13,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
@@ -106,7 +107,7 @@ class ControlEngineTest {
 
     @Test fun anOversizeFrameClosesTheSocket() {
         val received = LinkedBlockingQueue<Int>()
-        val port = serve { webSocket("/control") { for (frame in incoming) received.put((frame as Frame.Text).readText().length) } }
+        val port = serve { tvSocket("/control") { for (frame in incoming) received.put((frame as Frame.Text).readText().length) } }
         val phone = open(port, "/control")
         val out = phone.getOutputStream()
 
@@ -120,6 +121,26 @@ class ControlEngineTest {
         assertEquals(CloseReason.Codes.TOO_BIG.code.toInt(), close?.closeCode())
         assertNull("the socket outlived its oversize frame", readFrame(input))
         assertNull("an oversize frame reached the handler", received.poll(200, TimeUnit.MILLISECONDS))
+    }
+
+    @Test fun anOversizeFramesCloseWaitsBehindAWriteInFlight() {
+        val phone = refusedMidWrite(maskedFrame(OP_TEXT, ByteArray(CONTROL_MAX_FRAME_BYTES + 1) { 'b'.code.toByte() })).first
+        assertAnsweredBehindTheWrite(phone, CloseReason.Codes.TOO_BIG)
+    }
+
+    @Test fun aProtocolViolationsCloseWaitsBehindAWriteInFlight() {
+        val phone = refusedMidWrite(maskedFrame(OP_RESERVED, ByteArray(0))).first
+        assertAnsweredBehindTheWrite(phone, CloseReason.Codes.PROTOCOL_ERROR)
+    }
+
+    @Test fun aRefusedFrameIsNotWaitedOnPastItsBound() {
+        val sentAt = System.nanoTime()
+        val (phone, ended) = refusedMidWrite(maskedFrame(OP_TEXT, ByteArray(CONTROL_MAX_FRAME_BYTES + 1) { 'b'.code.toByte() }))
+        // The phone never reads, so the close can never be written.
+        assertTrue("the session outlived its bound", ended.await(WAIT_S, TimeUnit.SECONDS))
+        val heldMs = (System.nanoTime() - sentAt) / 1_000_000L
+        assertTrue("the session ended after $heldMs ms, before its bound", heldMs >= REFUSAL_CLOSE_MS)
+        assertNull("a cancelled socket still delivered a whole frame", runCatching { readFrame(phone.getInputStream()) }.getOrNull())
     }
 
     @Test fun theEngineAnswersPings() {
@@ -424,6 +445,41 @@ class ControlEngineTest {
         throw AssertionError("timed out waiting for the server")
     }
 
+    /**
+     * A phone that sent [refused] while the TV's writer was parked inside one frame for it, and
+     * the latch its session releases on ending. Ktor's close for [refused] is then queued behind
+     * a write that cannot finish until the phone reads, which is the order a failed handler's
+     * cancel used to win.
+     */
+    private fun refusedMidWrite(refused: ByteArray): Pair<Socket, CountDownLatch> {
+        val ended = CountDownLatch(1)
+        val port = serve {
+            tvSocket("/control") {
+                coroutineContext.job.invokeOnCompletion { ended.countDown() }
+                launch { send(Frame.Binary(true, ByteArray(PARKING_FRAME_BYTES))) }
+                for (frame in incoming) Unit
+            }
+        }
+        val phone = open(port, "/control")
+        // The frame's first bytes: the writer has taken it and nothing is queued behind it.
+        waitFor { phone.getInputStream().available().takeIf { it > 0 } }
+        phone.getOutputStream().write(refused)
+        return phone to ended
+    }
+
+    private fun assertAnsweredBehindTheWrite(phone: Socket, code: CloseReason.Codes) {
+        // Long enough for a cancel to have landed on the parked writer, were one coming.
+        Thread.sleep(SAMPLE_MS)
+        val input = phone.getInputStream()
+        val parked = readFrame(input)
+        assertEquals(OP_BINARY, parked?.opcode)
+        assertEquals(PARKING_FRAME_BYTES, parked?.payload?.size)
+        val close = readFrame(input)
+        assertEquals(OP_CLOSE, close?.opcode)
+        assertEquals(code.code.toInt(), close?.closeCode())
+        assertNull("the socket outlived its refused frame", readFrame(input))
+    }
+
     /** What ControlServer.stopLocked does: hand the lease its close, wait for the answer, then stop. */
     private suspend fun handOffAndStop(live: DefaultWebSocketServerSession, ended: Job) {
         val closing = live.launch { runCatching { live.close(CloseReason(CloseReason.Codes.GOING_AWAY, "closed")) } }
@@ -459,6 +515,10 @@ class ControlEngineTest {
     private companion object {
         const val LOOPBACK = "127.0.0.1"
         const val OP_TEXT = 0x1
+        const val OP_BINARY = 0x2
+
+        /** Reserved by RFC 6455 for a data frame no extension here defines. */
+        const val OP_RESERVED = 0x3
         const val OP_CLOSE = 0x8
         const val OP_PING = 0x9
         const val OP_PONG = 0xA
@@ -476,6 +536,9 @@ class ControlEngineTest {
 
         /** About 100 MB of 1 KB frames: taking all of it cannot be mistaken for buffering. */
         const val FLOOD_FRAMES = 100_000L
+
+        /** One frame far above any pair of loopback socket buffers, so its writer parks inside it. */
+        const val PARKING_FRAME_BYTES = 16 * 1024 * 1024
 
         /** Far above any pair of loopback socket buffers plus two queues of eight, far below the flood. */
         const val SPILL_BYTES = 32L * 1024 * 1024
