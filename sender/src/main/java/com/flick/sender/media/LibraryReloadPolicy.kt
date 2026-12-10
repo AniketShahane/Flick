@@ -25,6 +25,15 @@ internal object LibraryReloadPolicy {
      */
     fun resumeReadRedundant(inFlightAccess: MediaAccess?, access: MediaAccess): Boolean =
         inFlightAccess != null && inFlightAccess == access && access != MediaAccess.NONE
+
+    /**
+     * Whether a re-read should run the art walk. A changed library always does. An unchanged
+     * one does only when the last walk did not settle: cancelled ([retryAtMs] 0, so at once),
+     * or ended with a lookup or an image unfetched, and then no sooner than [retryAtMs], the
+     * end of the lookups' own back-off. Never while a walk is still [walking].
+     */
+    fun artWalkDue(changed: Boolean, settled: Boolean, walking: Boolean, retryAtMs: Long, nowMs: Long): Boolean =
+        changed || (!settled && !walking && nowMs >= retryAtMs)
 }
 
 internal data class PublishedRead<T>(val items: List<T>, val complete: Boolean)

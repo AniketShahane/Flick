@@ -355,7 +355,10 @@ GPU work per frame was over the 8.3 ms budget, so the costly effects are bounded
   Photos Access can change while the app is away), but `LibraryReloadPolicy.worthPublishing`
   publishes a read, and re-walks the film art for it, only when its rows (compared whole, so a
   rename counts) or its completeness verdict differ from the last published read; an art walk
-  that an earlier read left unfinished still re-runs on an unchanged one. The resume right behind
+  that an earlier read left unfinished still re-runs on an unchanged one: at once when it was
+  cancelled, and ten minutes on (the lookups' own back-off) when it ended with a lookup or an
+  image failed, which nothing else fetches for a title nobody scrolls to
+  (`LibraryReloadPolicy.artWalkDue`). The resume right behind
   `onCreate` skips its read only while the creation-time read for the same access is still in
   flight (`resumeReadRedundant`); any other read in flight never stands in for it. `VideoNames.parse`
   is memoised (an access-ordered LRU of 2,048 names, synchronised), since the library walk, the
@@ -1670,7 +1673,7 @@ A paused cast held the phone's CPU awake for up to six hours after its last serv
 
 - **When it rests.** `RestPolicy.rests`: the TV's `state` reports have been `paused` in an unbroken run, the newest of them is no older than `PAUSED_REPORT_FRESH_MS` (30 s, three resting frames — anything quieter is a feed in trouble, which a sleeping phone would notice late), and `REST_AFTER_MS` (15 min) have passed since the later of the pause's start and the last activity: a non-`ping` command, a served video byte, a TV library request or the cast's start. `ended` never rests: a finished film has its own ten-minute end, judged on frames this phone must stay awake to receive. `CastServerService` asks on every 1 Hz sampler tick that served nothing, under its lock guard, and journals `locks_rest paused_ms=…` (`[cast] locks rest pausedMs=…`).
 - **What wakes it.** The first sign the phone is needed takes both locks back, with the usual renewal, and journals `locks_wake reason=<reason>` (`[cast] locks wake reason=…`): `serving` (a byte served), `tv_phase` (a `state` frame with any phase but `paused`), `command` (any non-`ping` send the phone *attempted*, delivered or not), `library` (a TV library request that needs an answer), `link` (an echo miss or an overdue ping), `control_lost` (the control socket closed or dropped; it also forgets the pause, so the reports before it say nothing after it), `tv_quiet` (the watchdog below) and `cast_ended` (the cast released its locks while resting). The wake re-takes the locks off the control socket's thread, since the lock guard can be held for seconds by a relisten.
-- **The rest watchdog.** The phone's own timers do not run while it sleeps, and the TV holds an orphaned paused cast only ten minutes, so a broken path or a TV whose end of the socket died must be noticed well inside that. While resting, `RestWatchdogReceiver` holds one inexact `setAndAllowWhileIdle(ELAPSED_REALTIME_WAKEUP)` alarm `TV_QUIET_AFTER_MS` (30 s, three missed resting frames) ahead, re-armed through the same immutable `PendingIntent` by every TV frame that keeps the cast resting, so in a healthy rest the ten-second frames keep pushing it back and it never fires. When the frames stop it fires, holds a 10 s partial wake lock, and the locks come back with `reason=tv_quiet`, so the link watches can repair or reconnect inside the TV's hold. It is inexact because the app holds no exact-alarm permission: AOSP delivers an inexact one-shot within 0.75× its delay after the trigger (about 30–53 s here), though the documentation promises only "within one hour". A wake keeps the cast awake for at least the fifteen minutes before the next rest, longer than Doze's allow-while-idle spacing (about nine minutes), so that quota cannot hold back the next rest's alarm. The receiver is not exported, never starts the service, and in a recreated process does nothing; an alarm that outlives its rest wakes nothing and does not push the next rest back.
+- **The rest watchdog.** The phone's own timers do not run while it sleeps, and the TV holds an orphaned paused cast only ten minutes, so a broken path or a TV whose end of the socket died must be noticed well inside that. While resting, `RestWatchdogReceiver` holds one inexact `setAndAllowWhileIdle(ELAPSED_REALTIME_WAKEUP)` alarm `TV_QUIET_AFTER_MS` (30 s, three missed resting frames) ahead, re-armed through the same immutable `PendingIntent` by every TV frame that keeps the cast resting, so in a healthy rest the ten-second frames keep pushing it back and it never fires. Pushes are at least 5 s apart (`RestPolicy.WATCHDOG_PUSH_SPACING_MS`): a TV from before the resting rule sends a paused frame every second, and one alarm set per frame was a system call a second for the whole pause. When the frames stop it fires, holds a 10 s partial wake lock, and the locks come back with `reason=tv_quiet`, so the link watches can repair or reconnect inside the TV's hold. It is inexact because the app holds no exact-alarm permission: AOSP delivers an inexact one-shot within 0.75× its delay after the trigger (about 30–53 s here), though the documentation promises only "within one hour". A wake keeps the cast awake for at least the fifteen minutes before the next rest, longer than Doze's allow-while-idle spacing (about nine minutes), so that quota cannot hold back the next rest's alarm. The receiver is not exported, never starts the service, and in a recreated process does nothing; an alarm that outlives its rest wakes nothing and does not push the next rest back.
 - **What it costs.** Nothing while the film plays: a cast that serves bytes or receives commands never rests. A resting phone answers its next command after a lock re-acquire and, if the freshest frame is older than 2 s, one ping round trip. The capacity monitor drops the first throughput reading after a sleep (see [Link capacity](#link-capacity)).
 
 ### A finished film ends its cast
@@ -2112,7 +2115,8 @@ self-update".
   (`REQUEST_INSTALL_PACKAGES`, `UPDATE_PACKAGES_WITHOUT_USER_ACTION`,
   `SelfUpdateInstallReceiver`, `SelfUpdateJobService`). `BuildConfig.UPDATE_REPO` comes from
   `-Pflick.updateRepo` (default `AniketShahane/Flick`).
-- **Publishing.** `.github/workflows/release.yml` after a green **Build** push to `main`:
+- **Publishing.** `.github/workflows/release.yml` after a green **Build** push to `main`
+  (which includes starting both release builds on an emulator, `scripts/release-smoke.sh`):
   wrapper validation, `:sender:assembleRelease` signed with the upload key from the `release`
   environment, signer pinned by `FLICK_RELEASE_SIGNER_SHA256` (checked by `apksigner` in its
   default pass and with `--max-sdk-version 27`), TDLS and carried-TV-build checks, then release
@@ -2161,8 +2165,13 @@ self-update".
   `BuildConfig` key that differs from the stored one is written to `flick_api_keys`; reads
   prefer the build's key and fall back to the stored one. The write is a `commit()`, made only
   when a key changed. `FilmPosters`, `FilmDetailsStore`,
-  `TvSeasons` and `OpenSubtitlesKeyStore` read through it. Install the first self-updating
-  build from the Mac once so the keys are stored.
+  `TvSeasons` and `OpenSubtitlesKeyStore` read through it. A phone with no stored key needs one
+  keyed build: a GitHub build when the `release` environment holds the keys (phone-updates.md
+  §7), else one from the Mac. Where each key came from is logged at every process start,
+  `[keys] tmdb=<bundled|stored|none> opensubtitles=<…>` at info level (release builds drop
+  debug lines) and as `tmdb_key` / `subtitles_key` on the journal's `process_start`; never the
+  key. With no TMDB key, Settings › Library shows Film posters as off with the reason instead of
+  hiding the row, and the build prints `Flick phone build: TMDB key absent` when it configures.
 - **Logs.** Area `selfupdate`: trigger, version codes, sizes, fixed problem names, exception
   class names, install status codes.
 

@@ -172,6 +172,15 @@ fun PhoneSettingsScreen(
             }
             if (FilmPosters.available) {
                 row("posters") { FilmPostersSection(enabled = filmPosters, onSelect = controller::selectFilmPosters) }
+            } else {
+                // Said, not hidden: a build with no key and none stored draws no art anywhere,
+                // and a missing row gave no hint why.
+                row("posters") {
+                    SettingsNoteRow(
+                        title = stringResource(R.string.settings_film_posters_title),
+                        summary = stringResource(R.string.settings_film_posters_no_key),
+                    )
+                }
             }
         }
         SettingsGroup(title = stringResource(R.string.settings_group_tv)) {

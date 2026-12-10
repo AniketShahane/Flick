@@ -51,7 +51,10 @@ the signature again.
 ## 3. The release workflow
 
 `.github/workflows/release.yml` runs after the **Build** workflow succeeds for a push to `main`,
-or by hand on `main`. One release runs at a time (`concurrency: release`). It:
+or by hand on `main`. **Build** is green only when both apps assemble, the unit tests pass and
+its emulator job has started both release builds (`scripts/release-smoke.sh`: the TV app binds
+its control server and answers a `negotiate` over a WebSocket; the phone app starts and stays
+up), so a minified build that cannot start is never published. One release runs at a time (`concurrency: release`). It:
 
 1. Stops with a notice, green, when the secret `FLICK_RELEASE_KEYSTORE_B64` is empty.
 2. Checks out the built commit with full history, and stops with a notice when `build-<code>`
@@ -106,7 +109,9 @@ and settings. Find out which key signed the installed builds before adding the s
 
 **Bootstrap.** Install one release build from the Mac that has the API keys in
 `local.properties` (§7) **and** is signed by that same keystore. Every later GitHub build then
-updates it.
+updates it. `local.properties` is per checkout and not in git, so a new git worktree has none:
+a build from one is keyless unless the file is copied in, and the build says which it is
+(`Flick phone build: TMDB key present|absent`).
 
 ## 4. Checking and downloading
 
@@ -201,13 +206,22 @@ of this app are abandoned before a new one is staged.
 
 ## 7. API keys
 
-GitHub builds never contain the TMDB or OpenSubtitles keys, and CI never gets them. `ApiKeys`
-stores a key a build brought (one from the owner's machine) in the private `flick_api_keys`
-preferences, excluded from backup and device transfer, and a keyless build uses the stored one.
-So **the first build with self-update must be installed once from the Mac, with the keys in
-`local.properties` and signed with the keystore the `FLICK_RELEASE_*` secrets hold (§3)**;
-every later GitHub build keeps using them. Since the release never holds a
-key, nothing needs sealing.
+A GitHub build carries the TMDB key, the OpenSubtitles key and the support links only when the
+owner has put them in the `release` environment, beside the signing secrets:
+`FLICK_TMDB_API_KEY`, `FLICK_OPENSUBTITLES_API_KEY` and `FLICK_SUPPORT_STRIPE_3_URL` /
+`_8_URL` / `_15_URL`. Pull-request builds never see them, and nothing is committed. They are
+then inside a public APK and can be read out of it, as they can from any app that ships them;
+that is the owner's call, and each one left unset is simply empty.
+
+Without them a GitHub build is keyless. `ApiKeys` stores a key a build brought in the private
+`flick_api_keys` preferences, excluded from backup and device transfer, and a keyless build
+uses the stored one. So a phone on keyless builds needs **one keyed build installed first**
+(§3, Bootstrap), and loses posters, synopses and online subtitles again with its data: an
+uninstall, Clear storage, or a new phone. The support links have no stored copy.
+
+A phone with no key says so: Settings › Library shows Film posters as off with the reason, and
+every process start logs where each key came from (`[keys] tmdb=<bundled|stored|none>
+opensubtitles=<…>`, and on the journal's `process_start`), never the key.
 
 ## 8. The person's view
 

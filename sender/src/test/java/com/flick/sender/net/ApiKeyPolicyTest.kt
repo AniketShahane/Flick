@@ -31,4 +31,11 @@ class ApiKeyPolicyTest {
         assertNull(ApiKeyPolicy.toStore("", "built"))
         assertNull(ApiKeyPolicy.toStore("   ", null))
     }
+
+    @Test fun theSourceNamesWhereTheKeyInUseCameFrom() {
+        assertEquals(ApiKeyOrigin.BUNDLED, ApiKeyPolicy.source("built", "stored"))
+        assertEquals(ApiKeyOrigin.STORED, ApiKeyPolicy.source("  ", "stored"))
+        assertEquals(ApiKeyOrigin.NONE, ApiKeyPolicy.source("", null))
+        assertEquals(ApiKeyOrigin.NONE, ApiKeyPolicy.source("", "  "))
+    }
 }

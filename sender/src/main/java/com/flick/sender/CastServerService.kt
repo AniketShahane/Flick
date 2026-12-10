@@ -24,6 +24,7 @@ import com.flick.sender.media.CastArtwork
 import com.flick.sender.media.castArtwork
 import com.flick.sender.net.CastRestBridge
 import com.flick.sender.net.ControlProtocolV2
+import com.flick.sender.net.RestPolicy
 import com.flick.sender.net.WakeReason
 import com.flick.sender.util.FlickLog
 import com.flick.sender.util.IncidentJournal
@@ -106,6 +107,7 @@ class CastServerService : Service() {
     // an alarm armed behind the cancel.
     private val watchdogGuard = Any()
     private var watchdogArmed = false
+    private var watchdogSetAtMs = 0L
     private val onRestingFrame: () -> Unit = { armRestWatchdog() }
 
     // The throughput sampler. It belongs to the service and not to a screen because the
@@ -631,7 +633,10 @@ class CastServerService : Service() {
     private fun armRestWatchdog() {
         synchronized(watchdogGuard) {
             if (!CastRestBridge.resting.value) return
+            val now = SystemClock.elapsedRealtime()
+            if (watchdogArmed && !RestPolicy.watchdogPushDue(watchdogSetAtMs, now)) return
             if (!RestWatchdogReceiver.arm(this)) return
+            watchdogSetAtMs = now
             if (!watchdogArmed) {
                 watchdogArmed = true
                 FlickLog.i("cast", "rest watchdog armed")
@@ -643,6 +648,7 @@ class CastServerService : Service() {
         synchronized(watchdogGuard) {
             if (!watchdogArmed) return
             watchdogArmed = false
+            watchdogSetAtMs = 0L
             RestWatchdogReceiver.cancel(this)
         }
     }

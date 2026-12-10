@@ -48,6 +48,19 @@ internal object RestPolicy {
     const val TV_QUIET_AFTER_MS = 3L * TV_RESTING_INTERVAL_MS
 
     /**
+     * The least time between two pushes of the rest watchdog. A TV from before the resting
+     * rule still sends a paused frame every second, and one alarm set per frame is a system
+     * call a second for as long as the film sits paused. Half a resting interval: a TV that
+     * rests is pushed back on every frame as before, and the alarm still lands within
+     * [TV_QUIET_AFTER_MS] of the last frame, never later.
+     */
+    const val WATCHDOG_PUSH_SPACING_MS = TV_RESTING_INTERVAL_MS / 2L
+
+    /** Whether a frame at [nowMs] should push back a watchdog last set at [lastSetAtMs] (0: not set). */
+    fun watchdogPushDue(lastSetAtMs: Long, nowMs: Long): Boolean =
+        lastSetAtMs <= 0L || nowMs - lastSetAtMs >= WATCHDOG_PUSH_SPACING_MS
+
+    /**
      * Whether the locks may go at [nowMs]. [pausedSinceMs] is when the TV's reports entered
      * an unbroken run of `paused` (0: not paused), [lastPausedAtMs] the newest of them, and
      * [lastActivityAtMs] the newest phone command, served video byte, library request or
