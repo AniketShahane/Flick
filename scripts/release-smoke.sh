@@ -40,17 +40,20 @@ adb logcat -b crash -c || true
 adb install -r "$tv_apk"
 start "$TV"
 
-# "[bind] started host=<address> port=<port> tier=<tier>", logged at info so a release build keeps it.
+# "[bind] started host=<address> port=<port> tier=<tier>", logged at info so a release build keeps
+# it. The newest one: the TV moves its server when its address changes.
+bound() {
+  adb logcat -d -s FlickTV:I | sed -n 's/.*\[bind\] started host=\([0-9.]*\) port=\([0-9]*\).*/\1 \2/p' | tail -n 1
+}
+
 bind=""
 for _ in $(seq 1 30); do
   if crashed "$TV"; then fail "The TV app crashed while starting."; fi
-  bind=$(adb logcat -d -s FlickTV:I | sed -n 's/.*\[bind\] started host=\([0-9.]*\) port=\([0-9]*\).*/\1 \2/p' | tail -n 1)
+  bind=$(bound)
   [ -n "$bind" ] && break
   sleep 2
 done
 [ -n "$bind" ] || fail "The TV app never bound its control server."
-host=${bind% *}
-port=${bind#* }
 echo "The TV app bound its control server."
 
 # One masked text frame with an all-zero mask, so the payload goes out as written. The TV pins
@@ -63,7 +66,13 @@ length=$(printf '%s' "$negotiate" | wc -c)
 frame_head=$(printf '\\x81\\x%02x\\x00\\x00\\x00\\x00' $((0x80 | length)))
 answer=$(mktemp)
 answered=false
-for _ in 1 2 3; do
+# An emulator brings up a second interface moments after its first, and the TV then rebinds to
+# it, so the binding is read again before every attempt: one read at the start dialled an
+# address the server had already left.
+for _ in 1 2 3 4 5; do
+  bind=$(bound)
+  host=${bind% *}
+  port=${bind#* }
   {
     printf 'GET /control HTTP/1.1\r\nHost: %s:%s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n' "$host" "$port"
     printf 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n'
@@ -72,7 +81,7 @@ for _ in 1 2 3; do
     printf "$frame_head"
     printf '%s' "$negotiate"
     sleep 3
-  } | timeout 30 adb shell -T "toybox nc -w 5 $host $port" > "$answer" 2> /dev/null || true
+  } 2> /dev/null | timeout 30 adb shell -T "toybox nc -w 5 $host $port" > "$answer" 2> /dev/null || true
   if grep -a -q '^HTTP/1.1 101' "$answer" && grep -a -q '"t":"negotiated"' "$answer" && grep -a -q "\"clientNonce\":\"$nonce\"" "$answer"; then
     answered=true
     break
@@ -80,7 +89,7 @@ for _ in 1 2 3; do
   sleep 2
 done
 if [ "$answered" != true ]; then
-  echo "The TV answered:"
+  echo "The TV at $host:$port answered:"
   head -c 600 "$answer" | tr -c '[:print:]\n' '.' || true
   fail "The TV app did not answer a control handshake."
 fi
