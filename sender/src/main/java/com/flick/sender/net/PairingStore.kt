@@ -2,10 +2,13 @@ package com.flick.sender.net
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.flick.sender.logs.TvLogCopies
+import java.io.File
 
 /** Private v2 pairing persistence. All writes use commit so a successful proof is durable before UI advances. */
 class PairingStore(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences("flick_pairings", Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences("flick_pairings", Context.MODE_PRIVATE)
 
     data class Pairing(
         val tvId: String,
@@ -23,6 +26,12 @@ class PairingStore(context: Context) {
     fun verifiedHosts(): List<String> = prefs.all.keys
         .filter { it.startsWith(HOST_PREFIX) }
         .mapNotNull { get(it.removePrefix(HOST_PREFIX))?.takeIf { pairing -> !pairing.needsRepair }?.host }
+
+    /** Every usable pairing record, in tvId order: the order the shared log bundle numbers TVs in. */
+    fun all(): List<Pairing> = prefs.all.keys
+        .filter { it.startsWith(HOST_PREFIX) }
+        .mapNotNull { get(it.removePrefix(HOST_PREFIX)) }
+        .sortedBy { it.tvId }
 
     /**
      * [onChange] runs on the main thread after every write to the pairings. The platform holds
@@ -90,6 +99,8 @@ class PairingStore(context: Context) {
         prefs.edit().putBoolean(tombstone(tvId), true).putBoolean(tombstone(tvId + ":" + pairing.keyId), true)
             .remove(key(tvId)).remove(keyId(tvId)).remove(name(tvId)).remove(host(tvId)).remove(port(tvId)).remove(repair(tvId))
             .also { removeLegacy(it, pairing.host); if (prefs.getString(LAST_TV, null) == tvId) it.remove(LAST_TV) }.commit()
+        // Logs contract §6: a forgotten TV's copy of its logs goes with it.
+        runCatching { TvLogCopies(File(appContext.noBackupFilesDir, TvLogCopies.DIR)).delete(tvId) }
     }
 
     /** Reads the v1 host record only for an exact-host proof migration. */

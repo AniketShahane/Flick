@@ -43,7 +43,9 @@ import java.security.MessageDigest
  * There is deliberately no generic `log(frame: JSONObject)` helper: per-field
  * call sites are what keeps secrets out of the buffer in the first place.
  *
- * The ring buffer is memory-only and is never persisted to disk or backed up.
+ * The ring buffer is memory-only. I, W and E lines (and V and D in debug builds) are
+ * also written to [DetailedLog] under `noBackupFilesDir`, never backed up, for the
+ * logs bundle (`docs/design/logs-channel.md` §2).
  */
 object FlickLog {
 
@@ -128,10 +130,12 @@ object FlickLog {
     private fun line(area: String, message: String) = "[$area] $message"
 
     private fun record(level: Char, area: String, message: String) {
+        val atMs = System.currentTimeMillis()
         synchronized(lock) {
-            ring.addLast(Entry(System.currentTimeMillis(), level, area, message))
+            ring.addLast(Entry(atMs, level, area, message))
             while (ring.size > CAPACITY) ring.removeFirst()
         }
+        if (BuildConfig.DEBUG || (level != 'V' && level != 'D')) DetailedLog.write(atMs, level, area, message)
         _revision.value = _revision.value + 1
     }
 

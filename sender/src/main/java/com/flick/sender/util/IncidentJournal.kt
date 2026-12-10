@@ -82,6 +82,20 @@ object IncidentJournal {
 
     /** Every stored line, oldest first, after whatever is still queued has been written. */
     fun dump(out: PrintWriter) {
+        val lines = lines(DUMP_WAIT_MS)
+        if (lines == null) {
+            out.println("Flick incident journal unavailable")
+            return
+        }
+        out.println("Flick incident journal (${lines.size} lines)")
+        for (line in lines) out.println(line)
+    }
+
+    /**
+     * Every stored line, oldest first, after whatever is still queued has been written; null
+     * when the writer did not answer within [timeoutMs].
+     */
+    fun lines(timeoutMs: Long): List<String>? {
         val snapshot = AtomicReference<List<String>?>(null)
         val done = CountDownLatch(1)
         submit {
@@ -94,14 +108,8 @@ object IncidentJournal {
                 done.countDown()
             }
         }
-        runCatching { done.await(DUMP_WAIT_MS, TimeUnit.MILLISECONDS) }
-        val lines = snapshot.get()
-        if (lines == null) {
-            out.println("Flick incident journal unavailable")
-            return
-        }
-        out.println("Flick incident journal (${lines.size} lines)")
-        for (line in lines) out.println(line)
+        runCatching { done.await(timeoutMs, TimeUnit.MILLISECONDS) }
+        return snapshot.get()
     }
 
     private fun append(line: String) {

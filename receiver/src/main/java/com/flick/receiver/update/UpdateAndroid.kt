@@ -14,6 +14,7 @@ import android.provider.Settings
 import androidx.lifecycle.Lifecycle
 import com.flick.receiver.BuildConfig
 import com.flick.receiver.MainActivity
+import com.flick.receiver.util.CrashRecorder
 import com.flick.receiver.util.FlickLog
 import com.flick.receiver.util.IncidentJournal
 import kotlinx.coroutines.Dispatchers
@@ -288,6 +289,7 @@ class UpdateInstallReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != ACTION) return
         IncidentJournal.install(context)
+        CrashRecorder.install(context)
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
         val sessionId = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1)
         val offer = intent.getLongExtra(EXTRA_OFFER, -1L)
@@ -343,6 +345,7 @@ class PackageReplacedReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
         IncidentJournal.install(context)
+        CrashRecorder.install(context)
         UpdateFiles.sweepOnce(context)
         val own = BuildConfig.VERSION_CODE.toLong()
         val marker = runCatching { InstallMarkerStore(context).take() }.getOrNull()

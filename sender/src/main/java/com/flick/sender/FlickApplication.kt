@@ -1,6 +1,7 @@
 package com.flick.sender
 
 import android.app.Application
+import com.flick.sender.logs.PhoneLogs
 import com.flick.sender.media.releaseInheritedUriGrants
 import com.flick.sender.media.releaseRetiredSubtitleFolder
 import com.flick.sender.net.ApiKeys
@@ -32,6 +33,7 @@ class FlickApplication : Application() {
         // the library's first tiles read in composition.
         FilmPosters.warm(applicationContext)
         IncidentJournal.install(applicationContext)
+        PhoneLogs.install(applicationContext)
         IncidentJournal.record(
             "process_start",
             "release" to !BuildConfig.DEBUG,

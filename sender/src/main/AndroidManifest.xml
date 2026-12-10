@@ -144,6 +144,19 @@
             android:authorities="${applicationId}.mlkitinitprovider"
             tools:node="remove" />
 
+        <!-- Hands the shared log bundle to the app the person picks in the share sheet. Serves
+             only the cache folder the bundle is written to (res/xml/logs_paths.xml), and only
+             through a per-share read grant. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.logs"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/logs_paths" />
+        </provider>
+
         <!-- Starts ready mode after a reboot or an update, only when it holds. -->
         <receiver
             android:name=".library.TvReadyBootReceiver"

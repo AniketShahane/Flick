@@ -13,6 +13,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.flick.receiver.MainActivity
 import com.flick.receiver.R
+import com.flick.receiver.util.CrashRecorder
 import com.flick.receiver.util.FlickLog
 import com.flick.receiver.util.IncidentJournal
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,6 +35,7 @@ class CastReadyService : Service() {
     override fun onCreate() {
         super.onCreate()
         IncidentJournal.install(this)
+        CrashRecorder.install(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
