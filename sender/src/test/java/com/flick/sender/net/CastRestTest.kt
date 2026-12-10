@@ -202,6 +202,32 @@ class CastRestTest {
         assertTrue(rest.active)
     }
 
+    /**
+     * A TV from before the resting rule sends a paused frame every second: the watchdog is
+     * pushed at most once per spacing, and a frame the spacing swallowed still leaves the
+     * alarm inside the quiet limit of it.
+     */
+    @Test fun aOneSecondFeedPushesTheWatchdogOnlyEverySpacing() {
+        var setAt = 0L
+        var pushes = 0
+        for (now in t0..t0 + minute step 1_000L) {
+            if (RestPolicy.watchdogPushDue(setAt, now)) {
+                setAt = now
+                pushes++
+            }
+            assertTrue(setAt + RestPolicy.TV_QUIET_AFTER_MS - now > RestPolicy.TV_QUIET_AFTER_MS - RestPolicy.WATCHDOG_PUSH_SPACING_MS)
+        }
+        assertEquals(13, pushes)
+    }
+
+    @Test fun aRestingFeedPushesTheWatchdogOnEveryFrame() {
+        var setAt = 0L
+        for (now in t0..t0 + minute step RestPolicy.TV_RESTING_INTERVAL_MS) {
+            assertTrue(RestPolicy.watchdogPushDue(setAt, now))
+            setAt = now
+        }
+    }
+
     /** Begin a cast at [t0], pause it for fifteen minutes and rest; answers the rest's start. */
     private fun enterRest(): Long {
         rest.begin(t0)

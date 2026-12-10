@@ -2070,10 +2070,13 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
 
     private var filmArtJob: Job? = null
 
-    // Whether the newest walk ran to its end; a cancelled or failed one leaves this false so
-    // an unchanged re-read can run it again. Main thread only. [filmArtWalk] numbers the walks,
-    // so an older one cannot vouch for the walk that replaced it.
+    // Whether the newest walk settled: ran to its end with nothing left unfetched. A cancelled
+    // one leaves this false so an unchanged re-read can run it again; one that ended with a
+    // lookup or an image failed does too, but no sooner than [filmArtRetryAtMs]. Main thread
+    // only. [filmArtWalk] numbers the walks, so an older one cannot vouch for the walk that
+    // replaced it.
     private var filmArtWalked = false
+    private var filmArtRetryAtMs = 0L
     private var filmArtWalk = 0
 
     /**
@@ -2086,9 +2089,15 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         if (!filmPosters.value) return
         val walk = ++filmArtWalk
         filmArtWalked = false
+        filmArtRetryAtMs = 0L
         filmArtJob = scope.launch(Dispatchers.IO) {
-            prefetchFilmArt(appContext, items)
-            withContext(Dispatchers.Main.immediate) { if (isActive && filmArtWalk == walk) filmArtWalked = true }
+            val settled = prefetchFilmArt(appContext, items)
+            withContext(Dispatchers.Main.immediate) {
+                if (isActive && filmArtWalk == walk) {
+                    filmArtWalked = settled
+                    if (!settled) filmArtRetryAtMs = SystemClock.elapsedRealtime() + FilmPosters.FAILURE_BACKOFF_MS
+                }
+            }
         }
     }
 
@@ -2149,7 +2158,14 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
                 }
                 _libraryLoading.value = false
                 libraryJob = null
-                if (changed || (!filmArtWalked && filmArtJob?.isActive != true)) warmFilmArt(read.items)
+                val artWalkDue = LibraryReloadPolicy.artWalkDue(
+                    changed = changed,
+                    settled = filmArtWalked,
+                    walking = filmArtJob?.isActive == true,
+                    retryAtMs = filmArtRetryAtMs,
+                    nowMs = SystemClock.elapsedRealtime(),
+                )
+                if (artWalkDue) warmFilmArt(read.items)
             }
         }
     }

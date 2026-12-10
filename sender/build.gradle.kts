@@ -140,6 +140,16 @@ run {
     }
 }
 
+// Presence only, never a value. A keyless build looks like any other until its posters are
+// missing, and `local.properties` is per checkout, so a fresh git worktree has none.
+run {
+    fun presence(value: String) = if (value.isEmpty()) "absent" else "present"
+    logger.lifecycle(
+        "Flick phone build: TMDB key ${presence(tmdbApiKey)}, OpenSubtitles key " +
+            "${presence(openSubtitlesApiKey)}, support links ${presence(supportStripe3Url)}",
+    )
+}
+
 /**
  * The Play upload identity, read from gitignored `local.properties` or from the
  * environment for CI. The keystore itself lives OUTSIDE this repository; only a

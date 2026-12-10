@@ -34,7 +34,12 @@ class FlickApplication : Application() {
         FilmPosters.warm(applicationContext)
         IncidentJournal.install(applicationContext)
         PhoneLogs.install(applicationContext)
-        IncidentJournal.record("process_start", "release" to !BuildConfig.DEBUG)
+        IncidentJournal.record(
+            "process_start",
+            "release" to !BuildConfig.DEBUG,
+            "tmdb_key" to ApiKeys.tmdbSource.label,
+            "subtitles_key" to ApiKeys.openSubtitlesSource.label,
+        )
         coordinator = CastCoordinator(applicationContext, applicationScope)
         // Here rather than on the one screen that knows about it: the grant a retired
         // subtitles source took is invisible from every surface, so no surface can be the

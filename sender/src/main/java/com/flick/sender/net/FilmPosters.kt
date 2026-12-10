@@ -49,7 +49,7 @@ object FilmPosters {
     private const val KIND_TV = "tv"
     private const val KIND_MOVIE = "movie"
     private const val MISS_TTL_MS = 7L * 24 * 60 * 60 * 1000
-    private const val FAILURE_BACKOFF_MS = 10L * 60 * 1000
+    const val FAILURE_BACKOFF_MS = 10L * 60 * 1000
     private const val TIMEOUT_MS = 8_000
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -62,6 +62,13 @@ object FilmPosters {
     @Volatile private var prefs: SharedPreferences? = null
 
     @Volatile private var keyRejected = false
+
+    /**
+     * Whether [query]'s last lookup failed and has not been answered since, so a null from
+     * [art] is "could not ask" rather than "TMDB has nothing". A refused key is not one: asking
+     * again changes nothing.
+     */
+    fun lookupFailed(query: FilmPosterQuery): Boolean = !keyRejected && failedUntil.containsKey(query.cacheKey)
 
     private val _retries = MutableStateFlow(0)
 
@@ -162,6 +169,7 @@ object FilmPosters {
         val art = match?.let { FilmPosterPolicy.pickArt(it, runCatching { get(FilmPosterPolicy.imagesUrl(it, key)) }.getOrNull()) }
             ?.takeUnless { it.isEmpty }
         writeEntry(context, query, art)
+        failedUntil.remove(query.cacheKey)
         art
     } catch (e: CancellationException) {
         throw e

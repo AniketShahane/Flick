@@ -53,4 +53,22 @@ class LibraryReloadPolicyTest {
         assertFalse(LibraryReloadPolicy.resumeReadRedundant(MediaAccess.PARTIAL, MediaAccess.FULL))
         assertFalse(LibraryReloadPolicy.resumeReadRedundant(MediaAccess.NONE, MediaAccess.NONE))
     }
+
+    @Test fun aChangedLibraryAlwaysWalksItsArt() {
+        assertTrue(LibraryReloadPolicy.artWalkDue(changed = true, settled = true, walking = true, retryAtMs = 9_000L, nowMs = 1_000L))
+    }
+
+    @Test fun anUnchangedLibraryWithASettledWalkDoesNotWalkAgain() {
+        assertFalse(LibraryReloadPolicy.artWalkDue(changed = false, settled = true, walking = false, retryAtMs = 0L, nowMs = 1_000L))
+    }
+
+    @Test fun aCancelledWalkRunsAgainOnTheNextRead() {
+        assertTrue(LibraryReloadPolicy.artWalkDue(changed = false, settled = false, walking = false, retryAtMs = 0L, nowMs = 1_000L))
+        assertFalse(LibraryReloadPolicy.artWalkDue(changed = false, settled = false, walking = true, retryAtMs = 0L, nowMs = 1_000L))
+    }
+
+    @Test fun aWalkThatLeftArtUnfetchedRunsAgainOnlyAfterTheBackOff() {
+        assertFalse(LibraryReloadPolicy.artWalkDue(changed = false, settled = false, walking = false, retryAtMs = 9_000L, nowMs = 8_999L))
+        assertTrue(LibraryReloadPolicy.artWalkDue(changed = false, settled = false, walking = false, retryAtMs = 9_000L, nowMs = 9_000L))
+    }
 }

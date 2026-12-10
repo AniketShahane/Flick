@@ -53,6 +53,7 @@ import com.flick.sender.net.FilmPosters
 import com.flick.sender.ui.components.videoImageLoader
 import com.flick.sender.ui.theme.LocalFlickColors
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
@@ -617,9 +618,13 @@ private const val PlaceholderPosterHeightPx = 171
  *
  * Callable from any thread; the caller runs it off the main one, since the lookups read the
  * poster cache's preferences and every name is parsed.
+ *
+ * Answers whether the walk is settled: false when a lookup or an image failed, which only a
+ * later walk fetches for a title nobody scrolls to. Images a metered link held back do not
+ * count, since the unmetered arrival runs the walk itself.
  */
-suspend fun prefetchFilmArt(context: Context, items: List<MediaItem>) {
-    if (!FilmPosters.available) return
+suspend fun prefetchFilmArt(context: Context, items: List<MediaItem>): Boolean {
+    if (!FilmPosters.available) return true
     val appContext = context.applicationContext
     val loader = videoImageLoader(appContext)
     val queries = withContext(Dispatchers.Default) {
@@ -629,9 +634,14 @@ suspend fun prefetchFilmArt(context: Context, items: List<MediaItem>) {
     val gate = Semaphore(PrefetchParallelism)
     // Two films can share an image, and a url in flight is not yet in [PrefetchedArt].
     val seen = HashSet<String>()
+    val unfetched = AtomicBoolean(false)
     coroutineScope {
         for (query in queries) {
-            val art = FilmPosters.art(appContext, query) ?: continue
+            val art = FilmPosters.art(appContext, query)
+            if (art == null) {
+                if (FilmPosters.lookupFailed(query)) unfetched.set(true)
+                continue
+            }
             if (imagesHeld) continue
             listOfNotNull(
                 art.backdrop?.let { FilmPosterPolicy.imageUrl(it, FilmPosterPolicy.BACKDROP_WIDTH) },
@@ -648,7 +658,7 @@ suspend fun prefetchFilmArt(context: Context, items: List<MediaItem>) {
                                 .diskOnly()
                                 .build(),
                         )
-                        if (result is SuccessResult) PrefetchedArt.add(url)
+                        if (result is SuccessResult) PrefetchedArt.add(url) else unfetched.set(true)
                     } finally {
                         gate.release()
                     }
@@ -656,6 +666,7 @@ suspend fun prefetchFilmArt(context: Context, items: List<MediaItem>) {
             }
         }
     }
+    return !unfetched.get()
 }
 
 /** Urls this process has already put on disk; one evicted since is fetched by its tile instead. */

@@ -330,6 +330,7 @@
          the user's files off it. The notice is TMDB's required wording, verbatim. -->
     <string name="settings_film_posters_title">Film posters</string>
     <string name="settings_film_posters_summary">Posters and synopses from TMDB. Only the title, year and season are sent, never the file.</string>
+    <string name="settings_film_posters_no_key">Off. This build of Flick has no TMDB key.</string>
     <string name="settings_film_posters_tmdb">TMDB</string>
     <string name="settings_film_posters_notice">This product uses the TMDB API but is not endorsed or certified by TMDB.</string>
     <string name="settings_tv_library_title">Library on TV</string>
