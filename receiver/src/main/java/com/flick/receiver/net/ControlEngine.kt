@@ -1,5 +1,6 @@
 package com.flick.receiver.net
 
+import com.flick.receiver.util.FlickLog
 import io.ktor.server.application.Application
 import io.ktor.server.application.install
 import io.ktor.server.cio.CIO
@@ -8,7 +9,14 @@ import io.ktor.server.engine.EmbeddedServer
 import io.ktor.server.engine.EngineConnectorBuilder
 import io.ktor.server.engine.applicationEnvironment
 import io.ktor.server.engine.embeddedServer
+import io.ktor.server.routing.Route
+import io.ktor.server.websocket.DefaultWebSocketServerSession
 import io.ktor.server.websocket.WebSockets
+import io.ktor.server.websocket.webSocket
+import io.ktor.websocket.FrameTooBigException
+import io.ktor.websocket.ProtocolViolationException
+import kotlinx.coroutines.job
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * The one Ktor engine the TV runs, `/control` and `/library` both, built in one place so the
@@ -45,6 +53,41 @@ internal fun controlEngine(
         }
         module()
     }
+}
+
+/**
+ * A socket route on [controlEngine] whose refused frame is answered before the socket ends.
+ *
+ * For a frame past `maxFrameSize`, or one that breaks RFC 6455, Ktor offers its writer a
+ * close of its own (1009, 1002) and fails `incoming` in the same step. A handler that lets
+ * that failure escape has its socket cancelled, writer included, and the cancel can reach the
+ * writer before the queued close does: the phone then sees a bare end of stream instead of
+ * the code the contracts name. Waiting here for the writer, and for the session to end behind
+ * it, removes that race. A phone that has stopped reading cannot take the close; past
+ * [REFUSAL_CLOSE_MS] the failure escapes and the socket is cancelled, as it would have been.
+ *
+ * Logged here because the failure no longer reaches Ktor's own handler-failed line.
+ */
+internal fun Route.tvSocket(path: String, handler: suspend DefaultWebSocketServerSession.() -> Unit) {
+    webSocket(path) {
+        try {
+            handler()
+        } catch (cause: FrameTooBigException) {
+            awaitRefusalClose(path, "too_big", cause)
+        } catch (cause: ProtocolViolationException) {
+            awaitRefusalClose(path, "protocol", cause)
+        }
+    }
+}
+
+private suspend fun DefaultWebSocketServerSession.awaitRefusalClose(path: String, kind: String, cause: Exception) {
+    FlickLog.w("ws", "refused path=$path kind=$kind detail=${cause.message}")
+    // The session's own Job, which is no ancestor of the coroutine running this handler.
+    val session = this.coroutineContext.job
+    withTimeoutOrNull(REFUSAL_CLOSE_MS) {
+        flush()
+        session.join()
+    } ?: throw cause
 }
 
 /**
@@ -88,6 +131,13 @@ internal const val ENGINE_STOP_TIMEOUT_MS = 800L
  * socket. A healthy socket takes it in milliseconds; this bounds a peer that stopped reading.
  */
 internal const val CLOSE_HANDOFF_MS = 250L
+
+/**
+ * How long [tvSocket] waits for the engine's own close to be written and its session to end.
+ * A healthy socket takes milliseconds; this bounds a phone that stopped reading, and is wide
+ * enough that a starved writer thread is not mistaken for one.
+ */
+internal const val REFUSAL_CLOSE_MS = 2_000L
 
 /** The capacity Ktor fixed before 3.2. */
 private const val FRAME_QUEUE = 8
