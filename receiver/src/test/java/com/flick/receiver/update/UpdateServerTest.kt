@@ -2,9 +2,9 @@ package com.flick.receiver.update
 
 import com.flick.receiver.net.controlEngine
 import com.flick.receiver.net.stopControlEngine
+import com.flick.receiver.net.tvSocket
 import io.ktor.server.engine.EmbeddedServer
 import io.ktor.server.routing.routing
-import io.ktor.server.websocket.webSocket
 import io.ktor.websocket.CloseReason
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -129,7 +129,7 @@ class UpdateServerTest {
         )
         engine = controlEngine(LOOPBACK, 0) {
             routing {
-                webSocket("/update") { update.serve(this, LOOPBACK, LOOPBACK, boundPort.get()) }
+                tvSocket("/update") { update.serve(this, LOOPBACK, LOOPBACK, boundPort.get()) }
             }
         }
         engine.start(false)

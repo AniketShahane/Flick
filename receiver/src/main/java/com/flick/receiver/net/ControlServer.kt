@@ -15,7 +15,6 @@ import io.ktor.http.RequestConnectionPoint
 import io.ktor.server.engine.EmbeddedServer
 import io.ktor.server.routing.routing
 import io.ktor.server.websocket.DefaultWebSocketServerSession
-import io.ktor.server.websocket.webSocket
 import io.ktor.websocket.CloseReason
 import io.ktor.websocket.Frame
 import io.ktor.websocket.close
@@ -270,10 +269,10 @@ class ControlServer(
             val bound = CompletableDeferred<Pair<String, Int>>()
             val server = controlEngine(host, candidate) {
                 routing {
-                    webSocket("/control") { session(bound) }
-                    if (library != null) webSocket("/library") { librarySession(library, bound) }
-                    if (update != null) webSocket("/update") { updateSession(update, bound) }
-                    if (logs != null) webSocket("/logs") { logsSession(logs, bound) }
+                    tvSocket("/control") { session(bound) }
+                    if (library != null) tvSocket("/library") { librarySession(library, bound) }
+                    if (update != null) tvSocket("/update") { updateSession(update, bound) }
+                    if (logs != null) tvSocket("/logs") { logsSession(logs, bound) }
                 }
             }
             // NonCancellable: once an engine has begun listening it must reach

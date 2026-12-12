@@ -2,9 +2,9 @@ package com.flick.receiver.logs
 
 import com.flick.receiver.net.controlEngine
 import com.flick.receiver.net.stopControlEngine
+import com.flick.receiver.net.tvSocket
 import io.ktor.server.engine.EmbeddedServer
 import io.ktor.server.routing.routing
-import io.ktor.server.websocket.webSocket
 import io.ktor.utils.io.InternalAPI
 import io.ktor.websocket.CloseReason
 import io.ktor.websocket.DefaultWebSocketSession
@@ -90,7 +90,7 @@ class LogsServerTest {
         )
         engine = controlEngine(LOOPBACK, 0) {
             routing {
-                webSocket("/logs") { logs.serve(this, LOOPBACK, LOOPBACK, boundPort.get()) }
+                tvSocket("/logs") { logs.serve(this, LOOPBACK, LOOPBACK, boundPort.get()) }
             }
         }
         engine.start(false)
