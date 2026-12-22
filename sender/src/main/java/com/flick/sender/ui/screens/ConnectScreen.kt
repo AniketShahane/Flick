@@ -94,7 +94,9 @@ import com.flick.sender.ui.theme.PressedPillShape
 import com.flick.sender.ui.theme.Spark
 import com.flick.sender.ui.theme.rememberFlickTouchHaptics
 import com.flick.sender.ui.theme.rememberReduceMotion
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 /** S1 — first-run connect & pair. Discovery leads; the code card is the escape hatch. */
 @Composable
@@ -148,7 +150,11 @@ fun ConnectScreen(controller: FlickController, onOpenWifiSettings: () -> Unit) {
     // screen, and a phone that joined a network while it was open must stop being told
     // there is nothing to search. The elapsed clock starts with the screen, so the settle
     // window is measured from when the user actually began waiting.
-    var hasLanAddress by remember { mutableStateOf(NetworkUtils.getSiteLocalIpv4() != null) }
+    // A cached "no address" may be stale and would flash the no-network card, which outranks
+    // every other face; only that case pays the live walk here.
+    var hasLanAddress by remember {
+        mutableStateOf(NetworkUtils.lastKnownSiteLocalIpv4() != null || NetworkUtils.getSiteLocalIpv4() != null)
+    }
     var searchElapsedMs by remember { mutableLongStateOf(0L) }
     // Only while the screen can be seen: a stopped Activity keeps its composition, and the
     // wait being measured is the user's, which stops when they leave.
@@ -156,7 +162,7 @@ fun ConnectScreen(controller: FlickController, onOpenWifiSettings: () -> Unit) {
     LaunchedEffect(lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
-                hasLanAddress = NetworkUtils.getSiteLocalIpv4() != null
+                hasLanAddress = withContext(Dispatchers.IO) { NetworkUtils.getSiteLocalIpv4() } != null
                 delay(DiscoveryPollMs)
                 searchElapsedMs += DiscoveryPollMs
             }

@@ -575,6 +575,15 @@ private fun Transition<EnterExitState>.seatTrack(
 }
 
 /**
+ * A scope over the library's tiles that holds one [rememberTileBadgeTrack] for all of them.
+ * The track reads its transition in composition, so one per tile recomposed every composed
+ * tile on each open and each Back, all of them holding the same value.
+ */
+internal interface TileBadgeSource {
+    val tileBadge: State<Float>
+}
+
+/**
  * The grid side's one track: how far the tile's slot — its badges, its running time, its
  * shadow — has faded out from under the card that lifted off it. Coming back, a tile whose
  * card is in the air follows that card's travel instead ([flipBadgeHidden]).

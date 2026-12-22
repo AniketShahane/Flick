@@ -35,6 +35,33 @@ HSPLcom/flick/sender/ui/components/PhoneScrubBarKt*;->**(**)**
 HSPLcom/flick/sender/ui/components/DetentRipple*;->**(**)**
 HSPLcom/flick/sender/ui/components/ScrubEndGate*;->**(**)**
 HSPLcom/flick/sender/ui/components/VolumeSliderKt*;->**(**)**
+# The cast itself on the phone: its service, server, notification and media session, and the
+# controller paths a cast walks (dial, start, recovery).
+HSPLcom/flick/sender/CastServerService*;->**(**)**
+HSPLcom/flick/sender/MediaHttpServer*;->**(**)**
+HSPLcom/flick/sender/CastRemotePlayer*;->**(**)**
+HSPLcom/flick/sender/CastMediaNotificationKt*;->**(**)**
+HSPLcom/flick/sender/CastNotificationIntents*;->**(**)**
+HSPLcom/flick/sender/CastNotificationPolicy*;->**(**)**
+HSPLcom/flick/sender/CastTransport*;->**(**)**
+HSPLcom/flick/sender/media/CastArtworkCropKt*;->**(**)**
+HSPLcom/flick/sender/media/ArtworkCrop*;->**(**)**
+HSPLcom/flick/sender/net/**;->**(**)**
+# The detail page and the remote's chrome, which the generator reaches only in part.
+HSPLcom/flick/sender/ui/screens/DetailScreenKt*;->**(**)**
+HSPLcom/flick/sender/ui/components/FlickPadKt*;->**(**)**
+HSPLcom/flick/sender/ui/components/VideoTileKt*;->**(**)**
+HSPLcom/flick/sender/ui/FilmPosterArtKt*;->**(**)**
+HSPLcom/flick/sender/ui/FilmDetailsStateKt*;->**(**)**
+HSPLcom/flick/sender/media/MediaProbe*;->**(**)**
+HSPLcom/flick/sender/ui/components/NowPlayingBarKt*;->**(**)**
+HSPLcom/flick/sender/ui/components/PlayheadClockKt*;->**(**)**
+HSPLcom/flick/sender/ui/components/Playhead*;->**(**)**
+HSPLcom/flick/sender/ui/components/StatusPillsKt*;->**(**)**
+HSPLcom/flick/sender/ui/screens/SheetsKt*;->**(**)**
+# Settings.
+HSPLcom/flick/sender/ui/screens/PhoneSettingsScreenKt*;->**(**)**
+HSPLcom/flick/sender/ui/screens/SettingsRowsKt*;->**(**)**
 # The remote's sheets.
 HSPLcom/flick/sender/ui/screens/SubtitlesSheetKt*;->**(**)**
 HSPLcom/flick/sender/ui/screens/QualitySheetKt*;->**(**)**

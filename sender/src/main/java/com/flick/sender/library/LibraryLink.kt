@@ -1,5 +1,6 @@
 package com.flick.sender.library
 
+import com.flick.sender.net.BuiltOnFirstUse
 import com.flick.sender.net.boundFrameQueues
 import com.flick.sender.net.refusedAsNotFound
 import com.flick.sender.util.FlickLog
@@ -15,9 +16,11 @@ import io.ktor.websocket.close
 import io.ktor.websocket.readText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -29,8 +32,15 @@ import kotlinx.coroutines.withTimeoutOrNull
 internal class LibraryLink(
     private val scope: CoroutineScope,
     private val handler: Handler,
-    private val client: HttpClient = newClient(),
+    newHttpClient: () -> HttpClient = ::newClient,
 ) {
+    // Built off the main thread on the first dial, as control v2's is: this is constructed
+    // in `Application.onCreate` for every process start, and most of those never dial.
+    private val client = BuiltOnFirstUse(build = newHttpClient, dispose = { it.close() })
+
+    private suspend fun httpClient(): HttpClient =
+        if (client.built) client.get() else withContext(Dispatchers.Default) { client.get() }
+
     /** Everything the dial needs, all of it from control v2's verified endpoint and the pairing store. */
     data class Target(
         val tvId: String,
@@ -87,7 +97,7 @@ internal class LibraryLink(
         val startedAtNs = System.nanoTime()
         val outcome = try {
             withTimeoutOrNull(HANDSHAKE_MS) {
-                val session = client.webSocketSession(host = target.host, port = target.port, path = LibraryProtocol.PATH)
+                val session = httpClient().webSocketSession(host = target.host, port = target.port, path = LibraryProtocol.PATH)
                 dialed = session
                 handshake(session, target)
             } ?: Outcome.Failed("timeout")

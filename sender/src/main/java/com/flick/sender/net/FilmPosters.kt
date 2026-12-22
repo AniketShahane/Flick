@@ -126,10 +126,11 @@ object FilmPosters {
      */
     fun deferImagePrefetch(context: Context): Boolean {
         val manager = context.getSystemService(ConnectivityManager::class.java) ?: return false
-        // The same reading the watch makes, so the two never disagree about one network. No
-        // network at all is not metered: nothing will be fetched, and the failure path watches.
+        // The same reading the watch makes, so the two never disagree about one network, but
+        // for a VPN over free Wi-Fi, which never defers and so never arms it. No network at
+        // all is not metered: nothing will be fetched, and the failure path watches.
         val metered = runCatching {
-            manager.getNetworkCapabilities(manager.activeNetwork)?.let { !it.unmetered() } == true
+            manager.getNetworkCapabilities(manager.activeNetwork)?.let { !it.unmetered() && !it.vpnOverFreeWifi(manager) } == true
         }.getOrDefault(false)
         if (!metered) return false
         imagesDeferred.set(true)
@@ -246,6 +247,20 @@ object FilmPosters {
         runCatching { manager.registerDefaultNetworkCallback(callback) }
             .onFailure { FlickLog.d("posters", "network watch unavailable ${it.javaClass.simpleName}") }
     }
+
+    /**
+     * A VPN reads as metered unless its app says otherwise, which most never do, so a phone
+     * behind one at home looks to be paying by the byte. Its traffic rides the Wi-Fi beneath
+     * it, so an unmetered, validated Wi-Fi network answers for it instead.
+     */
+    @Suppress("DEPRECATION")
+    private fun NetworkCapabilities.vpnOverFreeWifi(manager: ConnectivityManager): Boolean =
+        hasTransport(NetworkCapabilities.TRANSPORT_VPN) && manager.allNetworks.any { network ->
+            manager.getNetworkCapabilities(network)?.let {
+                it.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) && !it.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                    it.validated() && it.unmetered()
+            } == true
+        }
 
     private fun NetworkCapabilities.validated(): Boolean =
         hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)

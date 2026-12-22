@@ -54,12 +54,12 @@ fun Modifier.animatingFrameRate(active: Boolean): Modifier {
 
 /**
  * One vote for a surface that is always moving but only sometimes moving fast: the peak while
- * [fast], the ambient rate otherwise. One modifier, so switching is a value, not a layer.
+ * [fast], [slowHz] otherwise. One modifier, so switching is a value, not a layer.
  */
 @Composable
-fun Modifier.loopFrameRate(fast: Boolean): Modifier {
+fun Modifier.loopFrameRate(fast: Boolean, slowHz: Float = AmbientFrameRateHz): Modifier {
     val peak = rememberPeakRefreshRate()
-    return preferredFrameRate(if (fast) peak else AmbientFrameRateHz)
+    return preferredFrameRate(if (fast) peak else slowHz)
 }
 
 /**
@@ -70,3 +70,9 @@ fun Modifier.loopFrameRate(fast: Boolean): Modifier {
 fun Modifier.ambientFrameRate(): Modifier = preferredFrameRate(AmbientFrameRateHz)
 
 internal const val AmbientFrameRateHz = 30f
+
+/**
+ * The hyperspace wait after the jump. Its streaks cross tens of pixels a frame at the ambient
+ * rate, which reads as strobing rather than motion.
+ */
+internal const val WaitFrameRateHz = 60f

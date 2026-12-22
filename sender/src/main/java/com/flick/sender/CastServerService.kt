@@ -747,6 +747,15 @@ class CastServerService : Service() {
      * the same verb of two casts, would collapse into a single intent.
      */
     private fun notificationIntents(castId: String): CastNotificationIntents {
+        // Asked for on every rebuild of the notification and unchanged within a cast; each
+        // one built is a binder call to the system.
+        cachedIntents?.takeIf { it.first == castId }?.let { return it.second }
+        return newNotificationIntents(castId).also { cachedIntents = castId to it }
+    }
+
+    @Volatile private var cachedIntents: Pair<String, CastNotificationIntents>? = null
+
+    private fun newNotificationIntents(castId: String): CastNotificationIntents {
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }

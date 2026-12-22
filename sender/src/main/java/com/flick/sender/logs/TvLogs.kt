@@ -106,6 +106,8 @@ internal class TvLogs(
 
     fun sheetOpened() = reload()
 
+    fun onCastStarting() = refresh.onCastStarting()
+
     /** "Share logs". Ignored while one is being collected. */
     fun share() {
         if (_state.value.collecting) return
