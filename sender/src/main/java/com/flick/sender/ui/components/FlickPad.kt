@@ -32,12 +32,14 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -95,6 +97,7 @@ import com.flick.sender.ui.theme.rememberIsResumed
 import com.flick.sender.ui.theme.rememberReduceMotion
 import kotlin.math.floor
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
@@ -149,6 +152,7 @@ internal fun FlickPad(
     captionIn: () -> Float = { 1f },
     reveal: SynopsisReveal? = null,
     revealLabel: String? = null,
+    leaving: Boolean = false,
 ) {
     val motionScheme = MaterialTheme.motionScheme
     val reduceMotion = rememberReduceMotion()
@@ -157,6 +161,7 @@ internal fun FlickPad(
     val scope = rememberCoroutineScope()
     val currentOnFlick by rememberUpdatedState(onFlick)
     val currentEnabled by rememberUpdatedState(enabled)
+    val currentLeaving by rememberUpdatedState(leaving)
     val currentReduceMotion by rememberUpdatedState(reduceMotion)
 
     // Pixels, as displayed (after resistance), read only inside the poster's layer.
@@ -394,6 +399,10 @@ internal fun FlickPad(
                         // that resolves to pairing, say — so the poster comes back to its
                         // seat instead of leaving an empty one.
                         delay(FlickPadMotion.ReturnDelayMs)
+                        // A send still under way holds the pad off; the poster stays sent until
+                        // it ends without leaving this page. A page on its way out keeps being
+                        // drawn through its exit, so it must not fade the poster back in.
+                        snapshotFlow { currentEnabled && !currentLeaving }.first { it }
                         streak.snapTo(0f)
                         offsetX.snapTo(0f)
                         offsetY.snapTo(0f)
@@ -408,6 +417,10 @@ internal fun FlickPad(
         }
     }
 
+    // Faded out under the story: a ripple there would ask for frames nobody sees.
+    val chevronsFaded by remember(reveal) {
+        derivedStateOf { reveal != null && SynopsisPolicy.chromeAlpha(reveal.value.coerceIn(0f, 1f)) <= 0f }
+    }
     val sendUnavailable = stringResource(R.string.a11y_flick_pad_unavailable)
     Column(
         modifier.fillMaxWidth().clearAndSetSemantics {
@@ -437,7 +450,7 @@ internal fun FlickPad(
     ) {
         FlickChevrons(
             armed = { armed },
-            live = enabled && !reduceMotion && resumed,
+            live = enabled && !reduceMotion && resumed && !chevronsFaded,
             dimmed = !enabled,
             color = Color.White,
             modifier = Modifier

@@ -74,6 +74,8 @@ import com.flick.sender.ui.components.StatusKind
 import com.flick.sender.ui.components.StatusPill
 import com.flick.sender.ui.components.flickSharedFrame
 import com.flick.sender.ui.displayName
+import com.flick.sender.ui.motion.AmbientFrameRateHz
+import com.flick.sender.ui.motion.WaitFrameRateHz
 import com.flick.sender.ui.motion.loopFrameRate
 import com.flick.sender.ui.theme.CinemaInkDim
 import com.flick.sender.ui.theme.FlickCinematicTheme
@@ -219,14 +221,17 @@ fun ConnectingScreen(
             val vanishingY = copyTop - copyGap
             val vanishingFraction = if (maxHeight.value > 0f) vanishingY / maxHeight else Hyperspace.VanishingY
 
-            // The peak only for the jump; the wait after it is a slow loop, and the landing is
-            // under the shell's own vote for the shared transition.
+            // The peak only for the jump; the wait after it is a slower loop at 60 Hz, and the
+            // landing is under the shell's own vote for the shared transition.
             HyperspaceField(
                 loop = !reduceMotion && resumed,
                 intensity = { LightSpeed.field(jump.value) },
                 surge = { LightSpeed.surge(jump.value) },
                 vanishingFraction = vanishingFraction,
-                modifier = Modifier.fillMaxSize().loopFrameRate(!reduceMotion && resumed && !warped),
+                modifier = Modifier.fillMaxSize().loopFrameRate(
+                    fast = !reduceMotion && resumed && !warped,
+                    slowHz = if (!reduceMotion && resumed) WaitFrameRateHz else AmbientFrameRateHz,
+                ),
             )
 
             // The seat the remote's poster grows out of when the first frame lands: empty,

@@ -4,7 +4,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -18,7 +18,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
  *   drew, and a pulsing live dot stops where its envelope is;
  * - issue no focus requests.
  */
-val LocalShellRetained = staticCompositionLocalOf { false }
+val LocalShellRetained = compositionLocalOf { false }
 
 /**
  * A shell face, or one standby surface, that takes focus and semantics only while

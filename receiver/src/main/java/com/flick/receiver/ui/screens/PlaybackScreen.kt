@@ -45,6 +45,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -549,11 +550,19 @@ fun PlaybackScreen(
         // 1 → 1.14 with a fade on the way out — but not its fixed 0.72 s
         // lifetime: a held seek must keep the accumulated delta on screen for as
         // long as the key is down, so visibility stays owned by the gesture.
+        //
+        // Sized and placed as the burst itself: the fade composites its whole box
+        // offscreen over a live decoder, and a full-screen box made that buffer three
+        // times the burst's size for nothing.
+        val burstForward = (remoteSeekDeltaMs ?: 0L) >= 0L
         AnimatedVisibility(
             visible = remoteSeekVisible && remoteSeekDeltaMs != null && !staged,
             enter = fadeIn(FlickMotion.orSnap(reducedMotion, FlickMotion.tvBurstFadeIn())),
             exit = fadeOut(FlickMotion.orSnap(reducedMotion, FlickMotion.tvBurstExit())),
-            modifier = Modifier.matchParentSize(),
+            modifier = Modifier
+                .align(if (burstForward) Alignment.CenterEnd else Alignment.CenterStart)
+                .fillMaxWidth(SEEK_BURST_WIDTH_FRACTION)
+                .fillMaxHeight(),
         ) {
             SeekBurst(
                 deltaMs = remoteSeekDeltaMs ?: 0L,
@@ -1548,12 +1557,26 @@ private fun TransportScrubRow(
     upFocusRequester: FocusRequester?,
     downFocusRequester: FocusRequester,
 ) {
-    val confirmedMs = positionMs()
-    val steeredMs = targetMs()
     // While seeking the flanking timecodes read the target the user is steering
     // to; the bar itself keeps drawing the confirmed ghost behind it.
-    val shownMs = if (seeking) steeredMs else confirmedMs
-    val remainingMs = (durationMs - shownMs).coerceAtLeast(0L)
+    //
+    // Held as whole seconds: the clock ticks ten times a second, and only a new
+    // second may recompose this row. The target is read only while seeking, at
+    // composition, so it changes together with `seeking`; the bar reads the
+    // position in its own draw.
+    val positionNow = rememberUpdatedState(positionMs)
+    val steered = rememberUpdatedState(if (seeking) targetMs() else null)
+    val durationNow = rememberUpdatedState(durationMs)
+    val shownSeconds by remember {
+        derivedStateOf { (steered.value ?: positionNow.value()).coerceAtLeast(0L) / 1_000L }
+    }
+    val remainingSeconds by remember {
+        derivedStateOf {
+            (durationNow.value - (steered.value ?: positionNow.value())).coerceAtLeast(0L) / 1_000L
+        }
+    }
+    val shownMs = shownSeconds * 1_000L
+    val remainingMs = remainingSeconds * 1_000L
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -1570,9 +1593,9 @@ private fun TransportScrubRow(
         )
         TvScrubBar(
             durationMs = durationMs,
-            confirmedMs = confirmedMs,
-            bufferedMs = bufferedMs(),
-            targetMs = steeredMs,
+            confirmedMs = positionMs,
+            bufferedMs = bufferedMs,
+            targetMs = targetMs,
             seeking = seeking,
             // Without this the bar's only gate is its 600 ms clock-stall detector,
             // which counts a seek landing while paused as the film running — so the
@@ -2079,23 +2102,19 @@ private fun AnimatedVisibilityScope.SeekBurst(deltaMs: Long, speedLevel: Int, he
         // wash, not the whole box's, and a layer alpha here would thin the dark
         // bed the glyph is read against — and buy an offscreen buffer the width of
         // a third of the screen over a live decoder to do it. The enclosing
-        // AnimatedVisibility fade already composites the whole burst offscreen
-        // during its in/out; what this avoids is a second, steady-state layer.
+        // AnimatedVisibility fade already composites the burst offscreen during its
+        // in/out; what this avoids is a second, steady-state layer. The caller sizes
+        // and places this box as the burst, so everything here fills it.
         Box(
             modifier = Modifier
-                .align(if (forward) Alignment.CenterEnd else Alignment.CenterStart)
-                .fillMaxWidth(SEEK_BURST_WIDTH_FRACTION)
-                .fillMaxHeight()
+                .fillMaxSize()
                 .seekBurstWash(
                     fromRight = forward,
                     accentIntensity = readIntensity,
                 ),
         )
         Column(
-            modifier = Modifier
-                .align(if (forward) Alignment.CenterEnd else Alignment.CenterStart)
-                .fillMaxWidth(SEEK_BURST_WIDTH_FRACTION)
-                .fillMaxHeight(),
+            modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {

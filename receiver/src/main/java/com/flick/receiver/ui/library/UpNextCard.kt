@@ -29,6 +29,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -218,6 +219,9 @@ private fun CountdownRing(autoplayAtMs: Long) {
         Modifier
             .size(46.dp)
             .semantics { contentDescription = spoken }
+            // Its own layer: the sweep repaints every frame of the countdown, and without
+            // one each frame would re-record the card around it.
+            .graphicsLayer { }
             .drawWithCache {
                 val strokePx = 3.dp.toPx()
                 val track = Stroke(width = strokePx)

@@ -97,7 +97,7 @@ drawn in by pushing the poster left. Code: `ui/screens/SynopsisIntertitle.kt`,
 | Status bar | a 24 dp black 55% shade below the status bar's height over the top of the window, at the strip's alpha, so the clock and icons hold over bright frames |
 | Reduce motion | static wash and copy only: no streak, no flash, no loop; the route does not animate. A paused window stops the loop too |
 | Restored mid-handshake | the jump is not made again (`warped` is saved): field, copy and loop at rest, no flash |
-| Frame rate | the panel's peak through the jump; 30 Hz for the wait after it (`loopFrameRate`). The landing is under the shell's peak vote for the shared transition |
+| Frame rate | the panel's peak through the jump; 60 Hz for the wait after it (`loopFrameRate`, `WaitFrameRateHz`), since the streaks strobe at 30 Hz. The landing is under the shell's peak vote for the shared transition |
 
 The shared `CastPosterKey` seat is now a 32 × 18 dp empty box at the vanishing point, so the
 remote's poster grows out of the warp when the first frame lands.

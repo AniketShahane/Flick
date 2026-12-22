@@ -29,12 +29,14 @@ internal class TvLogRefresh(
     private var lastDropAtMs = clock()
     private var authenticated: String? = null
     private var job: Job? = null
+    private var fetching = false
 
     /** Every change of control v2; [tvId] is the authenticated TV, null when control v2 is not authenticated. */
     fun onControl(tvId: String?) {
         if (tvId == authenticated) return
         job?.cancel()
         job = null
+        fetching = false
         if (authenticated != null) lastDropAtMs = clock()
         authenticated = tvId
         if (tvId == null) return
@@ -48,8 +50,25 @@ internal class TvLogRefresh(
                 delay(AFTER_AUTH_MS)
                 waits++
             }
-            if (due(host.copiedAtMs(tvId), clock(), lastDropAtMs)) host.fetch(tvId)
+            fetching = true
+            try {
+                if (due(host.copiedAtMs(tvId), clock(), lastDropAtMs)) host.fetch(tvId)
+            } finally {
+                fetching = false
+            }
         }
+    }
+
+    /**
+     * A cast is starting. A fetch already past the busy check is dropped, and like a skipped
+     * one waits for the next authentication: [AFTER_AUTH_MS] after a connect is about when
+     * a film is flicked, and the report would share the link with its first seconds.
+     */
+    fun onCastStarting() {
+        if (!fetching) return
+        job?.cancel()
+        job = null
+        fetching = false
     }
 
     companion object {

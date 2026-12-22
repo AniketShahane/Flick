@@ -174,7 +174,9 @@ fun DetailScreen(
     val context = LocalContext.current
     val connectedTv by controller.connectedTv.collectAsState()
     val castStart by controller.castStart.collectAsState()
-    val playbackProgress by controller.playbackProgress.collectAsState()
+    // Held as the State and read only through the two derivations below: the store writes
+    // every few seconds of a cast, and this page cares only when this film's answer moves.
+    val playbackProgress = controller.playbackProgress.collectAsState()
     val unplayable by controller.unplayableFiles.collectAsState()
     val selectedSubtitle by controller.selectedSubtitle.collectAsState()
     val subtitleOwnerKey by controller.subtitleOwnerKey.collectAsState()
@@ -185,9 +187,11 @@ fun DetailScreen(
     val displayName = item.displayName()
     val tvName = connectedTv?.name ?: stringResource(R.string.np_tv_generic)
     val castDescription = stringResource(R.string.a11y_cast_video, displayName, tvName)
-    val progressReady = playbackProgress is PlaybackProgressState.Ready
-    val resumeMs = remember(item, playbackProgress) {
-        controller.resumePosition(item, playbackProgress)
+    val progressReady by remember(playbackProgress) {
+        derivedStateOf { playbackProgress.value is PlaybackProgressState.Ready }
+    }
+    val resumeMs by remember(item, playbackProgress) {
+        derivedStateOf { controller.resumePosition(item, playbackProgress.value) }
     }
     val resumeTime = resumeMs?.let(Format::timecode)
     val actionDescription = resumeTime?.let {
@@ -196,7 +200,10 @@ fun DetailScreen(
     val actionLabel = resumeTime?.let { stringResource(R.string.detail_resume_cta, it, tvName) }
         ?: connectedTv?.let { stringResource(R.string.detail_cta, it.name) }
         ?: stringResource(R.string.detail_cta_noconnect)
-    val committing = castStart.isCommitting()
+    val castQueued by controller.castQueued.collectAsState()
+    // A flick queued behind a dial is already sent: it says so, and a second one cannot
+    // restart the dial the first is waiting on.
+    val committing = castStart.isCommitting() || castQueued == item.uriKey
     val request = rememberDetailVideoFrameRequest(item)
     val art = item.rememberFilmArt()
     val posterPath = art?.poster
@@ -220,9 +227,10 @@ fun DetailScreen(
         else -> null
     }
     val backDescription = stringResource(R.string.a11y_back_to_library)
-    // Null until the probe answers. Starting at NONE would print "SDR" — a verdict — for
-    // every file in the window between opening this page and reading its container.
-    val hdr by produceState<HdrType?>(initialValue = null, item.uri) {
+    // Null until the probe answers, unless an earlier probe of this file already has.
+    // Starting at NONE would print "SDR" — a verdict — for every file in the window between
+    // opening this page and reading its container.
+    val hdr by produceState<HdrType?>(initialValue = remember(item.uri) { MediaProbe.cachedHdr(item.uri) }, item.uri) {
         value = MediaProbe.detectHdr(context, item.uri)
     }
     val refusal = unplayable[item.uriKey]
@@ -460,6 +468,7 @@ fun DetailScreen(
                     glowIn = { tracks?.let { flipGlowPresence(it.glow.value, it.move.value) } ?: 1f },
                     chevronsIn = { tracks?.chevrons?.value ?: 1f },
                     captionIn = { tracks?.caption?.value ?: 1f },
+                    leaving = leaving,
                     reveal = padReveal,
                     revealLabel = stringResource(R.string.a11y_synopsis_open),
                     modifier = Modifier

@@ -289,6 +289,14 @@ internal fun LibraryScreen(
     val currentHidden by rememberUpdatedState(hidden)
     val stableActive = remember { { currentActive() } }
     val stableHidden = remember { { currentHidden() } }
+    // A detail page settled over the grid: it is opaque, and nothing under it is seen.
+    val coveredByPage = remember(animatedScope) {
+        {
+            animatedScope?.transition?.let {
+                it.currentState == EnterExitState.PostExit && it.targetState == EnterExitState.PostExit
+            } == true
+        }
+    }
     // The scope and its source rows arrive together; search is applied locally below so
     // changing a query never asks MediaStore to walk the library again.
     // Held while the stack is hidden: a reload would compose tiles that start art lookups and
@@ -502,6 +510,11 @@ internal fun LibraryScreen(
                 .background(colors.canvas)
                 .statusBarsPadding(),
         ) {
+            // One set per layout pass rather than a scan per tile: every composed tile asks
+            // this on each scroll frame, through its flip's enabled check.
+            val visibleKeys = remember(uiState.grid) {
+                derivedStateOf { uiState.grid.layoutInfo.visibleItemsInfo.mapTo(HashSet()) { it.key } }
+            }
             LazyVerticalGrid(
                 // Adaptive rather than a fixed pair: rotation and foldables widen the row, and
                 // a fixed two-column split would stretch each 16:9 still into a letterbox sliver.
@@ -536,6 +549,7 @@ internal fun LibraryScreen(
                         signal = signal,
                         wifiLinkUp = wifiLinkUp,
                         hidden = stableHidden,
+                        covered = coveredByPage,
                     )
                 }
                 if (supportInvitationVisible) {
@@ -648,7 +662,7 @@ internal fun LibraryScreen(
                         animatedScope = animatedScope,
                         cardFlip = cardFlip,
                         // The cache window keeps rows composed past the viewport.
-                        placed = { uiState.grid.layoutInfo.visibleItemsInfo.any { it.key == item.id } },
+                        placed = { item.id in visibleKeys.value },
                         modifier = Modifier
                             .animateItem(
                                 fadeInSpec = motionScheme.defaultEffectsSpec(),
@@ -857,14 +871,15 @@ internal fun linkPillState(paired: Boolean, casting: Boolean, wifiLinkUp: Boolea
  * record before its first poll has run, so a null band there means both "nothing has
  * looked yet" and "Wi-Fi is down". The pill states the second one, and this screen is
  * rebuilt on every entry, so keying on it would open the library amber on a healthy
- * phone every single time. The first answer is therefore read inline, on the frame the
- * pill first needs it; a `true` from the shared poll is then proof and costs nothing,
- * and only its ambiguous `false` is asked again here.
+ * phone every single time. The first answer is therefore the last one any read of the
+ * link gave, read inline only when there has been none; a `true` from the shared poll is
+ * then proof and costs nothing, and its ambiguous `false` — which is also what corrects a
+ * stale first answer — is asked again here, off the main thread.
  */
 @Composable
 private fun rememberWifiLinkUp(signal: State<SignalInfo>, polling: () -> Boolean): State<Boolean> {
     val context = LocalContext.current
-    val confirmed = remember(context) { mutableStateOf(NetworkUtils.getWifiLinkInfo(context) != null) }
+    val confirmed = remember(context) { mutableStateOf(NetworkUtils.lastKnownWifiLinkInfo(context) != null) }
     val currentPolling by rememberUpdatedState(polling)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(context, signal, lifecycle) {
@@ -916,10 +931,13 @@ private fun LinkPill(
     signal: State<SignalInfo>,
     wifiLinkUp: State<Boolean>,
     hidden: () -> Boolean,
+    covered: () -> Boolean = { false },
 ) {
     val colors = LocalFlickColors.current
     val motionScheme = MaterialTheme.motionScheme
     val reduceMotion = rememberReduceMotion()
+    // The dot's pulse asks for a frame every vsync; under a page it is drawing for no one.
+    val pageOver by remember(covered) { derivedStateOf { covered() } }
     // Unwrapped here rather than by the caller: the answer changes only when Wi-Fi does,
     // and this is the deepest scope that needs it, so the grid behind it never rebuilds.
     val state = linkPillState(
@@ -1086,7 +1104,7 @@ private fun LinkPill(
                             LiveDot(
                                 color = dot,
                                 size = 10.dp,
-                                pulsing = face.playing,
+                                pulsing = face.playing && !pageOver,
                             )
                             Text(
                                 text = face.line,

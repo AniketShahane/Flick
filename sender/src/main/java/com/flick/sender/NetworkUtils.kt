@@ -26,6 +26,22 @@ data class WifiLinkInfo(
  * dongles and hotspot interfaces alike.
  */
 object NetworkUtils {
+    /** A read that has happened, so a null answer is told apart from no read at all. */
+    private class Known<T>(val value: T)
+
+    @Volatile private var siteLocalKnown: Known<String?>? = null
+    @Volatile private var wifiLinkKnown: Known<WifiLinkInfo?>? = null
+
+    /**
+     * The last [getSiteLocalIpv4] answer, read now only if there has never been one. For a
+     * first frame that a poll on another thread corrects moments later.
+     */
+    fun lastKnownSiteLocalIpv4(): String? = siteLocalKnown.let { if (it != null) it.value else getSiteLocalIpv4() }
+
+    /** As [lastKnownSiteLocalIpv4], for [getWifiLinkInfo]. */
+    fun lastKnownWifiLinkInfo(context: Context): WifiLinkInfo? =
+        wifiLinkKnown.let { if (it != null) it.value else getWifiLinkInfo(context) }
+
 
     fun isOwnedLanIpv4(ip: String): Boolean {
         if (!com.flick.sender.net.PairLaunch.isCanonicalIpv4(ip)) return false
@@ -45,7 +61,9 @@ object NetworkUtils {
      * Loopback and link-local (169.254/16) addresses are skipped. When several
      * candidates exist, a Wi-Fi (`wlan*`) interface is preferred.
      */
-    fun getSiteLocalIpv4(): String? {
+    fun getSiteLocalIpv4(): String? = readSiteLocalIpv4().also { siteLocalKnown = Known(it) }
+
+    private fun readSiteLocalIpv4(): String? {
         var fallback: String? = null
         try {
             val interfaces = NetworkInterface.getNetworkInterfaces() ?: return null
@@ -99,8 +117,10 @@ object NetworkUtils {
      * Reads this phone's own Wi-Fi link (band / link speed / RSSI), or `null` when
      * Wi-Fi isn't the active link or its frequency can't be read.
      */
+    fun getWifiLinkInfo(context: Context): WifiLinkInfo? = readWifiLinkInfo(context).also { wifiLinkKnown = Known(it) }
+
     @Suppress("DEPRECATION")
-    fun getWifiLinkInfo(context: Context): WifiLinkInfo? {
+    private fun readWifiLinkInfo(context: Context): WifiLinkInfo? {
         // WifiManager.connectionInfo is deprecated since API 31, but it is the
         // only permission-cheap way (ACCESS_WIFI_STATE, already held) to read our
         // own link's band/speed/RSSI; the API 31+ replacement routes through a

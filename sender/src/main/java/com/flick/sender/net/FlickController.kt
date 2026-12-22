@@ -252,6 +252,16 @@ internal fun routeIdleForNameRefresh(route: Route): Boolean =
 internal fun blockWaitStandsDown(from: Route, to: Route, waiting: Boolean): Boolean =
     waiting && from is Route.Failure && to !is Route.Failure
 
+/**
+ * Whether a flick is still on its way to a cast. A film is queued only while the run carrying
+ * it is alive: a run that ends without clearing it has dropped it, and the page that showed
+ * it as sending must give the pad back.
+ */
+internal object CastQueuePolicy {
+    fun queued(pending: Boolean, probeRunning: Boolean, runActive: Boolean): Boolean =
+        probeRunning || (pending && runActive)
+}
+
 /** A secret-free, monotonic result signal for a manual pairing form. */
 internal data class ManualPairAttemptEvent(
     val startedGeneration: Long = 0L,
@@ -541,10 +551,19 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
     // Whether the activity is started. Written on main only; volatile because the doorbell's
     // listener thread reads it to choose a knock's reply.
     @Volatile private var foreground = false
+    // Ahead of every setter that writes it.
+    private val _castQueued = MutableStateFlow<String?>(null)
     // Every dial, resume and name refresh runs here; its run keeps discovery wanted, except
     // [knockResumeJob]'s: a silent resume dials stored addresses only and reads no browse.
     private var pairingJob: Job? = null
-        set(value) { field = value; trackDiscoveryDemand(value) }
+        set(value) {
+            field = value
+            trackDiscoveryDemand(value)
+            refreshCastQueued()
+            // A run can end without clearing the film queued behind it — superseded, or a
+            // resume that ends on the repair face — and the flag may not outlive it.
+            value?.invokeOnCompletion { refreshCastQueued() }
+        }
     private var knockResumeJob: Job? = null
     private var knockResumeTvId: String? = null
     // The silent resume running now. Volatile because the doorbell's listener thread reads its
@@ -589,6 +608,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
             val cleared = field != null && value == null
             field = value
             if (cleared) tvLibrary.onCastQueueCleared()
+            refreshCastQueued()
         }
     private val _subtitleOwnerKey = MutableStateFlow<String?>(null)
 
@@ -632,6 +652,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
             val cleared = field != null && value == null
             field = value
             if (cleared) tvLibrary.onCastQueueCleared()
+            refreshCastQueued()
         }
     private var retryItem: CastRequest? = null
     private var currentRequest: CastRequest? = null
@@ -813,6 +834,14 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
     // everything that reads it as one — the dock, the busy face.
     private val _startupRetryItem = MutableStateFlow<MediaItem?>(null); val startupRetryItem = _startupRetryItem.asStateFlow()
     private val _castStart = MutableStateFlow<CastStartState>(CastStartState.Idle); val castStart = _castStart.asStateFlow()
+
+    /**
+     * The film ([MediaItem.uriKey]) of a flick accepted but still behind a dial or a liveness
+     * check, both of which leave [castStart] Idle for up to seconds; null when none is. That
+     * film's detail page reads it as already sending. Another film's page does not: flicking
+     * it replaces the queued one, as it always has.
+     */
+    val castQueued: StateFlow<String?> get() = _castQueued
     private val _castFailure = MutableStateFlow<CastFailure?>(null); val castFailure = _castFailure.asStateFlow()
     // The failed cast's item outlives the cast record the terminal tears down: the error
     // face offers to play it here, and both the tile and the detail sheet remember it.
@@ -3427,6 +3456,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         currentRequest = request
         castStartedAtMs = SystemClock.elapsedRealtime()
         IncidentJournal.record("cast_start", "retry" to (startupRetrying?.logName ?: "none"))
+        tvLogs.onCastStarting()
         _castFailure.value = null
         _failureItem.value = null
         _failureLinkVerdict.value = LinkVerdict.Unknown
@@ -3460,12 +3490,20 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
                 // holds no site-local address at all. It is also the commonest no-LAN case
                 // — Wi-Fi simply off — and the one no wire code could ever report, because
                 // nothing is dialed to report it.
-                if (ownLanIpv4() == null) throw CastStartupFailure(SourceFault.NO_LAN_ADDRESS)
+                // Every interface walk here runs off main: this is the jump's first frames.
+                // A teardown that does not cancel this job (a terminal failure, a Stop) can
+                // land while a walk is suspended; past it, nothing may act for this cast.
+                fun superseded() = !castGate.isCurrent(castId, thisGeneration) || currentCastId != castId
+                val ownLan = withContext(Dispatchers.Default) { ownLanIpv4() }
+                if (superseded()) return@launch
+                if (ownLan == null) throw CastStartupFailure(SourceFault.NO_LAN_ADDRESS)
                 val endpoint = control.authenticatedEndpoint() ?: throw CastStartupFailure("control_unreachable")
+                val ownsPeerIp = withContext(Dispatchers.Default) { com.flick.sender.NetworkUtils.isOwnedLanIpv4(endpoint.peerIp) }
+                if (superseded()) return@launch
                 // The authenticated socket is the strongest witness there is: this phone
                 // completed a keyed exchange with that address moments ago.
                 dialedHost = DialedHost(endpoint.host, liveVerified = true)
-                if (!com.flick.sender.NetworkUtils.isOwnedLanIpv4(endpoint.peerIp)) throw CastStartupFailure("no_compatible_lan")
+                if (!ownsPeerIp) throw CastStartupFailure("no_compatible_lan")
                 if (item.uri.scheme != "content") throw CastStartupFailure("source_unavailable")
                 // MediaStore leaves SIZE null for files its scanner never finished, and
                 // MediaHttpServer stats the descriptor for its own range math regardless —
@@ -3514,7 +3552,9 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
                 )
                 // endpoint() strips the path: the /v/{token} segment IS the capability.
                 FlickLog.i("cast", "source ready ${FlickLog.endpoint(videoUrl)} subtitle=${subUrl != null}")
-                servedInterface = server.lanIp?.let(com.flick.sender.NetworkUtils::interfaceOwning)
+                val served = server.lanIp?.let { withContext(Dispatchers.Default) { com.flick.sender.NetworkUtils.interfaceOwning(it) } }
+                if (superseded()) return@launch
+                servedInterface = served
                 accepted = CompletableDeferred(); ready = CompletableDeferred(); publishCastStart(CastStartState.AwaitingAcceptance(castId))
                 loadSentCastId = castId
                 val title = ControlProtocolV2.normalizedLabel(displayedVideoName(item.name), 200)
@@ -3561,7 +3601,11 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
                 val firstFrameWaitStartedAtMs = SystemClock.elapsedRealtime()
                 (withTimeoutOrNull(CastStartupPolicy.FIRST_FRAME_PROBE_MS) { ready?.await() }
                     ?: run {
-                        probeDirectLink(loadLine, ready, "startup_unanswered")
+                        // Beside the wait and not ahead of it: a first frame landing while the
+                        // ping is out is owed NowPlaying then, not when the pong window ends.
+                        val probedLine = loadLine
+                        val probedReady = ready
+                        launch { probeDirectLink(probedLine, probedReady, "startup_unanswered") }
                         val leftMs = CastStartupPolicy.FIRST_FRAME_TIMEOUT_MS -
                             (SystemClock.elapsedRealtime() - firstFrameWaitStartedAtMs)
                         withTimeoutOrNull(leftMs.coerceAtLeast(1L)) { ready?.await() }
@@ -4124,6 +4168,10 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
     private val _pairCodeRevision = MutableStateFlow(0L); val pairCodeRevision = _pairCodeRevision.asStateFlow()
     private fun clearEnteredCode() { _pairCodeRevision.value = pairCodeReset.clear() }
     private fun castProbeRunning(): Boolean = castProbeAttempt?.let(pairingGate::isCurrent) == true
+    private fun refreshCastQueued() {
+        val queued = CastQueuePolicy.queued(pendingCast != null, castProbeRunning(), pairingJob?.isActive == true)
+        _castQueued.value = if (queued) pendingCast?.item?.uriKey else null
+    }
     private fun beginPairingAttempt(): Long {
         abandonReattach(); invalidatePairingAttempt(); _connectSilent.value = false; return pairingGate.begin()
     }
@@ -4150,6 +4198,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         if (castProbeRunning()) pendingCast = null
         castProbeAttempt = null
         pairingGate.invalidate(); pairingJob?.cancel(); pairingJob = null; silentRun = null; control.cancelUnauthenticated()
+        refreshCastQueued()
     }
     private class CastStartupFailure(val code: String) : RuntimeException()
 

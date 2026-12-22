@@ -58,6 +58,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -205,15 +206,19 @@ import com.flick.receiver.util.ScreenWakeHelper
 import com.flick.receiver.util.keepScreenOnWhilePresenting
 import com.flick.receiver.util.preferredWindowRefreshRate
 import com.flick.receiver.util.refreshRateHintDelayMs
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -222,6 +227,7 @@ import java.util.concurrent.atomic.AtomicReference
  * 2 s poll was the second half of the rebind-churn loop.
  */
 private const val RECONCILE_SAFETY_NET_MS = 10_000L
+private const val WIFI_TELEMETRY_PERIOD_MS = 2_000L
 
 /** Surfaces that do not contain the decoded video and may safely crossfade. */
 internal enum class StandbySurface { Pair, PairSuccess, Idle, Settings }
@@ -873,7 +879,7 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
             /** True when the control server has just bound or re-listened. */
             suspend fun reconcile(addressMoved: Boolean): Boolean {
                 if (!bindingGate.mayBindOrAdvertise()) return false
-                var host = LanAddress.current()
+                var host = withContext(Dispatchers.IO) { LanAddress.current() }
                 var blipped = false
                 val held = boundHost
                 if (host == null && held != null) {
@@ -890,7 +896,7 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
                     while (verdict == LanBlipVerdict.WAIT) {
                         delay(LanBlipPolicy.LAN_BLIP_RESAMPLE_MS)
                         if (!bindingGate.mayBindOrAdvertise()) return false
-                        host = LanAddress.current()
+                        host = withContext(Dispatchers.IO) { LanAddress.current() }
                         verdict = LanBlipPolicy.decide(
                             held,
                             host,
@@ -907,7 +913,7 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
                     // non-site-local address is online and has already taken the advice
                     // the waiting-for-Wi-Fi card gives.
                     lanHost = null
-                    anyIpv4 = LanAddress.hasAnyIpv4()
+                    anyIpv4 = withContext(Dispatchers.IO) { LanAddress.hasAnyIpv4() }
                     if (boundHost != null) release("no_lan_address", boundHost)
                     return false
                 }
@@ -979,6 +985,14 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
     // STARTED so nothing polls a released player while backgrounded.
     LaunchedEffect(controller, lifecycleOwner) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            // Off the main thread: the Wi-Fi read is a binder call, and the radio only
+            // refreshes RSSI every few seconds anyway. Stops with this feed.
+            launch(Dispatchers.IO) {
+                while (isActive) {
+                    controller.refreshWifiTelemetry()
+                    delay(WIFI_TELEMETRY_PERIOD_MS)
+                }
+            }
             var tick = 0
             while (isActive) {
                 val frame = controller.readPlaybackState()
@@ -1339,7 +1353,13 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
     // chrome — see the key handler — and while the two lived in one effect the
     // seek flag flipping true summoned it anyway, one frame later, on the app's
     // behalf.
-    LaunchedEffect(session.chromePoke, filmPhase) { chromeVisible = true }
+    //
+    // The poke is collected rather than keyed on: every remote key bumps it, and a key
+    // read here would recompose this whole screen once per press. The flow's first
+    // value stands in for the launch a key change used to cause.
+    LaunchedEffect(session, filmPhase) {
+        snapshotFlow { session.chromePoke }.collect { chromeVisible = true }
+    }
 
     // Auto-hide (chromeFade), re-armed on every poke and state change.
     //
@@ -1356,12 +1376,15 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
     // Re-armed once more when the picture comes up and again when it settles, so a
     // countdown begun in the tunnel or the resync blank does not take the chrome away
     // as the film lands.
-    LaunchedEffect(session.chromePoke, filmPhase, session.seeking, openPanel, chromeVisible, pictureUpEpoch, pictureSettled) {
+    LaunchedEffect(session, filmPhase, session.seeking, openPanel, chromeVisible, pictureUpEpoch, pictureSettled) {
         if (!chromeVisible) return@LaunchedEffect
         val resting = filmPhase == PlaybackPhase.Playing || filmPhase == PlaybackPhase.Paused
         if (!resting || session.seeking || openPanel != PlaybackPanel.None) return@LaunchedEffect
-        delay(4000L)
-        chromeVisible = false
+        // Each poke restarts the countdown, as the poke key used to.
+        snapshotFlow { session.chromePoke }.collectLatest {
+            delay(4000L)
+            chromeVisible = false
+        }
     }
 
     // Refresh-rate matching, best-effort and derived from the CURRENT stage rather

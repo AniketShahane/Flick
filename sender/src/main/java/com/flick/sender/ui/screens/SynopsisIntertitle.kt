@@ -364,6 +364,9 @@ internal fun IntertitleCard(
         Box(
             Modifier
                 .matchParentSize()
+                // Its own layer, so a flicker frame re-records this rect and not the card's
+                // light, face and lines beneath it.
+                .graphicsLayer {}
                 .drawBehind {
                     val b = brightness()
                     if (b < 1f) drawRect(Color.Black, alpha = 1f - b)

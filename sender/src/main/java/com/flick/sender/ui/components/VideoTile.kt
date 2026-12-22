@@ -649,7 +649,9 @@ fun VideoTile(
     }
     val handoff = LocalCardFlipHandoff.current
     val flipKey = cardFlipKey(item.id)
-    val badge = flipScopes?.let { (_, animated) -> rememberTileBadgeTrack(animated.transition, cardFlip) }
+    val badge = flipScopes?.let { (_, animated) ->
+        (animated as? TileBadgeSource)?.tileBadge ?: rememberTileBadgeTrack(animated.transition, cardFlip)
+    }
     // How much of the slot — its ground and shadow — is gone from under
     // the card. Coming back it follows the card's own travel, so it is whole as the card lands.
     val slot: () -> Float = {

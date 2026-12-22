@@ -46,6 +46,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -101,8 +102,10 @@ import com.flick.sender.ui.components.NavShellMargin
 import com.flick.sender.ui.components.NowPlayingDock
 import com.flick.sender.ui.components.RevealOrigin
 import com.flick.sender.ui.components.RevealTarget
+import com.flick.sender.ui.components.TileBadgeSource
 import com.flick.sender.ui.components.originRevealMask
 import com.flick.sender.ui.components.remoteCardBounds
+import com.flick.sender.ui.components.rememberTileBadgeTrack
 import com.flick.sender.ui.motion.animatingFrameRate
 import com.flick.sender.ui.theme.LocalFlickColors
 import com.flick.sender.ui.theme.Motion
@@ -959,7 +962,9 @@ private fun LibraryStack(
     val tileTransition = stack.createChildTransition(label = "library") { shown ->
         if (shown != null) EnterExitState.PostExit else EnterExitState.Visible
     }
-    val tileScope = remember(tileTransition) { StackVisibilityScope(tileTransition) }
+    // Paired exactly as the tiles would pair it: they flip only with motion on.
+    val tileBadge = rememberTileBadgeTrack(tileTransition, paired = !reduceMotion)
+    val tileScope = remember(tileTransition, tileBadge) { StackVisibilityScope(tileTransition, tileBadge) }
     // With motion reduced the card does not turn: the two pages simply cross.
     val gridAlpha = tileTransition.animateFloat(
         transitionSpec = { motionScheme.fastEffectsSpec() },
@@ -1023,7 +1028,8 @@ private fun LibraryStack(
 /** A visibility scope over a transition the caller owns, for content that is never disposed. */
 private class StackVisibilityScope(
     override val transition: Transition<EnterExitState>,
-) : AnimatedVisibilityScope
+    override val tileBadge: State<Float>,
+) : AnimatedVisibilityScope, TileBadgeSource
 
 /**
  * The library stacks composed beside the route switch. Each is recorded into its own layer and
