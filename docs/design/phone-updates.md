@@ -107,7 +107,8 @@ and settings. Find out which key signed the installed builds before adding the s
 (`apksigner verify --print-certs` on the APK that was installed, or the pinned digest against
 `adb shell dumpsys package com.flick.sender`).
 
-**Bootstrap.** Install one release build from the Mac that has the API keys in
+**Bootstrap.** Needed only while the `release` environment holds no API keys (§7), which was
+the case until 2026-12-10. Install one release build from the Mac that has the API keys in
 `local.properties` (§7) **and** is signed by that same keystore. Every later GitHub build then
 updates it. `local.properties` is per checkout and not in git, so a new git worktree has none:
 a build from one is keyless unless the file is copied in, and the build says which it is
@@ -212,6 +213,11 @@ owner has put them in the `release` environment, beside the signing secrets:
 `_8_URL` / `_15_URL`. Pull-request builds never see them, and nothing is committed. They are
 then inside a public APK and can be read out of it, as they can from any app that ships them;
 that is the owner's call, and each one left unset is simply empty.
+
+The owner made that call on 2026-12-10: the keys are in the `release` environment, so every
+GitHub build from then on brings its own. Which ones a given build carries is in its Release
+run's log (`Flick phone build: TMDB key present|absent, …`) and on the phone's `[keys]` line
+(`bundled` for a key the build brought).
 
 Without them a GitHub build is keyless. `ApiKeys` stores a key a build brought in the private
 `flick_api_keys` preferences, excluded from backup and device transfer, and a keyless build
