@@ -36,3 +36,30 @@ HSPLcom/flick/receiver/ui/components/FilmSnapshotsKt$*;->**(**)**
 # cannot arrange either. `**` crosses `/` and `$`, so each line covers a whole package.
 HSPLcom/flick/receiver/ui/library/**;->**(**)**
 HSPLcom/flick/receiver/library/**;->**(**)**
+# The cast path itself: everything between a phone's cast frame and the first frame of
+# film. net/** includes StateFeedCadence and WifiAssociationMonitor.
+HSPLcom/flick/receiver/player/**;->**(**)**
+HSPLcom/flick/receiver/session/**;->**(**)**
+HSPLcom/flick/receiver/net/**;->**(**)**
+HSPLcom/flick/receiver/summon/**;->**(**)**
+# Kotlin 2 compiles their lambdas to `StageFilmLayers$lambda$…` methods on the facade.
+HSPLcom/flick/receiver/ReceiverAppKt;->StageFilmLayers**(**)**
+HSPLcom/flick/receiver/ReceiverAppKt;->PlayerSurface**(**)**
+HSPLcom/flick/receiver/ui/components/PillsKt;->**(**)**
+HSPLcom/flick/receiver/ui/components/PillsKt$*;->**(**)**
+HSPLcom/flick/receiver/ui/components/TvRevealKt;->**(**)**
+HSPLcom/flick/receiver/ui/components/TvRevealKt$*;->**(**)**
+HSPLcom/flick/receiver/ui/screens/IdleScreenKt;->**(**)**
+HSPLcom/flick/receiver/ui/screens/IdleScreenKt$*;->**(**)**
+HSPLcom/flick/receiver/ui/screens/MetricsOverlayKt;->**(**)**
+HSPLcom/flick/receiver/ui/screens/MetricsOverlayKt$*;->**(**)**
+HSPLcom/flick/receiver/update/UpdateServer;->**(**)**
+HSPLcom/flick/receiver/update/UpdateServer$*;->**(**)**
+HSPLcom/flick/receiver/logs/LogsServer;->**(**)**
+HSPLcom/flick/receiver/logs/LogsServer$*;->**(**)**
+HSPLcom/flick/receiver/util/DetailedLog;->**(**)**
+HSPLcom/flick/receiver/util/DetailedLog$*;->**(**)**
+HSPLcom/flick/receiver/util/IncidentJournal;->**(**)**
+HSPLcom/flick/receiver/util/IncidentJournal$*;->**(**)**
+HSPLcom/flick/receiver/util/CrashRecorder;->**(**)**
+HSPLcom/flick/receiver/util/CrashRecorder$*;->**(**)**

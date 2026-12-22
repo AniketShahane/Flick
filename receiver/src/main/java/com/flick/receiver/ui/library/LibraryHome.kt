@@ -190,7 +190,7 @@ internal fun HomePane(state: LibraryState, catalog: LibraryCatalog, shelves: Lib
                 var index = 0
                 hero?.let { pick ->
                     val at = index++
-                    item(key = "hero") {
+                    item(key = "hero", contentType = "hero") {
                         HomeHero(
                             pick = pick,
                             detail = details[pick.item.id],
@@ -203,7 +203,7 @@ internal fun HomePane(state: LibraryState, catalog: LibraryCatalog, shelves: Lib
                 }
                 if (shelves.continueWatching.isNotEmpty()) {
                     val at = index++
-                    item(key = "continue") {
+                    item(key = "continue", contentType = "landscapeRow") {
                         ShelfRow(stringResource(R.string.libui_row_continue), "continue", shelves.continueWatching, { it.id }, pane, rowSpec, settles(at)) { item, key ->
                             LandscapeItemTile(item, key, pane, title = rowTitle(item), meta = continueMeta(item))
                         }
@@ -211,7 +211,7 @@ internal fun HomePane(state: LibraryState, catalog: LibraryCatalog, shelves: Lib
                 }
                 if (shelves.nextEpisodes.isNotEmpty()) {
                     val at = index++
-                    item(key = "next") {
+                    item(key = "next", contentType = "landscapeRow") {
                         ShelfRow(stringResource(R.string.libui_row_next), "next", shelves.nextEpisodes, { it.id }, pane, rowSpec, settles(at)) { item, key ->
                             LandscapeItemTile(item, key, pane, title = rowTitle(item), meta = LibraryFormat.episodeLabel(item).orEmpty())
                         }
@@ -219,7 +219,7 @@ internal fun HomePane(state: LibraryState, catalog: LibraryCatalog, shelves: Lib
                 }
                 if (shelves.recentlyAdded.isNotEmpty()) {
                     val at = index++
-                    item(key = "recent") {
+                    item(key = "recent", contentType = "landscapeRow") {
                         ShelfRow(stringResource(R.string.libui_row_recent), "recent", shelves.recentlyAdded, { it.id }, pane, rowSpec, settles(at)) { item, key ->
                             LandscapeItemTile(item, key, pane, title = item.title, meta = itemMeta(item))
                         }
@@ -227,7 +227,7 @@ internal fun HomePane(state: LibraryState, catalog: LibraryCatalog, shelves: Lib
                 }
                 if (shelves.shows.isNotEmpty()) {
                     val at = index++
-                    item(key = "shows") {
+                    item(key = "shows", contentType = "posterRow") {
                         ShelfRow(stringResource(R.string.libui_row_shows), "shows", shelves.shows, { it.key }, pane, rowSpec, settles(at)) { show, key ->
                             PosterShowTile(show, key, pane)
                         }
@@ -235,7 +235,7 @@ internal fun HomePane(state: LibraryState, catalog: LibraryCatalog, shelves: Lib
                 }
                 if (shelves.films.isNotEmpty()) {
                     val at = index++
-                    item(key = "films") {
+                    item(key = "films", contentType = "posterRow") {
                         ShelfRow(stringResource(R.string.libui_row_films), "films", shelves.films, { it.id }, pane, rowSpec, settles(at)) { item, key ->
                             PosterItemTile(item, key, pane)
                         }
@@ -243,7 +243,7 @@ internal fun HomePane(state: LibraryState, catalog: LibraryCatalog, shelves: Lib
                 }
                 if (shelves.homeVideos.isNotEmpty()) {
                     val at = index++
-                    item(key = "homeVideos") {
+                    item(key = "homeVideos", contentType = "landscapeRow") {
                         ShelfRow(stringResource(R.string.libui_row_home_videos), "homeVideos", shelves.homeVideos, { it.id }, pane, rowSpec, settles(at)) { item, key ->
                             LandscapeItemTile(item, key, pane, title = item.title, meta = itemMeta(item))
                         }
@@ -251,7 +251,7 @@ internal fun HomePane(state: LibraryState, catalog: LibraryCatalog, shelves: Lib
                 }
                 // Room for the last row to reach the top too; without it the column stops short and
                 // leaves the row above sliced by the top edge.
-                item(key = "end") { Spacer(Modifier.fillParentMaxHeight(TRAILING_ROOM)) }
+                item(key = "end", contentType = "end") { Spacer(Modifier.fillParentMaxHeight(TRAILING_ROOM)) }
             }
         }
     }

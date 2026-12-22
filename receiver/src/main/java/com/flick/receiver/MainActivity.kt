@@ -7,6 +7,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.CompositionLocalProvider
 import com.flick.receiver.net.NsdAdvertiser
+import com.flick.receiver.player.DecoderWarmup
 import com.flick.receiver.ui.theme.warmBundledTypefaces
 import com.flick.receiver.update.UpdateFiles
 import com.flick.receiver.util.CrashRecorder
@@ -63,6 +64,7 @@ class MainActivity : ComponentActivity() {
         Thread({ warmBundledTypefaces(applicationContext) }, "flick-font-warm")
             .apply { isDaemon = true }
             .start()
+        DecoderWarmup.startOnce()
 
         setContent {
             CompositionLocalProvider(LocalWindowEntrance provides entrance) {

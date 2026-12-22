@@ -194,6 +194,19 @@ class PlayerController(context: Context) : SessionPlayer {
     private val subtitleHoldExpiry = Runnable { updateWantsData() }
     private val wifiLinkJournal = WifiLinkJournal()
 
+    /** One Wi-Fi read; a null [link] is a real "not on Wi-Fi", unlike no sample at all. */
+    private class WifiSample(val link: WifiTelemetry.Link?)
+
+    @Volatile private var wifiSample: WifiSample? = null
+
+    /**
+     * Reads the TV's Wi-Fi link into the value [snapshot] copies. Call it off the main
+     * thread: `getConnectionInfo` is a binder call into system_server.
+     */
+    fun refreshWifiTelemetry() {
+        wifiSample = WifiSample(WifiTelemetry.read(appContext))
+    }
+
     /** Stamps media-route bytes only: a subtitle fetch is not the film arriving. Loader thread. */
     private val mediaByteListener = object : TransferListener {
         override fun onTransferInitializing(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) = Unit
@@ -2868,8 +2881,11 @@ class PlayerController(context: Context) : SessionPlayer {
             IncidentJournal.record("load_recovered", "streak_ms" to it.streakMs, "errors" to it.errors)
         }
 
-        val wifi = WifiTelemetry.read(appContext)
-        wifiLinkJournal.observe(wifi)
+        val sample = wifiSample
+        val wifi = sample?.link
+        // Before the first read there is nothing to journal, and a null link there
+        // would record a drop that never happened.
+        if (sample != null) wifiLinkJournal.observe(wifi)
 
         return DiagnosticsSnapshot(
             playbackState = instrumentation.playbackState,

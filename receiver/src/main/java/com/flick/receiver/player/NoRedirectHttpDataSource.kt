@@ -88,6 +88,23 @@ class NoRedirectRequestGate {
 }
 
 /**
+ * Ends one response body. A body left unread is cut by disconnecting first: Android's
+ * OkHttp-backed stream would otherwise read and discard the rest of a `bytes=N-` range
+ * for up to 100 ms on close, and Media3 starts the next load (a seek, a resume) only
+ * after that close returns. The stream's own close then fails on the dead socket, which
+ * is expected and swallowed. A fully read body keeps the clean close-then-disconnect.
+ */
+internal fun closeHttpBody(stream: InputStream?, connection: HttpURLConnection?, bodyFullyRead: Boolean) {
+    if (bodyFullyRead) {
+        try { stream?.close() } finally { connection?.disconnect() }
+        return
+    }
+    try { connection?.disconnect() } finally {
+        try { stream?.close() } catch (_: IOException) { }
+    }
+}
+
+/**
  * A deliberately narrow HTTP data source for the pinned, byte-range media URL.
  *
  * Media3's stock data source only guarantees cross-protocol redirects can be
@@ -202,7 +219,7 @@ private class NoRedirectHttpDataSource(
     override fun getUri(): Uri? = resolvedUri
 
     override fun close() {
-        try { stream?.close() } finally {
+        try { closeHttpBody(stream, connection, bodyFullyRead = bytesRemaining == 0L) } finally {
             stream = null
             closeConnectionOnly()
             resolvedUri = null

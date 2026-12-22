@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -18,6 +19,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -222,15 +224,58 @@ fun TvScrubBar(
     focusRequester: FocusRequester? = null,
     onFocusChanged: (Boolean) -> Unit = {},
 ) {
-    val confirmedFrac = frac(confirmedMs, durationMs)
-    val targetFrac = frac(targetMs, durationMs)
-    val bufFrac = frac(bufferedMs, durationMs)
-    val lagging = seeking && confirmedMs != targetMs
-    val targetLabel = stringResource(R.string.scrub_target, clock(targetMs))
-    val confirmedLabel = stringResource(R.string.scrub_confirmed, clock(confirmedMs))
+    TvScrubBar(
+        durationMs = durationMs,
+        confirmedMs = { confirmedMs },
+        bufferedMs = { bufferedMs },
+        targetMs = { targetMs },
+        modifier = modifier,
+        seeking = seeking,
+        playing = playing,
+        interactive = interactive,
+        focusRequester = focusRequester,
+        onFocusChanged = onFocusChanged,
+    )
+}
+
+/**
+ * The same bar fed by providers. The clocks move ten times a second during playback;
+ * read here only in the draw phase, in effects, and as whole seconds for the spoken
+ * labels, so a running film repaints the bar without recomposing it.
+ */
+@Composable
+internal fun TvScrubBar(
+    durationMs: Long,
+    confirmedMs: () -> Long,
+    bufferedMs: () -> Long,
+    targetMs: () -> Long,
+    modifier: Modifier = Modifier,
+    seeking: Boolean = false,
+    playing: Boolean = true,
+    interactive: Boolean = false,
+    focusRequester: FocusRequester? = null,
+    onFocusChanged: (Boolean) -> Unit = {},
+) {
+    val confirmedNow = rememberUpdatedState(confirmedMs)
+    val bufferedNow = rememberUpdatedState(bufferedMs)
+    val currentSeeking = rememberUpdatedState(seeking)
+    val durationNow = rememberUpdatedState(durationMs)
+    // The target is read at composition, and only while seeking: the session ends a
+    // seek and overwrites the target with the position on one tick, and the landing
+    // ring below must see the two change together, as `seeking` arrives here. Off a
+    // seek the target is the position anyway, so nothing reads it then.
+    val steeredMs: Long? = if (seeking) targetMs() else null
+    val liveTarget = rememberUpdatedState(steeredMs)
+    val lagging = steeredMs != null && confirmedMs() != steeredMs
+    val confirmedSeconds by remember { derivedStateOf { confirmedNow.value().coerceAtLeast(0L) / 1_000L } }
+    val confirmedLabel = stringResource(R.string.scrub_confirmed, clock(confirmedSeconds * 1_000L))
     val syncingLabel = stringResource(R.string.syncing)
     val seekHint = stringResource(R.string.scrub_focus_hint)
-    val accessibilityLabel = if (lagging) "$targetLabel, $confirmedLabel" else confirmedLabel
+    val accessibilityLabel = if (steeredMs != null && lagging) {
+        stringResource(R.string.scrub_target, clock(steeredMs)) + ", " + confirmedLabel
+    } else {
+        confirmedLabel
+    }
 
     val reducedMotion = LocalReducedMotion.current
     val interaction = remember { MutableInteractionSource() }
@@ -238,9 +283,10 @@ fun TvScrubBar(
     // Reported to the app, which is what lets the Activity-level policy hand
     // physical left/right to this bar instead of to the focus system.
     LaunchedEffect(focused) { onFocusChanged(focused) }
-    val headFrac = if (seeking) targetFrac else confirmedFrac
-    val playhead = remember { Animatable(headFrac) }
-    val liveFrac = rememberUpdatedState(headFrac)
+    val liveFrac = remember {
+        derivedStateOf { frac(liveTarget.value ?: confirmedNow.value(), durationNow.value) }
+    }
+    val playhead = remember { Animatable(Snapshot.withoutReadObservation { liveFrac.value }) }
     val jumpFrac = rememberUpdatedState(
         if (durationMs > 0L) RECONCILE_JUMP_MS.toFloat() / durationMs.toFloat() else Float.MAX_VALUE,
     )
@@ -266,7 +312,7 @@ fun TvScrubBar(
     // test, a stopped session) never claims the film is running, and therefore
     // never starts a frame loop.
     var clockRunning by remember { mutableStateOf(false) }
-    val liveConfirmed = rememberUpdatedState(confirmedMs)
+    val liveConfirmed = remember { derivedStateOf { confirmedNow.value() } }
     LaunchedEffect(Unit) {
         var previous: Long? = null
         snapshotFlow { liveConfirmed.value }.collectLatest { ms ->
@@ -285,7 +331,6 @@ fun TvScrubBar(
     val phase = remember { mutableFloatStateOf(0f) }
     val wavePath = remember { Path() }
     val currentPlaying = rememberUpdatedState(playing)
-    val currentSeeking = rememberUpdatedState(seeking)
     val currentReducedMotion = rememberUpdatedState(reducedMotion)
     // Geometry grows on a spatial spring and flattens on effects: an amplitude
     // that rings past zero inverts the wave, which is a claim the bar is not
@@ -354,7 +399,6 @@ fun TvScrubBar(
     // The TV's acknowledgement that a seek landed. `seekTargetMs` is overwritten
     // with the position on the same tick that ends `seeking`, so the target that
     // counts is the one latched while the seek was still in flight.
-    val liveTarget = rememberUpdatedState(targetMs)
     val ringSlots = remember { arrayOf(RingSlot(), RingSlot()) }
     val ringCursor = remember { RingCursor() }
     val ringRetireSpec = rememberUpdatedState(FlickMotion.fastStateEffects<Float>())
@@ -385,11 +429,11 @@ fun TvScrubBar(
         }
         var was = currentSeeking.value
         var origin = liveConfirmed.value
-        var target = liveTarget.value
+        var target = liveTarget.value ?: liveConfirmed.value
         snapshotFlow { Triple(currentSeeking.value, liveTarget.value, liveConfirmed.value) }
             .collect { (s, t, c) ->
                 if (s && !was) origin = c
-                if (s) target = t
+                if (s && t != null) target = t
                 if (was && !s && seekLandingConfirmed(target, origin, c)) fire()
                 was = s
             }
@@ -433,6 +477,9 @@ fun TvScrubBar(
             // knob's halo and the focus ring are painted outside these 20 dp.
             .graphicsLayer(),
     ) {
+        val confirmedFrac = frac(confirmedNow.value(), durationMs)
+        val targetFrac = frac(liveTarget.value ?: confirmedNow.value(), durationMs)
+        val bufFrac = frac(bufferedNow.value(), durationMs)
         val cy = size.height / 2f
         val barH = 6.dp.toPx()
         val r = barH / 2f

@@ -293,16 +293,25 @@ private fun LibraryRoot(
             catalog == null || shelves == null -> LoadingState()
             else -> key(top.serial) {
                 val memory = memories.getOrPut(top.serial) { ScreenMemory() }
-                val pane = PaneContext(
-                    memory = memory,
-                    land = landing == top.serial,
-                    onLanded = { if (landing == top.serial) landing = null },
-                    fallback = tabFocus.getValue(rootTab),
-                    open = { route -> navigate(LibraryNav.push(stack, route, ++serials[0]), land = true) },
-                    crumb = crumbText(stack),
-                    phoneName = phoneName,
-                    under = stack.getOrNull(stack.size - 2)?.route,
-                )
+                val land = landing == top.serial
+                val fallback = tabFocus.getValue(rootTab)
+                val crumb = crumbText(stack)
+                val under = stack.getOrNull(stack.size - 2)?.route
+                // Kept across this scope's recompositions (the arrival fade settling, a
+                // landing clearing) so a page whose other inputs held still is skipped. The
+                // lambdas read `landing` and `stack` when called, never a captured copy.
+                val pane = remember(memory, land, fallback, crumb, phoneName, under) {
+                    PaneContext(
+                        memory = memory,
+                        land = land,
+                        onLanded = { if (landing == top.serial) landing = null },
+                        fallback = fallback,
+                        open = { route -> navigate(LibraryNav.push(stack, route, ++serials[0]), land = true) },
+                        crumb = crumb,
+                        phoneName = phoneName,
+                        under = under,
+                    )
+                }
                 Box(
                     Modifier
                         .fillMaxSize()
