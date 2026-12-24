@@ -108,6 +108,22 @@ class AudioTracksWireTest {
         assertEquals("ab", audioTrackWireName("a\uD83Cb"))
     }
 
+    /**
+     * A code point this TV's tables leave unassigned may be a format character on a phone
+     * running a newer Unicode, whose normaliser would strip it and refuse the frame.
+     */
+    @Test fun anUnassignedCodePointIsDroppedSoANewerPhoneCannotDisagree() {
+        val unassigned = intArrayOf(0x0378, 0xE0080, 0x10FFFE)
+        for (codePoint in unassigned) {
+            assertEquals(Character.UNASSIGNED.toInt(), Character.getType(codePoint))
+            val raw = "Hindi" + String(Character.toChars(codePoint)) + " dub"
+            assertEquals("U+%04X".format(codePoint), "Hindi dub", audioTrackWireName(raw))
+        }
+        // Dropped before the cap is measured, so it cannot eat into the 60.
+        val padded = "x".repeat(30) + String(Character.toChars(0x0378)).repeat(10) + "y".repeat(30)
+        assertEquals("x".repeat(30) + "y".repeat(30), audioTrackWireName(padded))
+    }
+
     @Test fun mimeIsPrintableAsciiUpToSixtyFourOrUnknown() {
         assertEquals("audio/eac3-joc", audioTrackWireMime("audio/eac3-joc"))
         assertEquals("unknown", audioTrackWireMime(null))

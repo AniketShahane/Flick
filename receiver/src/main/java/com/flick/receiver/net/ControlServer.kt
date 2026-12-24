@@ -93,6 +93,14 @@ class ControlServer(
          */
         val inheritedCast: AtomicReference<String?> = AtomicReference(null),
         /**
+         * Set while a `loadMedia` that may be a reattach is being adopted, and cleared
+         * only once its answer is on the way (or the frame turned out not to be one). The
+         * readopt makes this socket the cast's owner on the main thread before the worker
+         * sends `loadAccepted`/`loadReady`; a listing must never reach it in that gap.
+         * Written under [audioTracksFeed]'s monitor wherever a listing could race it.
+         */
+        val listingsHeld: AtomicBoolean = AtomicBoolean(false),
+        /**
          * When the phone last sent a command other than `ping`, on the monotonic clock.
          * Written by the read loop, read by the state feed's coroutine.
          */
@@ -396,17 +404,26 @@ class ControlServer(
     fun sendAudioTracks(castId: String, tracks: List<AudioTrackInfo>, forced: Boolean) {
         val entries = audioTrackWireEntries(tracks)
         if (entries.isEmpty()) return
-        val connection = active
-        val deliverable = connection != null &&
-            holdsLease(connection) &&
-            ownership.isCurrent(connection.token, connection.generation, castId) &&
-            speaksUnprompted(connection.inheritedCast.get())
-        if (!audioTracksFeed.offer(castId, entries, forced, deliverable)) {
-            if (forced) FlickLog.i("ws", "audioTracks drop reason=no_lease forced=true castIdFp=${FlickLog.fp(castId)}")
-            return
+        // One monitor over the hold check, the feed's decision and the queueing, shared
+        // with the reattach answer: a listing either goes out behind that answer or is
+        // remembered for it to carry — never lost between the two, never queued ahead of
+        // an older one.
+        synchronized(audioTracksFeed) {
+            val connection = active
+            val held = connection?.listingsHeld?.get() == true
+            val deliverable = connection != null &&
+                !held &&
+                holdsLease(connection) &&
+                ownership.isCurrent(connection.token, connection.generation, castId) &&
+                speaksUnprompted(connection.inheritedCast.get())
+            val lease = connection?.generation ?: -1L
+            if (!audioTracksFeed.offer(castId, entries, forced, deliverable, lease, SystemClock.elapsedRealtime())) {
+                if (forced) FlickLog.i("ws", "audioTracks drop reason=${if (held) "reattaching" else "no_lease"} forced=true castIdFp=${FlickLog.fp(castId)}")
+                return
+            }
+            FlickLog.i("ws", "audioTracks emit ${audioTracksSummary(entries)} forced=$forced castIdFp=${FlickLog.fp(castId)}")
+            emitInOrder(connection!!, json(audioTracksFrameFields(castId, entries)))
         }
-        FlickLog.i("ws", "audioTracks emit ${audioTracksSummary(entries)} forced=$forced castIdFp=${FlickLog.fp(castId)}")
-        emitInOrder(connection!!, json(audioTracksFrameFields(castId, entries)))
     }
 
     /** Whether a cast is loading or playing, so the direct link to its phone is in use. Safe from any thread. */
@@ -1016,80 +1033,99 @@ class ControlServer(
                 // Spent by the first `loadMedia` on this socket whatever it asks for. A
                 // new cast may be the phone reattaching to a film it lost the socket of;
                 // a repeat may only be that on the socket that inherited the cast.
+                // Held before the inherited cast is spent, which is what lets this socket
+                // speak unprompted: from here until the reattach answer is on its way, a
+                // listing is only remembered. Released below on every path that is not a
+                // readopt, and by [sendReattached] on the one that is.
+                if (!reload || connection.inheritedCast.get() == cast) connection.listingsHeld.set(true)
                 val inherited = connection.inheritedCast.getAndSet(null)
                 val reattach = !reload || inherited == cast
                 val readopted = AtomicBoolean(false)
-                val postedAtMs = SystemClock.elapsedRealtime()
-                // A reload that misses the deadline still runs when the main thread
-                // reaches it, as it always has: it is answered `loadAccepted` either way,
-                // and abandoning it would drop the subtitle the viewer just chose.
-                val adopted = onMainAdoption(connection, cast, abandonOnTimeout = !reload) {
-                    val kept = if (reattach) commands.onReadoptMedia(connection.generation, connection.keyId, cast, url!!) else null
-                    if (kept != null) {
-                        readopted.set(true)
-                        kept
-                    } else if (reload) {
-                        // A repeat for the live cast is how the phone attaches or
-                        // removes an external subtitle mid-watch. Replaying the
-                        // retained result unconditionally would discard the
-                        // validated frame and silently drop the selection.
-                        commands.onReloadMedia(connection.generation, cast, url!!, title!!, duration, start, subtitle, connection.keyId)
-                            ?: commands.replayResult(cast)
-                    } else {
-                        commands.onLoadMedia(connection.generation, cast, url!!, title!!, duration, start, subtitle, connection.keyId)
+                var answering = false
+                try {
+                    val postedAtMs = SystemClock.elapsedRealtime()
+                    // A reload that misses the deadline still runs when the main thread
+                    // reaches it, as it always has: it is answered `loadAccepted` either way,
+                    // and abandoning it would drop the subtitle the viewer just chose.
+                    val adopted = onMainAdoption(connection, cast, abandonOnTimeout = !reload) {
+                        val kept = if (reattach) commands.onReadoptMedia(connection.generation, connection.keyId, cast, url!!) else null
+                        if (kept != null) {
+                            readopted.set(true)
+                            kept
+                        } else {
+                            // Not a reattach after all: released before the cast starts, on the
+                            // thread every listing is offered from, so none of its own is missed.
+                            releaseListings(connection)
+                            if (reload) {
+                                // A repeat for the live cast is how the phone attaches or
+                                // removes an external subtitle mid-watch. Replaying the
+                                // retained result unconditionally would discard the
+                                // validated frame and silently drop the selection.
+                                commands.onReloadMedia(connection.generation, cast, url!!, title!!, duration, start, subtitle, connection.keyId)
+                                    ?: commands.replayResult(cast)
+                            } else {
+                                commands.onLoadMedia(connection.generation, cast, url!!, title!!, duration, start, subtitle, connection.keyId)
+                            }
+                        }
                     }
+                    val adoptMs = SystemClock.elapsedRealtime() - postedAtMs
+                    if (adopted is MainHandoff.Outcome.TimedOut && !reload) {
+                        // Abandoned, so the main thread will never start this cast; the
+                        // ownership it was adopted under is handed back before the refusal.
+                        synchronized(serverLock) { ownership.clearCast(connection.token, connection.generation, cast) }
+                        // Deliberately NOT one of the six sender-side validation rejects
+                        // above. Those are the phone's frame being wrong; this is THIS TV's
+                        // main thread failing to answer inside its budget, which is the stall
+                        // the heartbeat instrumentation exists to catch — so it gets its own
+                        // tag and its own count rather than hiding among faults that belong
+                        // to the other device.
+                        FlickLog.w(
+                            "main",
+                            "loadMedia stalled budgetMs=$MAIN_ADOPTION_TIMEOUT_MS " +
+                                "n=${mainThreadStalls.incrementAndGet()} castIdFp=${FlickLog.fp(cast)}",
+                        )
+                        return false
+                    }
+                    if (mainAdoptionSlow(adoptMs)) {
+                        FlickLog.w(
+                            "main",
+                            "loadMedia slow adoptMs=$adoptMs budgetMs=$MAIN_ADOPTION_TIMEOUT_MS " +
+                                "kind=${if (reload) "reload" else "new"} castIdFp=${FlickLog.fp(cast)}",
+                        )
+                    }
+                    val outcome = (adopted as? MainHandoff.Outcome.Done)?.value
+                        ?: if (reload) ControlCastResult.Accepted(cast) else null
+                    // Re-read under the lock the adoption was decided under, against the
+                    // same token, generation and cast. Anything that took the lease away
+                    // meanwhile — revoke, forget, teardown — has already closed this socket
+                    // and posted the control loss that ends a session the main thread did
+                    // start; anything that ended only the cast has sent its own terminal
+                    // frame. Neither is owed a `loadAccepted`.
+                    val stillOwned = synchronized(serverLock) {
+                        // A new cast with no session behind it must not keep the lease
+                        // busy: every other phone would be refused until this one hung up.
+                        if (outcome == null) ownership.clearCast(connection.token, connection.generation, cast)
+                        holdsLease(connection) && ownership.isCurrent(connection.token, connection.generation, cast)
+                    }
+                    if (outcome == null && adopted !is MainHandoff.Outcome.Refused) return reject("adopt_failed")
+                    if (outcome == null || !stillOwned) {
+                        FlickLog.i("cast", "loadMedia drop reason=ownership_changed castIdFp=${FlickLog.fp(cast)}")
+                        return true
+                    }
+                    if (adopted is MainHandoff.Outcome.Done && readopted.get()) {
+                        FlickLog.i("cast", "loadMedia reattach castIdFp=${FlickLog.fp(cast)} src=${FlickLog.endpoint(url)}")
+                        answering = true
+                        sendReattached(connection, cast)
+                        return true
+                    }
+                    FlickLog.i("cast", "loadMedia accept castIdFp=${FlickLog.fp(cast)} src=${FlickLog.endpoint(url)} durationMs=$duration startMs=$start extSub=${subtitle != null} extSubLang=${subtitle?.language ?: "none"}")
+                    sendResult(outcome)
+                } finally {
+                    // [sendReattached] owns the release once it is reached; every other way
+                    // out — a refusal, a timeout, a lost lease, a readopt that finished
+                    // after its deadline — must not leave this socket deaf to listings.
+                    if (!answering) releaseListings(connection)
                 }
-                val adoptMs = SystemClock.elapsedRealtime() - postedAtMs
-                if (adopted is MainHandoff.Outcome.TimedOut && !reload) {
-                    // Abandoned, so the main thread will never start this cast; the
-                    // ownership it was adopted under is handed back before the refusal.
-                    synchronized(serverLock) { ownership.clearCast(connection.token, connection.generation, cast) }
-                    // Deliberately NOT one of the six sender-side validation rejects
-                    // above. Those are the phone's frame being wrong; this is THIS TV's
-                    // main thread failing to answer inside its budget, which is the stall
-                    // the heartbeat instrumentation exists to catch — so it gets its own
-                    // tag and its own count rather than hiding among faults that belong
-                    // to the other device.
-                    FlickLog.w(
-                        "main",
-                        "loadMedia stalled budgetMs=$MAIN_ADOPTION_TIMEOUT_MS " +
-                            "n=${mainThreadStalls.incrementAndGet()} castIdFp=${FlickLog.fp(cast)}",
-                    )
-                    return false
-                }
-                if (mainAdoptionSlow(adoptMs)) {
-                    FlickLog.w(
-                        "main",
-                        "loadMedia slow adoptMs=$adoptMs budgetMs=$MAIN_ADOPTION_TIMEOUT_MS " +
-                            "kind=${if (reload) "reload" else "new"} castIdFp=${FlickLog.fp(cast)}",
-                    )
-                }
-                val outcome = (adopted as? MainHandoff.Outcome.Done)?.value
-                    ?: if (reload) ControlCastResult.Accepted(cast) else null
-                // Re-read under the lock the adoption was decided under, against the
-                // same token, generation and cast. Anything that took the lease away
-                // meanwhile — revoke, forget, teardown — has already closed this socket
-                // and posted the control loss that ends a session the main thread did
-                // start; anything that ended only the cast has sent its own terminal
-                // frame. Neither is owed a `loadAccepted`.
-                val stillOwned = synchronized(serverLock) {
-                    // A new cast with no session behind it must not keep the lease
-                    // busy: every other phone would be refused until this one hung up.
-                    if (outcome == null) ownership.clearCast(connection.token, connection.generation, cast)
-                    holdsLease(connection) && ownership.isCurrent(connection.token, connection.generation, cast)
-                }
-                if (outcome == null && adopted !is MainHandoff.Outcome.Refused) return reject("adopt_failed")
-                if (outcome == null || !stillOwned) {
-                    FlickLog.i("cast", "loadMedia drop reason=ownership_changed castIdFp=${FlickLog.fp(cast)}")
-                    return true
-                }
-                if (adopted is MainHandoff.Outcome.Done && readopted.get()) {
-                    FlickLog.i("cast", "loadMedia reattach castIdFp=${FlickLog.fp(cast)} src=${FlickLog.endpoint(url)}")
-                    sendReattached(connection, cast)
-                    return true
-                }
-                FlickLog.i("cast", "loadMedia accept castIdFp=${FlickLog.fp(cast)} src=${FlickLog.endpoint(url)} durationMs=$duration startMs=$start extSub=${subtitle != null} extSubLang=${subtitle?.language ?: "none"}")
-                sendResult(outcome)
             }
             "play", "pause", "cancelLoad", "stop" -> {
                 val cast = castId() ?: return false
@@ -1188,21 +1224,42 @@ class ControlServer(
      * app holding no listing at all, and only this TV knows what the film carries.
      */
     private fun sendReattached(connection: Connection, castId: String) {
-        if (!holdsLease(connection) || !ownership.isCurrent(connection.token, connection.generation, castId)) return
+        if (!holdsLease(connection) || !ownership.isCurrent(connection.token, connection.generation, castId)) {
+            releaseListings(connection)
+            return
+        }
         val accepted = resultFrame(ControlCastResult.Accepted(castId))
         val ready = resultFrame(ControlCastResult.Ready(castId, probeLatencyMs = 0L, startupMs = 0L))
-        val tracks = audioTracksFeed.reattach(castId)
         connection.session.launchInCallOrder {
-            if (active?.token !== connection.token || generation != connection.generation) return@launchInCallOrder
-            runCatching {
-                connection.emit(accepted)
-                connection.emit(ready)
-                if (tracks != null) {
-                    FlickLog.i("ws", "audioTracks emit ${audioTracksSummary(tracks)} forced=reattach castIdFp=${FlickLog.fp(castId)}")
-                    connection.emit(json(audioTracksFrameFields(castId, tracks)))
+            try {
+                if (active?.token !== connection.token || generation != connection.generation) return@launchInCallOrder
+                runCatching {
+                    connection.emit(accepted)
+                    connection.emit(ready)
                 }
+                // The listing is read only now, after `loadReady` has gone, and in the same
+                // step that lets the main thread's listings through again — so it is the
+                // CURRENT one, and a newer one can only queue behind it.
+                synchronized(audioTracksFeed) {
+                    connection.listingsHeld.set(false)
+                    if (!holdsLease(connection)) return@synchronized
+                    val tracks = audioTracksFeed.reattach(castId, connection.generation, SystemClock.elapsedRealtime())
+                    if (tracks != null) {
+                        FlickLog.i("ws", "audioTracks emit ${audioTracksSummary(tracks)} forced=reattach castIdFp=${FlickLog.fp(castId)}")
+                        emitInOrder(connection, json(audioTracksFrameFields(castId, tracks)))
+                    } else {
+                        FlickLog.i("ws", "audioTracks skip reason=reattach_unchanged castIdFp=${FlickLog.fp(castId)}")
+                    }
+                }
+            } finally {
+                releaseListings(connection)
             }
         }
+    }
+
+    /** Lets listings reach [connection] again — see [Connection.listingsHeld]. */
+    private fun releaseListings(connection: Connection) {
+        synchronized(audioTracksFeed) { connection.listingsHeld.set(false) }
     }
 
     private fun stopCast(connection: Connection, castId: String): Boolean {
@@ -1949,12 +2006,18 @@ internal fun audioTrackWireLang(raw: String?): String =
  * frame and close the socket. And a lone surrogate cannot survive UTF-8 encoding, so the
  * phone would read a different string than this TV checked. Both are removed here, and
  * the result is re-checked rather than assumed.
+ *
+ * Code points this TV's Unicode tables do not assign are dropped too. The phone checks
+ * the name against its OWN platform's tables, and a phone on a newer Android may know
+ * such a code point as a format character its normaliser strips — the name would fail
+ * its canonical check there and cost the socket.
  */
 internal fun audioTrackWireName(raw: String?): String {
     if (raw == null) return ""
     val wellFormed = StringBuilder()
     raw.codePoints().forEach { codePoint ->
-        if (Character.getType(codePoint) != Character.SURROGATE.toInt()) wellFormed.appendCodePoint(codePoint)
+        val type = Character.getType(codePoint)
+        if (type != Character.SURROGATE.toInt() && type != Character.UNASSIGNED.toInt()) wellFormed.appendCodePoint(codePoint)
     }
     val name = normalizeLabel(wellFormed.toString(), MAX_AUDIO_TRACK_NAME).trimEnd()
     return if (normalizeLabel(name, MAX_AUDIO_TRACK_NAME) == name) name else ""
