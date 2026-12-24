@@ -258,7 +258,13 @@ class ControlClient(private val scope: CoroutineScope) {
         }
     }
 
-    suspend fun resume(pairing: PairingStore.Pairing, host: String = pairing.host, port: Int = pairing.port): Result {
+    /** [openTimeoutMs] replaces [OPEN_TIMEOUT_MS] for this dial and its handshake together. */
+    suspend fun resume(
+        pairing: PairingStore.Pairing,
+        host: String = pairing.host,
+        port: Int = pairing.port,
+        openTimeoutMs: Long = OPEN_TIMEOUT_MS,
+    ): Result {
         if (pairing.needsRepair || !PairLaunch.isCanonicalIpv4(host) || port !in 1..65535) return Result.Unreachable()
         _connection.value = ConnectionStatus.CONNECTING
         // No decision budget: resume must stay silent and instant. It never reaches a
@@ -268,6 +274,7 @@ class ControlClient(private val scope: CoroutineScope) {
             host,
             port,
             decisionBudgetMs = controlDecisionBudgetMs(firstTimePairing = false),
+            openTimeoutMs = openTimeoutMs,
         ) { socket, _ ->
             val clientNonce = ControlProtocolV2.randomId()
             socket.send(Frame.Text(frame("resumeInit", "v" to 2, "tvId" to pairing.tvId, "keyId" to pairing.keyId, "clientNonce" to clientNonce)))
@@ -536,6 +543,7 @@ class ControlClient(private val scope: CoroutineScope) {
         host: String,
         port: Int,
         decisionBudgetMs: Long,
+        openTimeoutMs: Long = OPEN_TIMEOUT_MS,
         action: suspend (DefaultClientWebSocketSession, Long) -> Result,
     ): Result {
         FlickLog.d("ws", "dial $host:$port")
@@ -550,14 +558,14 @@ class ControlClient(private val scope: CoroutineScope) {
             // withTimeoutOrNull, not withTimeout: null means OUR window elapsed, while a
             // cancellation from an enclosing timeout still propagates as a
             // CancellationException and must not be reported as a TV that timed out.
-            withTimeoutOrNull(OPEN_TIMEOUT_MS + decisionBudgetMs) {
+            withTimeoutOrNull(openTimeoutMs + decisionBudgetMs) {
                 val dialStartedAtMs = System.nanoTime() / 1_000_000L
                 // The dial keeps the ORIGINAL six seconds of its own, whatever the
                 // action is allowed to wait for afterwards. A null here is a dial that
                 // never completed, and it falls through to exactly the TimedOut this
                 // method has always answered with rather than being absorbed by the
                 // wider window.
-                val socket = withTimeoutOrNull(OPEN_TIMEOUT_MS) {
+                val socket = withTimeoutOrNull(openTimeoutMs) {
                     http.webSocketSession(host = host, port = port, path = "/control")
                 }
                 if (socket == null) {
@@ -569,7 +577,7 @@ class ControlClient(private val scope: CoroutineScope) {
                     // phase has to fit inside it, so upgrade plus handshake together
                     // are still bounded by exactly the budget they had before.
                     val handshakeBudgetMs =
-                        (OPEN_TIMEOUT_MS - (System.nanoTime() / 1_000_000L - dialStartedAtMs)).coerceAtLeast(0L)
+                        (openTimeoutMs - (System.nanoTime() / 1_000_000L - dialStartedAtMs)).coerceAtLeast(0L)
                     val result = action(socket, handshakeBudgetMs)
                     if (result !is Result.Paired && result !is Result.Resumed) {
                         _connection.value = ConnectionStatus.DISCONNECTED

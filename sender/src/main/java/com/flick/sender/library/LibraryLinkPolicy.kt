@@ -345,8 +345,10 @@ internal class TvReadyWindowPolicy(
 
         /**
          * Whether a trigger may open the window now. A live cast's own foreground service
-         * already keeps this process reachable, so the window opens only once that one is gone.
-         * In ready mode the doorbell is the point, so neither control nor the library need be up.
+         * already keeps this process reachable, so the 30-minute window opens only once that one
+         * is gone. Ready mode opens during a cast too: the cast's service is not sticky, so a
+         * process that dies mid-film would otherwise come back with no doorbell. In ready mode
+         * the doorbell is the point, so neither control nor the library need be up.
          */
         fun mayOpen(
             enabled: Boolean,
@@ -355,6 +357,6 @@ internal class TvReadyWindowPolicy(
             castServing: Boolean,
             mayStartForeground: Boolean,
             readyMode: Boolean = false,
-        ): Boolean = enabled && !castServing && mayStartForeground && (readyMode || (controlAuthenticated && linkOpen))
+        ): Boolean = enabled && mayStartForeground && (readyMode || (!castServing && controlAuthenticated && linkOpen))
     }
 }

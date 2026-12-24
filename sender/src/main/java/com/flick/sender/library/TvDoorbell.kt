@@ -1,6 +1,7 @@
 package com.flick.sender.library
 
 import com.flick.sender.util.FlickLog
+import com.flick.sender.util.IncidentJournal
 import java.io.IOException
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -27,6 +28,14 @@ import java.nio.charset.StandardCharsets
  * fails after one that worked, and with true once enough fail in a row that the socket has
  * stopped listening (the platform can end one without closing it). The listener has then
  * closed itself and nothing listens until the next [bind].
+ *
+ * [onAdmitted] runs on the listener thread for every admitted connection, before the hello is
+ * written: the TV's SYN woke the phone only long enough to be received, and the handshake must
+ * not wait for the next wake.
+ *
+ * [journal] keeps what the listener refused or dropped, and its own lifecycle, in the incident
+ * journal: a TV that says it could not wake this phone is diagnosed from these lines. Never an
+ * address; one line per kind per minute.
  */
 internal class TvDoorbell(
     private val keyFor: (tvId: String, keyId: String) -> String?,
@@ -39,11 +48,17 @@ internal class TvDoorbell(
     private val replyFor: (tvId: String, keyId: String) -> KnockReply = { _, _ -> KnockReply.CONNECT },
     private val onAcceptFailed: (broken: Boolean) -> Unit = {},
     private val pause: (ms: Long) -> Unit = { Thread.sleep(it) },
+    private val onAdmitted: () -> Unit = {},
+    private val journal: (event: String, fields: List<Pair<String, Any?>>) -> Unit =
+        { event, fields -> IncidentJournal.record(event, *fields.toTypedArray()) },
 ) {
     private val gate = KnockGate()
     private val rateRefusals = ThrottledLog()
     private val proofRefusals = ThrottledLog()
     private val drops = ThrottledLog()
+    private val peerDrops = ThrottledLog()
+    private val hangUps = ThrottledLog()
+    private val lateDrops = ThrottledLog()
     private val lock = Any()
     private var server: ServerSocket? = null
     private var thread: Thread? = null
@@ -73,6 +88,7 @@ internal class TvDoorbell(
             }
         } ?: run {
             log("bind failed")
+            journal("doorbell_listener", listOf("state" to "bind_failed"))
             return null
         }
         val worker = Thread({ acceptLoop(socket) }, "flick-doorbell").apply { isDaemon = true }
@@ -89,6 +105,7 @@ internal class TvDoorbell(
         }
         worker.start()
         log("listening port=${socket.localPort}")
+        journal("doorbell_listener", listOf("state" to "bound", "port" to socket.localPort))
         return socket.localPort
     }
 
@@ -107,6 +124,7 @@ internal class TvDoorbell(
         } ?: return
         runCatching { socket.close() }
         log("closed")
+        journal("doorbell_listener", listOf("state" to "closed"))
     }
 
     private fun acceptLoop(socket: ServerSocket) {
@@ -127,6 +145,7 @@ internal class TvDoorbell(
                 if (KnockPolicy.listenerBroken(failures)) {
                     if (retire(socket)) {
                         log("listener broken err=${e.javaClass.simpleName}")
+                        journal("doorbell_listener", listOf("state" to "broken", "error" to e.javaClass.simpleName))
                         notifyAcceptFailed(broken = true)
                     }
                     break
@@ -181,10 +200,18 @@ internal class TvDoorbell(
         val startedMs = nowMs()
         val remoteIp = peer.inetAddress?.hostAddress
         val localIp = peer.localAddress?.hostAddress
-        if (!peerAllowed(remoteIp) || !peerAllowed(localIp)) return
-        if (!gate.tryAdmit(remoteIp!!, startedMs)) {
-            rateRefusals.line(startedMs, "knock refused reason=rate")?.let(log)
+        if (!peerAllowed(remoteIp) || !peerAllowed(localIp)) {
+            drop(peerDrops, startedMs, "peer")
             return
+        }
+        if (!gate.tryAdmit(remoteIp!!, startedMs)) {
+            rateRefusals.line(startedMs, "knock refused reason=rate")?.let { record(it, "doorbell_refused", "reason" to "rate") }
+            return
+        }
+        try {
+            onAdmitted()
+        } catch (e: RuntimeException) {
+            log("admit report failed err=${e.javaClass.simpleName}")
         }
         val deadline = startedMs + KnockProtocol.DEADLINE_MS
         val verdict = try {
@@ -197,14 +224,18 @@ internal class TvDoorbell(
                 val left = deadline - nowMs()
                 if (left <= 0) throw SocketTimeoutException()
                 peer.soTimeout = left.toInt()
-            } ?: return
+            }
+            if (line == null) {
+                drop(hangUps, startedMs, "hangup")
+                return
+            }
             KnockProtocol.verify(line, phoneNonce, localIp!!, peer.localPort, keyFor)
         } catch (e: IOException) {
-            drops.line(startedMs, "knock dropped err=${e.javaClass.simpleName}")?.let(log)
+            drop(drops, startedMs, "io", "error" to e.javaClass.simpleName)
             return
         }
         if (verdict !is KnockProtocol.Verdict.Valid) {
-            proofRefusals.line(startedMs, "knock refused reason=proof")?.let(log)
+            proofRefusals.line(startedMs, "knock refused reason=proof")?.let { record(it, "doorbell_refused", "reason" to "proof") }
             return
         }
         // A reply that cannot be decided must not cost a genuine knock its answer.
@@ -214,7 +245,10 @@ internal class TvDoorbell(
             KnockReply.CONNECT
         }
         try {
-            if (nowMs() >= deadline) return
+            if (nowMs() >= deadline) {
+                drop(lateDrops, startedMs, "late")
+                return
+            }
             val out = peer.getOutputStream()
             out.write((KnockProtocol.ok(reply) + "\n").toByteArray(StandardCharsets.UTF_8))
             out.flush()
@@ -224,6 +258,26 @@ internal class TvDoorbell(
         }
         log("knock ok ms=${nowMs() - startedMs}")
         onKnock(verdict.tvId, verdict.keyId, remoteIp, reply)
+    }
+
+    /** A connection closed with nothing more sent, [reason] one word; throttled per kind. */
+    private fun drop(throttle: ThrottledLog, startedMs: Long, reason: String, vararg extra: Pair<String, Any?>) {
+        val ms = nowMs() - startedMs
+        throttle.line(startedMs, "knock dropped reason=$reason ms=$ms")?.let {
+            record(it, "doorbell_drop", "reason" to reason, "ms" to ms, *extra)
+        }
+    }
+
+    /** [line] is the throttled log text; its `unlogged=` count rides into the journal too. */
+    private fun record(line: String, event: String, vararg fields: Pair<String, Any?>) {
+        log(line)
+        val unlogged = line.substringAfter(" unlogged=", "").toIntOrNull()
+        val all = if (unlogged != null) fields.toList() + ("unlogged" to unlogged) else fields.toList()
+        try {
+            journal(event, all)
+        } catch (e: RuntimeException) {
+            log("journal failed err=${e.javaClass.simpleName}")
+        }
     }
 
     private companion object {

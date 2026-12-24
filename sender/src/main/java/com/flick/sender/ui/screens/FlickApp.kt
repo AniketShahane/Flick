@@ -616,6 +616,7 @@ fun FlickApp(
                                     onOpenWifiSettings = onOpenWifiSettings,
                                     onRequestBatteryExemption = onRequestBatteryExemption,
                                     onOpenNotificationSettings = onOpenNotificationSettings,
+                                    onOpenAppSettings = onOpenAppSettings,
                                 )
                                 Route.Connecting -> ConnectingScreen(
                                     controller = controller,

@@ -157,6 +157,12 @@
                 android:resource="@xml/logs_paths" />
         </provider>
 
+        <!-- Ready mode's self-check alarm (ReadyCheckReceiver). Reached only through this app's
+             own immutable PendingIntent, by explicit component. -->
+        <receiver
+            android:name=".library.ReadyCheckReceiver"
+            android:exported="false" />
+
         <!-- Starts ready mode after a reboot or an update, only when it holds. -->
         <receiver
             android:name=".library.TvReadyBootReceiver"

@@ -37,7 +37,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import com.flick.sender.BuildConfig
 import com.flick.sender.R
 import com.flick.sender.library.TvConnectMode
+import com.flick.sender.library.TvWakeStatus
 import com.flick.sender.net.FilmPosters
 import com.flick.sender.net.FlickController
 import com.flick.sender.ui.components.LocalNavMetrics
@@ -86,6 +94,7 @@ fun PhoneSettingsScreen(
     onOpenWifiSettings: () -> Unit,
     onRequestBatteryExemption: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
+    onOpenAppSettings: () -> Unit,
 ) {
     val colors = LocalFlickColors.current
     val castingItem by controller.castingItem.collectAsState()
@@ -191,6 +200,14 @@ fun PhoneSettingsScreen(
                     connectMode = tvConnectMode,
                     onSelectConnectMode = controller::selectTvConnectMode,
                     showSamsungNote = samsung,
+                )
+            }
+            row("wake") {
+                TvWakeRow(
+                    controller = controller,
+                    batteryExempt = batteryExempt,
+                    onRequestBatteryExemption = onRequestBatteryExemption,
+                    onOpenAppSettings = onOpenAppSettings,
                 )
             }
             if (tvRowsShown && tvSetup.available) {
@@ -400,6 +417,69 @@ private fun TmdbCredit() {
             style = FlickText.bodySmall.copy(color = colors.onSurfaceDim),
         )
     }
+}
+
+/**
+ * Whether the TV can wake this phone, or the one thing stopping it with its fix one tap away.
+ * Everything it reads can change in system settings, so it is read again on every resume.
+ */
+@Composable
+private fun TvWakeRow(
+    controller: FlickController,
+    batteryExempt: Boolean,
+    onRequestBatteryExemption: () -> Unit,
+    onOpenAppSettings: () -> Unit,
+) {
+    val context = LocalContext.current
+    // Read so the row recomposes when either changes; the status itself reads them again.
+    controller.tvLibraryEnabled.collectAsState().value
+    controller.mediaAccess.collectAsState().value
+    var restricted by remember { mutableStateOf(appRestricted(context)) }
+    var resumes by remember { mutableIntStateOf(0) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                restricted = appRestricted(context)
+                resumes++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val status = remember(resumes, batteryExempt, restricted, controller.tvLibraryEnabled.value, controller.mediaAccess.value) {
+        controller.tvWakeStatus(batteryExempt, restricted)
+    }
+    val title = stringResource(R.string.settings_tv_wake_title)
+    val summary = stringResource(
+        when (status) {
+            TvWakeStatus.READY -> R.string.settings_tv_wake_ready
+            TvWakeStatus.LIBRARY_OFF -> R.string.settings_tv_wake_library_off
+            TvWakeStatus.NO_TV -> R.string.settings_tv_wake_no_tv
+            TvWakeStatus.MEDIA_ACCESS -> R.string.settings_tv_wake_media
+            TvWakeStatus.BATTERY -> R.string.settings_tv_wake_battery
+            TvWakeStatus.RESTRICTED -> R.string.settings_tv_wake_restricted
+            TvWakeStatus.STOPPED -> R.string.settings_tv_wake_stopped
+        },
+    )
+    val fix: (() -> Unit)? = when (status) {
+        TvWakeStatus.READY, TvWakeStatus.NO_TV -> null
+        TvWakeStatus.LIBRARY_OFF -> { { controller.selectTvLibrary(true) } }
+        TvWakeStatus.MEDIA_ACCESS, TvWakeStatus.RESTRICTED -> onOpenAppSettings
+        TvWakeStatus.BATTERY -> onRequestBatteryExemption
+        TvWakeStatus.STOPPED -> { { controller.resumeTvWake(); resumes++ } }
+    }
+    if (fix == null) SettingsNoteRow(title = title, summary = summary)
+    else SettingsNavRow(title = title, summary = summary, onClick = fix)
+}
+
+/** Android's restricted standby bucket (API 30+), where background starts and alarms are held back. */
+private fun appRestricted(context: android.content.Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
+    return runCatching {
+        context.getSystemService(android.app.usage.UsageStatsManager::class.java)?.appStandbyBucket ==
+            android.app.usage.UsageStatsManager.STANDBY_BUCKET_RESTRICTED
+    }.getOrDefault(false)
 }
 
 /**
