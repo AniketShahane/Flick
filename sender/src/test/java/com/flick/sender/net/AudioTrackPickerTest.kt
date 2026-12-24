@@ -23,7 +23,9 @@ class AudioTrackPickerTest {
     private fun listing(selected: Int?, vararg unsupported: Int, size: Int = 3) =
         List(size) { track(it, sel = it == selected, ok = it !in unsupported) }
 
-    private fun picker(castId: String = cast) = AudioTrackPicker().apply { onLoad(castId) }
+    private var clockMs = 1_000L
+
+    private fun picker(castId: String = cast) = AudioTrackPicker { clockMs }.apply { onLoad(castId) }
 
     private fun refusal(request: AudioTrackPicker.Request) = (request as? AudioTrackPicker.Request.Refused)?.reason
 
@@ -64,7 +66,7 @@ class AudioTrackPickerTest {
     @Test fun aPickIsPendingUntilTheTvShowsIt() {
         val picker = picker()
         picker.onListing(cast, listing(0))
-        picker.markPending(1)
+        picker.markPending(1, AudioTrackVia.PHONE)
         assertEquals(1, picker.ui?.pendingIndex)
         assertEquals("already_pending", refusal(picker.request(1)))
         // A listing that has not caught up yet leaves it pending.
@@ -83,7 +85,7 @@ class AudioTrackPickerTest {
     @Test fun aPickTheTvNeverConfirmsTimesOutHonestly() {
         val picker = picker()
         picker.onListing(cast, listing(0))
-        val token = picker.markPending(1)
+        val token = picker.markPending(1, AudioTrackVia.PHONE)
         assertTrue(picker.expire(token))
         assertNull(picker.ui?.pendingIndex)
         assertTrue(picker.ui!!.notSwitched)
@@ -96,8 +98,8 @@ class AudioTrackPickerTest {
     @Test fun aNewerPickRetiresTheOlderTimeout() {
         val picker = picker()
         picker.onListing(cast, listing(0))
-        val first = picker.markPending(1)
-        val second = picker.markPending(2)
+        val first = picker.markPending(1, AudioTrackVia.PHONE)
+        val second = picker.markPending(2, AudioTrackVia.PHONE)
         assertFalse(picker.expire(first))
         assertEquals(2, picker.ui?.pendingIndex)
         assertTrue(picker.expire(second))
@@ -106,7 +108,7 @@ class AudioTrackPickerTest {
     @Test fun aConfirmedPickCannotBeExpiredAfterwards() {
         val picker = picker()
         picker.onListing(cast, listing(0))
-        val token = picker.markPending(1)
+        val token = picker.markPending(1, AudioTrackVia.PHONE)
         picker.onListing(cast, listing(1))
         assertFalse(picker.expire(token))
         assertFalse(picker.ui!!.notSwitched)
@@ -115,7 +117,7 @@ class AudioTrackPickerTest {
     @Test fun aPendingTrackThatBecomesUnplayableFailsAtOnce() {
         val picker = picker()
         picker.onListing(cast, listing(0))
-        picker.markPending(1)
+        picker.markPending(1, AudioTrackVia.PHONE)
         picker.onListing(cast, listing(0, 1))
         assertNull(picker.ui?.pendingIndex)
         assertTrue(picker.ui!!.notSwitched)
@@ -147,7 +149,7 @@ class AudioTrackPickerTest {
     @Test fun theListingAfterAReattachIsABaselineNotAChoice() {
         val picker = picker()
         picker.onListing(cast, listing(0))
-        picker.markPending(2)
+        picker.markPending(2, AudioTrackVia.PHONE)
         picker.onListing(cast, listing(2))
         assertEquals(2, picker.chosen)
         // The TV restarted the film and came back on its default track.
@@ -185,7 +187,7 @@ class AudioTrackPickerTest {
     @Test fun clearForgetsEverything() {
         val picker = picker()
         picker.onListing(cast, listing(0))
-        val token = picker.markPending(1)
+        val token = picker.markPending(1, AudioTrackVia.PHONE)
         picker.clear()
         assertNull(picker.ui)
         assertFalse(picker.expire(token))
@@ -197,7 +199,135 @@ class AudioTrackPickerTest {
     @Test fun aPickBackToThePlayingTrackIsAllowedWhileAnotherIsPending() {
         val picker = picker()
         picker.onListing(cast, listing(0))
-        picker.markPending(1)
+        picker.markPending(1, AudioTrackVia.PHONE)
         assertTrue(picker.request(0) is AudioTrackPicker.Request.Send)
+    }
+
+    // --- Who made the pick (spec §3.3: only the viewer's picks are remembered) ---------
+
+    @Test fun aPickTheMemoryMadeIsSettledButNotRememberedAsTheViewers() {
+        for (via in listOf(AudioTrackVia.FILM, AudioTrackVia.SHOW, AudioTrackVia.REATTACH)) {
+            val picker = picker()
+            picker.onListing(cast, listing(0))
+            picker.markPending(2, via)
+            val outcome = picker.onListing(cast, listing(2))!!
+            assertTrue("$via resolves its pending row", outcome.pendingResolved)
+            assertNull("$via is not the viewer's choice", outcome.confirmed)
+            assertNull(outcome.confirmedVia)
+            assertNull(picker.ui?.pendingIndex)
+            assertEquals("$via is still what a restarted TV is asked for", 2, picker.chosen)
+        }
+    }
+
+    @Test fun theReattachReassertIsNotRecordedAgain() {
+        val picker = picker()
+        picker.onListing(cast, listing(0))
+        picker.markPending(1, AudioTrackVia.PHONE)
+        assertEquals(1, picker.onListing(cast, listing(1))!!.confirmed?.index)
+        picker.onReattach()
+        picker.onListing(cast, listing(0))
+        picker.markPending(1, AudioTrackVia.REATTACH)
+        val back = picker.onListing(cast, listing(1))!!
+        assertTrue(back.pendingResolved)
+        assertNull(back.confirmed)
+        assertEquals(1, picker.chosen)
+    }
+
+    // --- The "didn't switch" notice ----------------------------------------------------
+
+    @Test fun aConfirmationAfterTheTimeoutWithdrawsTheNotice() {
+        val picker = picker()
+        picker.onListing(cast, listing(0))
+        val token = picker.markPending(1, AudioTrackVia.PHONE)
+        assertTrue(picker.expire(token))
+        assertTrue(picker.ui!!.notSwitched)
+        val late = picker.onListing(cast, listing(1))!!
+        assertFalse(picker.ui!!.notSwitched)
+        // Still the viewer's own pick, so still remembered as theirs.
+        assertEquals(1, late.confirmed?.index)
+        assertEquals("phone", late.confirmedVia)
+        assertEquals(1, picker.chosen)
+    }
+
+    @Test fun aLateConfirmationOfAMemoryPickIsNotRememberedAsARemoteChange() {
+        val picker = picker()
+        picker.onListing(cast, listing(0))
+        assertTrue(picker.expire(picker.markPending(2, AudioTrackVia.FILM)))
+        val late = picker.onListing(cast, listing(2))!!
+        assertNull(late.confirmed)
+        assertEquals(2, picker.chosen)
+        // Consumed: the next change is the remote's again.
+        assertEquals("remote", picker.onListing(cast, listing(1))!!.confirmedVia)
+    }
+
+    @Test fun anyOtherChangeOfSelectionWithdrawsTheNotice() {
+        val picker = picker()
+        picker.onListing(cast, listing(0))
+        assertTrue(picker.expire(picker.markPending(1, AudioTrackVia.PHONE)))
+        // The TV stays put: the notice is still true.
+        picker.onListing(cast, listing(0))
+        assertTrue(picker.ui!!.notSwitched)
+        // Someone changed track on the TV's remote: it no longer describes anything.
+        val remote = picker.onListing(cast, listing(2))!!
+        assertFalse(picker.ui!!.notSwitched)
+        assertEquals("remote", remote.confirmedVia)
+    }
+
+    @Test fun theUnplayableNoticeIsWithdrawnByASelectionChange() {
+        val picker = picker()
+        picker.onListing(cast, listing(0))
+        picker.markPending(1, AudioTrackVia.PHONE)
+        picker.onListing(cast, listing(0, 1))
+        assertTrue(picker.ui!!.notSwitched)
+        picker.onListing(cast, listing(2, 1))
+        assertFalse(picker.ui!!.notSwitched)
+    }
+
+    @Test fun aTimeoutAfterTheSheetClosedIsClearedWhenItOpensAgain() {
+        val picker = picker()
+        picker.onListing(cast, listing(0))
+        val token = picker.markPending(1, AudioTrackVia.PHONE)
+        picker.dismissNotice() // the sheet closes
+        assertTrue(picker.expire(token)) // ...and the timeout lands afterwards
+        assertTrue(picker.ui!!.notSwitched)
+        picker.dismissNotice() // the sheet opens again
+        assertFalse(picker.ui!!.notSwitched)
+    }
+
+    // --- The reattach baseline -----------------------------------------------------------
+
+    @Test fun theBaselineExpiresWhenTheReattachBringsNoListing() {
+        val picker = picker()
+        picker.onListing(cast, listing(0))
+        picker.onReattach()
+        clockMs += 60_000 // a long reattach: no deadline runs until it is over
+        picker.onReattachFinished()
+        clockMs += AudioTrackPicker.BASELINE_GRACE_MS + 1
+        // No listing answered the reattach; this one is the viewer on the TV's remote.
+        val remote = picker.onListing(cast, listing(2))!!
+        assertEquals(2, remote.confirmed?.index)
+        assertEquals("remote", remote.confirmedVia)
+        assertEquals(2, picker.chosen)
+    }
+
+    @Test fun aListingInsideTheGraceIsStillTheBaseline() {
+        val picker = picker()
+        picker.onListing(cast, listing(0))
+        picker.onReattach()
+        picker.onReattachFinished()
+        clockMs += AudioTrackPicker.BASELINE_GRACE_MS
+        assertNull(picker.onListing(cast, listing(2))!!.confirmed)
+        // ...and it is consumed.
+        assertEquals("remote", picker.onListing(cast, listing(1))!!.confirmedVia)
+    }
+
+    @Test fun aListingBeforeTheReattachFinishesIsTheBaseline() {
+        val picker = picker()
+        picker.onListing(cast, listing(0))
+        picker.onReattach()
+        clockMs += 60_000
+        assertNull(picker.onListing(cast, listing(2))!!.confirmed)
+        picker.onReattachFinished() // nothing left to expire
+        assertEquals("remote", picker.onListing(cast, listing(1))!!.confirmedVia)
     }
 }

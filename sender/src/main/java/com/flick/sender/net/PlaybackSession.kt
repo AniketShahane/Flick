@@ -78,7 +78,7 @@ class PlaybackSession(
     private var audioDelayTarget = AudioDelayPolicy.IN_SYNC_MS
     val audioDelayTargetMs: Int get() = audioDelayTarget
 
-    private val audioPicker = AudioTrackPicker()
+    private val audioPicker = AudioTrackPicker { SystemClock.elapsedRealtime() }
     private var audioTrackTimeout: Job? = null
 
     /**
@@ -583,7 +583,7 @@ class PlaybackSession(
             FlickLog.w("cast", "audioTrack drop reason=not_sent castIdFp=${FlickLog.fp(send.castId)} ${send.track.logFields()} via=${via.wire}")
             return false
         }
-        val token = audioPicker.markPending(index)
+        val token = audioPicker.markPending(index, via)
         FlickLog.i("cast", "audioTrack select castIdFp=${FlickLog.fp(send.castId)} ${send.track.logFields()} via=${via.wire}")
         publishAudioTracks()
         audioTrackTimeout?.cancel()
@@ -605,6 +605,11 @@ class PlaybackSession(
     fun reassertAudioTrack() {
         val chosen = audioPicker.chosen ?: return
         setAudioTrack(chosen, AudioTrackVia.REATTACH, force = true)
+    }
+
+    /** The reattach is settled; a listing that answers it is still read as a baseline for a moment. */
+    fun onReattachFinished() {
+        audioPicker.onReattachFinished()
     }
 
     fun dismissAudioTrackNotice() {
