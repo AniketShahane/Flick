@@ -25,6 +25,10 @@ on:
       - 'receiver/src/androidTest/java/com/flick/receiver/player/AudioTracksDeviceTest.kt'
       - 'receiver/src/androidTest/java/com/flick/receiver/ui/AudioPanelFocusTest.kt'
       - 'receiver/src/androidTest/java/com/flick/receiver/net/ControlWireSerializationTest.kt'
+      # The phone's Track row model and the sync blade's clamp and grid, which its gesture test asserts.
+      - 'sender/src/main/java/com/flick/sender/net/AudioTracks.kt'
+      - 'sender/src/main/java/com/flick/sender/net/AudioDelayPolicy.kt'
+      - 'sender/build.gradle.kts'
       - 'sender/src/main/java/com/flick/sender/ui/screens/AudioTrackList.kt'
       - 'sender/src/main/java/com/flick/sender/ui/screens/AudioTrackLabels.kt'
       - 'sender/src/main/java/com/flick/sender/ui/screens/AudioDelaySheet.kt'
