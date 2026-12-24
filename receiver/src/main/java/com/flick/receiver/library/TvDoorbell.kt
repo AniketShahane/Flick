@@ -401,15 +401,17 @@ class KnockTimes(private val uptime: (() -> Long)? = null) {
      * two were last talking, and both ends may hold their direct link for up to 32 s after.
      * A close the phone sent ([peerClosed]) is heard outright. A link lost while the TV slept
      * (its elapsed time ran [KnockPolicy.SLEEP_SLACK_MS] past its uptime since the last mark)
-     * keeps its last mark: nothing crossed it while the TV was asleep.
+     * keeps its last mark: nothing crossed it while the TV was asleep. So does one a ping check
+     * found dead ([unanswered]): its pings went unanswered, which on a TV that stays awake in
+     * standby is the only sign that nothing crossed it.
      */
-    fun onLinkEnded(keyId: String, nowMs: Long, peerClosed: Boolean) = synchronized(heardAtMs) {
+    fun onLinkEnded(keyId: String, nowMs: Long, peerClosed: Boolean, unanswered: Boolean = false) = synchronized(heardAtMs) {
         val nowUp = uptime?.invoke()
         val last = heardAtMs[keyId]
         val lastUp = last?.second
         val slept = last != null && lastUp != null && nowUp != null &&
             (nowMs - last.first) - (nowUp - lastUp) >= KnockPolicy.SLEEP_SLACK_MS
-        if (peerClosed || !slept) heardAtMs[keyId] = nowMs to nowUp
+        if (peerClosed || (!slept && !(unanswered && last != null))) heardAtMs[keyId] = nowMs to nowUp
     }
 
     fun searchedAt(keyId: String): Long? = synchronized(searchedAtMs) { searchedAtMs[keyId] }
@@ -468,6 +470,16 @@ object KnockPolicy {
      * away; a later one is its deadline passing or the connection failing.
      */
     const val PROOF_EOF_QUICK_MS = 1_000L
+
+    /**
+     * ...and only within this long of the connect: an older phone drops a knock 2 s after
+     * accepting it, which with a slow hello can land under [PROOF_EOF_QUICK_MS] after the proof.
+     */
+    const val PROOF_EOF_CONNECT_MS = 1_800L
+
+    /** Whether a close [sinceProofMs] after the proof and [sinceConnectMs] after the connect turned the proof away. */
+    fun proofTurnedAway(sinceProofMs: Long, sinceConnectMs: Long): Boolean =
+        sinceProofMs < PROOF_EOF_QUICK_MS && sinceConnectMs < PROOF_EOF_CONNECT_MS
 
     /** How far elapsed time may run past uptime between two marks before the TV is taken to have slept. */
     const val SLEEP_SLACK_MS = 5_000L
@@ -634,11 +646,20 @@ object KnockPolicy {
     fun searchesAfter(outcome: KnockOutcome?): Boolean = outcome == null || outcome == KnockOutcome.UNREACHABLE
 
     /**
-     * Whether a `knockOk` from a host no authenticated socket proved (one a search found) counts.
-     * Only "connecting now": anything on the LAN can send a reply, and an ask or a decline
-     * would hold rounds off for a phone that never heard.
+     * Whether a `knockOk` from a host no authenticated socket proved (one a search found) ends
+     * the search: any of the three replies. Anything on the LAN can send one, so none of them
+     * may hold rounds off for longer than a proven one would: a decline from such a host never
+     * switches off the period's start rounds, and an ask holds them off only for its window.
      */
-    fun unprovenCounts(outcome: KnockOutcome): Boolean = outcome == KnockOutcome.ANSWERED
+    fun unprovenCounts(outcome: KnockOutcome): Boolean =
+        outcome == KnockOutcome.ANSWERED || outcome == KnockOutcome.ASKED || outcome == KnockOutcome.DECLINED
+
+    /** Whether such a reply's host is remembered for this process's next knocks: a phone that is connecting or asking. */
+    fun unprovenFinds(outcome: KnockOutcome): Boolean = outcome == KnockOutcome.ANSWERED || outcome == KnockOutcome.ASKED
+
+    /** Whether a search's knock that ended in [outcome] had a listener greet it. */
+    fun greeted(outcome: KnockOutcome): Boolean =
+        outcome == KnockOutcome.SILENT || outcome == KnockOutcome.NOT_STARTED || unprovenCounts(outcome)
 
     private fun ipv4(value: String): Long? {
         if (!KnockAddressCodec.privateIpv4(value)) return null
@@ -719,7 +740,6 @@ object KnockPolicy {
     fun mayRepair(lastHeardAtMs: Long?, nowMs: Long): Boolean =
         lastHeardAtMs == null || nowMs - lastHeardAtMs >= REPAIR_QUIET_MS
 
-    /** The wait before a quiet tail round, or null once the tail is past [spanMs] from the series' start. */
     /**
      * Whether a round whose best outcome was [best] may be followed by the slow tail: only one
      * that reached no listener. A phone that took the connection is there, and is knocked again
@@ -727,6 +747,7 @@ object KnockPolicy {
      */
     fun tails(best: KnockOutcome?): Boolean = best == KnockOutcome.UNREACHABLE
 
+    /** The wait before a quiet tail round, or null once the tail is past [spanMs] from the series' start. */
     fun tailWaitMs(seriesBeganAtMs: Long?, nowMs: Long, gapMs: Long = TAIL_GAP_MS, spanMs: Long = TAIL_SPAN_MS): Long? =
         seriesBeganAtMs?.takeIf { nowMs + gapMs - it <= spanMs }?.let { gapMs }
 
@@ -825,9 +846,14 @@ object KnockPolicy {
         }
     }
 
-    /** [patient]'s rule: knocks made again are still to come and the series began under [PATIENCE_MS] ago. */
-    fun patient(followUps: Boolean, seriesBeganAtMs: Long?, nowMs: Long): Boolean =
-        followUps && seriesBeganAtMs != null && nowMs - seriesBeganAtMs < PATIENCE_MS
+    /**
+     * [patient]'s rule: knocks made again are still to come, and either the series began under
+     * [PATIENCE_MS] ago or fewer than two of its rounds have ended ([roundsDone]). A first round
+     * that searched can run past 25 s, so the knock made again after it may still be out at
+     * [PATIENCE_MS], and it is the one that usually links.
+     */
+    fun patient(followUps: Boolean, seriesBeganAtMs: Long?, nowMs: Long, roundsDone: Int = Int.MAX_VALUE): Boolean =
+        followUps && seriesBeganAtMs != null && (nowMs - seriesBeganAtMs < PATIENCE_MS || roundsDone < 2)
 }
 
 /** One knock exchange with a phone's listener. */
@@ -892,6 +918,7 @@ class SocketKnockTransport(
             val detail = KnockErrors.ofConnect(e)
             return KnockResult(KnockErrors.outcomeOf(detail), detail)
         }
+        val connectedAt = clock()
         connected()
         var proofSent = false
         return try {
@@ -912,7 +939,8 @@ class SocketKnockTransport(
             }
             val provedAt = clock()
             val answer = readLine(socket, input, KnockPolicy.OK_TIMEOUT_MS)
-            val quick = (clock() - provedAt) / 1_000_000L < KnockPolicy.PROOF_EOF_QUICK_MS
+            val endedAt = clock()
+            val quick = KnockPolicy.proofTurnedAway((endedAt - provedAt) / 1_000_000L, (endedAt - connectedAt) / 1_000_000L)
             val closed = if (quick) KnockDetail.PROOF_CLOSED else KnockDetail.PROOF_CLOSED_LATE
             answer.text?.let(KnockWire::reply)?.let { KnockResult(it) }
                 ?: KnockResult(KnockOutcome.SILENT, answer.detail(KnockDetail.PROOF_TIMEOUT, closed, KnockDetail.REPLY_BAD))
@@ -979,10 +1007,10 @@ class SocketKnockTransport(
  *
  * A phone whose stored address reaches no listener, or that has none, is searched for across
  * the TV's own network ([lanPrefix] gives its prefix length; null turns the search off). A
- * host a search found is knocked only after the stored one, and only an answer that the phone
- * is connecting counts from it, since anything on the LAN can reply. While knocks made
- * again are still to come the screen keeps saying it is waking the phone for
- * [KnockPolicy.PATIENCE_MS]; after the gaps a round that reached no listener is followed by a
+ * host a search found is knocked only after the stored one. Anything on the LAN can reply
+ * from there, so its ask holds rounds off no longer than its window and its decline never
+ * for the period. While knocks made again are still to come the screen keeps saying it is
+ * waking the phone for [KnockPolicy.PATIENCE_MS] and until one of them has ended; after the gaps a round that reached no listener is followed by a
  * slow quiet tail every [tailGapMs] (null: none), and [unansweredReason] says why the face gave up.
  *
  * [keyFor] reads the pairing store and is called off the main thread with no lock held.
@@ -1091,6 +1119,15 @@ class TvDoorbell(
     private var roundAttempts = 0
     private var roundStored = false
     private var roundHostChanged = false
+
+    /** A phone declined at an address an authenticated socket proved: only that switches the period's starts off. */
+    private var roundProvenDecline = false
+
+    /** The (host, port) pairs that greeted this round's first search, or null before it ran: later phones knock only these. */
+    private var roundGreeted: List<Pair<String, Int>>? = null
+
+    /** Rounds of the current series that have ended: [KnockPolicy.patient] waits for a second. */
+    private var seriesRoundsDone = 0
 
     private val _face = MutableStateFlow(DoorbellFace.QUIET)
     val face: StateFlow<DoorbellFace> = _face.asStateFlow()
@@ -1363,6 +1400,8 @@ class TvDoorbell(
         roundAttempts = 0
         roundStored = false
         roundHostChanged = false
+        roundProvenDecline = false
+        roundGreeted = null
         roundMarks.clear()
         answeredKeyIds.clear()
         lanWait = false
@@ -1393,11 +1432,11 @@ class TvDoorbell(
         publishLocked()
         round = scope.launch {
             for (keyId in targets) {
-                val (outcome, sweep) = ring(keyId, ofRound, kind)
+                val (outcome, sweep, unproven) = ring(keyId, ofRound, kind)
                 val next = synchronized(lock) {
                     if (!started || generation != ofRound) return@launch
                     roundSweep = maxOf(roundSweep, sweep)
-                    recordLocked(keyId, outcome, ofRound)
+                    recordLocked(keyId, outcome, ofRound, unproven)
                     KnockPolicy.triesNext(outcome)
                 }
                 if (!next) break
@@ -1406,6 +1445,7 @@ class TvDoorbell(
                 if (!started || generation != ofRound) return@launch
                 pending = 0
                 round = null
+                seriesRoundsDone++
                 // A start that found no LAN address has not been made yet.
                 if (makesStart && notReady) {
                     if (noLanRounds < KnockPolicy.NO_LAN_ROUNDS) {
@@ -1418,7 +1458,7 @@ class TvDoorbell(
                     }
                 }
                 val best = KnockPolicy.best(roundOutcomes)
-                if (best == KnockOutcome.DECLINED) {
+                if (best == KnockOutcome.DECLINED && roundProvenDecline) {
                     declinedThisStart = true
                     startOwed = false
                     rebindOwed = false
@@ -1445,8 +1485,10 @@ class TvDoorbell(
 
     private fun markLocked(keyId: String): PhoneMark = roundMarks.getOrPut(keyId) { PhoneMark() }
 
-    private fun recordLocked(keyId: String, outcome: KnockOutcome, ofRound: Long) {
+    /** [unproven]: the reply came from a host a search found, not one an authenticated socket proved. */
+    private fun recordLocked(keyId: String, outcome: KnockOutcome, ofRound: Long, unproven: Boolean) {
         roundOutcomes += outcome
+        if (outcome == KnockOutcome.DECLINED && !unproven) roundProvenDecline = true
         if (outcome == KnockOutcome.ANSWERED) answeredKeyIds += keyId
         // One made again adds no hint of its own: nobody asked for it, so its failure is not news.
         if (!quiet && KnockPolicy.hints(outcome)) hinted = true
@@ -1566,6 +1608,7 @@ class TvDoorbell(
         againMade = 0
         repairedHosts.clear()
         seriesBeganAtMs = clock()
+        seriesRoundsDone = 0
         proofRefusals = 0
         reason = KnockReason.GENERIC
         lanWait = false
@@ -1594,12 +1637,15 @@ class TvDoorbell(
         publishLocked()
     }
 
+    /** One phone's part of a round: its outcome, how far a sweep got, and whether the outcome came from an unproven host. */
+    private data class Rung(val outcome: KnockOutcome, val sweep: SweepMark, val unproven: Boolean = false)
+
     /**
      * The phone's outcome, and whether a sweep ran and whether its outcome came from a swept
      * port. Its stored, proven address goes first; a host a search found in this process only
      * when that reaches nothing, and a search only after both.
      */
-    private suspend fun ring(keyId: String, ofRound: Long, kind: RoundKind): Pair<KnockOutcome, SweepMark> {
+    private suspend fun ring(keyId: String, ofRound: Long, kind: RoundKind): Rung {
         val entry = book.snapshot()[keyId]
         val host = entry?.host
         val port = entry?.port
@@ -1637,16 +1683,17 @@ class TvDoorbell(
             }
             outcome = current
         }
-        if (!KnockPolicy.searchesAfter(outcome)) return outcome!! to sweepMark
-        knockFound(keyId, entry, ofRound)?.let { return it to sweepMark }
-        val searched = search(keyId, host, ofRound, kind)
-        return (searched ?: outcome ?: KnockOutcome.UNREACHABLE) to sweepMark
+        if (!KnockPolicy.searchesAfter(outcome)) return Rung(outcome!!, sweepMark)
+        knockFound(keyId, entry, ofRound)?.let { return Rung(it, sweepMark, unproven = true) }
+        search(keyId, host, port, ofRound, kind)?.let { return Rung(it.first, sweepMark, unproven = it.second) }
+        return Rung(outcome ?: KnockOutcome.UNREACHABLE, sweepMark)
     }
 
     /**
      * One knock at the host a search found for [keyId], if one is remembered and differs from
-     * the stored address. Its answer counts only if it is [KnockPolicy.unprovenCounts]; any
-     * other ending forgets the host. Null when there was none or it did not answer.
+     * the stored address. Its answer counts only if it is [KnockPolicy.unprovenCounts], and the
+     * host is kept only while [KnockPolicy.unprovenFinds]; any other ending forgets it. Null when
+     * there was none or it did not answer.
      */
     private suspend fun knockFound(keyId: String, entry: KnockAddress?, ofRound: Long): KnockOutcome? {
         val found = times.foundAt(keyId, entry?.proven ?: 0L) ?: return null
@@ -1662,6 +1709,7 @@ class TvDoorbell(
         FlickLog.i("doorbell", "knock found outcome=${outcome.name.lowercase()}")
         if (KnockPolicy.unprovenCounts(outcome)) {
             noteLocked(ofRound) { roundHostChanged = true }
+            if (!KnockPolicy.unprovenFinds(outcome)) times.forgetFound(keyId)
             return outcome
         }
         times.forgetFound(keyId)
@@ -1734,40 +1782,59 @@ class TvDoorbell(
     /**
      * Looks for [keyId]'s listener across the TV's own network: a knock at each host,
      * [KnockPolicy.SEARCH_CONCURRENCY] at a time, within [KnockPolicy.SEARCH_BUDGET_MS], until
-     * one answers that it is connecting. The proof is the identity check: any other listener
-     * cannot verify it, and a reply that is not [KnockPolicy.unprovenCounts] is no answer.
-     * Hosts a knock connected to under [KnockPolicy.ADMISSION_GAP_MS] ago are skipped: a
-     * phone there would refuse it. Null when no search ran or none answered; a found address
-     * is kept in memory only, until an authenticated socket proves one.
+     * one replies ([KnockPolicy.unprovenCounts]). The proof is the identity check: any other
+     * listener cannot verify it. Hosts a knock connected to under [KnockPolicy.ADMISSION_GAP_MS]
+     * ago are skipped: a phone there would refuse it. The stored address goes last when no knock
+     * connected to it, so a phone that wakes during the search is still reached there. A later
+     * phone of the same round knocks only the pairs that greeted the round's first search.
+     *
+     * The reply, and whether it came from a host other than the stored one; null when no search
+     * ran or nothing replied. A found host is kept in memory only, until an authenticated socket
+     * proves one, and the search counts as made only once it has run to its end.
      */
-    private suspend fun search(keyId: String, storedHost: String?, ofRound: Long, kind: RoundKind): KnockOutcome? {
+    private suspend fun search(
+        keyId: String, storedHost: String?, storedPort: Int?, ofRound: Long, kind: RoundKind,
+    ): Pair<KnockOutcome, Boolean>? {
         val prefixOf = lanPrefix ?: return null
         if (!KnockPolicy.searchDue(times.searchedAt(keyId), clock(), kind)) return null
         val searchOnly = storedHost == null
         if (searchOnly && (kind == RoundKind.AGAIN || kind == RoundKind.TAIL)) return null
-        if (!synchronized(lock) { started && generation == ofRound && !(searchOnly && keyId in searchedOnlyThisPeriod) }) return null
-        val key = withContext(work) { keyFor(keyId) } ?: return KnockOutcome.NO_KEY
-        val local = localHost() ?: return KnockOutcome.NO_LAN
-        val prefix = withContext(work) { prefixOf(local) }
-        val skip = times.admittingHosts(clock()) + setOfNotNull(storedHost)
-        val hosts = KnockPolicy.searchHosts(local, prefix, storedHost, skip)
-        if (hosts.isEmpty()) return null
-        times.onSearched(keyId, clock())
-        if (searchOnly) synchronized(lock) { searchedOnlyThisPeriod += keyId }
-        val pairs = KnockPolicy.searchPairs(hosts)
+        val greeted = synchronized(lock) {
+            if (!(started && generation == ofRound && !(searchOnly && keyId in searchedOnlyThisPeriod))) return null
+            roundGreeted
+        }
+        val key = withContext(work) { keyFor(keyId) } ?: return KnockOutcome.NO_KEY to false
+        val local = localHost() ?: return KnockOutcome.NO_LAN to false
+        val admitting = times.admittingHosts(clock())
+        val hosts = if (greeted != null) {
+            emptyList()
+        } else {
+            KnockPolicy.searchHosts(local, withContext(work) { prefixOf(local) }, storedHost, admitting + setOfNotNull(storedHost))
+        }
+        val stored = storedHost?.takeIf { it !in admitting }?.let { h -> storedPort?.let { h to it } }
+        val pairs = greeted?.filter { it.first != storedHost }
+            ?: (KnockPolicy.searchPairs(hosts) + listOfNotNull(stored.takeIf { hosts.isNotEmpty() }))
+        if (pairs.isEmpty()) return null
         val queue = java.util.concurrent.ConcurrentLinkedQueue(pairs)
         val open = java.util.concurrent.atomic.AtomicInteger()
         val tried = java.util.concurrent.atomic.AtomicInteger()
         val hit = java.util.concurrent.atomic.AtomicReference<Pair<KnockAddress, KnockOutcome>?>()
+        val hellos = java.util.concurrent.ConcurrentLinkedQueue<Pair<String, Int>>()
         val tv = tvId()
         val beganAt = clock()
+        // A greeted pair was connected to moments ago: one at a time, each after the phone's gate.
+        val workers = if (greeted != null) 1 else minOf(KnockPolicy.SEARCH_CONCURRENCY, pairs.size)
         withTimeoutOrNull(KnockPolicy.SEARCH_BUDGET_MS) {
             coroutineScope {
-                val workers = this
-                repeat(minOf(KnockPolicy.SEARCH_CONCURRENCY, pairs.size)) {
+                val scope = this
+                repeat(workers) {
                     launch {
                         while (hit.get() == null) {
                             val (host, port) = queue.poll() ?: break
+                            if (greeted != null) {
+                                val wait = KnockPolicy.admissionWaitMs(times.connectedAt(host), clock())
+                                if (wait > 0) delay(wait)
+                            }
                             tried.incrementAndGet()
                             val result = transport.knockDetailed(
                                 host, port, local, tv, keyId, key, KnockPolicy.SEARCH_CONNECT_TIMEOUT_MS,
@@ -1776,10 +1843,11 @@ class TvDoorbell(
                                     times.onConnected(host, clock())
                                 },
                             ) { hit.get() == null && synchronized(lock) { started } }
+                            if (KnockPolicy.greeted(result.outcome)) hellos += host to port
                             if (KnockPolicy.unprovenCounts(result.outcome) &&
                                 hit.compareAndSet(null, KnockAddress(host, port) to result.outcome)
                             ) {
-                                workers.coroutineContext.cancelChildren()
+                                scope.coroutineContext.cancelChildren()
                             }
                         }
                     }
@@ -1788,21 +1856,30 @@ class TvDoorbell(
         }
         val found = hit.get()
         val hostChanged = found != null && found.first.host != storedHost
-        noteLocked(ofRound) {
+        synchronized(lock) {
+            if (!started || generation != ofRound) return null
             roundSearch = maxOf(roundSearch, if (found != null) SweepMark.FOUND else SweepMark.MISSED)
             if (hostChanged) roundHostChanged = true
             if (found == null) markLocked(keyId).searchMissed = true
+            if (greeted == null) {
+                roundGreeted = hellos.distinct()
+                if (searchOnly) searchedOnlyThisPeriod += keyId
+            }
         }
+        if (greeted == null) times.onSearched(keyId, clock())
         journal(
             "knock_search",
             listOf(
-                "hosts" to hosts.size, "tried" to tried.get(), "open" to open.get(), "found" to (found != null),
-                "host_changed" to hostChanged, "kind" to kind.name.lowercase(), "ms" to clock() - beganAt,
+                "hosts" to (if (greeted != null) pairs.size else hosts.size), "tried" to tried.get(), "open" to open.get(),
+                "found" to (found != null), "host_changed" to hostChanged, "kind" to kind.name.lowercase(),
+                "greeted_only" to (greeted != null), "ms" to clock() - beganAt,
             ),
         )
         if (found == null) return null
-        times.onFound(keyId, found.first, book.snapshot()[keyId]?.proven ?: 0L)
-        return found.second
+        if (hostChanged && KnockPolicy.unprovenFinds(found.second)) {
+            times.onFound(keyId, found.first, book.snapshot()[keyId]?.proven ?: 0L)
+        }
+        return found.second to hostChanged
     }
 
     private fun logBegin(trigger: String, phones: Int) {
@@ -1849,9 +1926,10 @@ class TvDoorbell(
     private fun publishLocked() {
         val out = if (quiet) 0 else if (lanWait) maxOf(pending, 1) else pending
         val now = clock()
-        val patient = KnockPolicy.patient(followUpsLocked(), seriesBeganAtMs, now)
-        if (patient && patienceTimer?.isActive != true) {
-            val left = KnockPolicy.PATIENCE_MS - (now - (seriesBeganAtMs ?: now))
+        val patient = KnockPolicy.patient(followUpsLocked(), seriesBeganAtMs, now, seriesRoundsDone)
+        val left = KnockPolicy.PATIENCE_MS - (now - (seriesBeganAtMs ?: now))
+        // Past PATIENCE_MS only a round's end can change it, and that publishes.
+        if (patient && left > 0 && patienceTimer?.isActive != true) {
             patienceTimer = scope.launch {
                 delay(left)
                 synchronized(lock) {
