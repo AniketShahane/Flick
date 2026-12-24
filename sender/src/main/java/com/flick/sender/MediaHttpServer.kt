@@ -8,6 +8,7 @@ import android.os.SystemClock
 import com.flick.sender.util.FlickLog
 import com.flick.sender.util.IncidentJournal
 import io.ktor.http.ContentType
+import io.ktor.http.withCharset
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
@@ -25,6 +26,7 @@ import io.ktor.server.response.respondBytes
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
 import io.ktor.server.routing.head
+import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
 import io.ktor.utils.io.ByteWriteChannel
 import io.ktor.utils.io.writeFully
@@ -54,6 +56,10 @@ import kotlin.coroutines.cancellation.CancellationException
  *   GET/HEAD /s/{token} — the sideloaded subtitle file, whole-file 200 only, under
  *                         its OWN token and a hard size cap. Same Host pin, same
  *                         constant-time compare, same identical 404.
+ *   GET /o/{token}/search, POST /o/{token}/fetch — finding and attaching an online
+ *                         subtitle from the TV (docs/design/tv-subtitle-search.md), under
+ *                         the VIDEO token. Same Host pin, same constant-time compare, same
+ *                         identical 404; a JSON 200 for every outcome after that.
  *
  * Those are the ONLY routes. There is deliberately no unauthenticated health check:
  * a route that answers before the Host pin and the token is a "Flick is serving here"
@@ -70,7 +76,7 @@ import kotlin.coroutines.cancellation.CancellationException
  * Start/stop are synchronized and idempotent so the owning foreground service can
  * call them freely (e.g. re-picking a video while already serving).
  */
-class MediaHttpServer(context: Context) {
+class MediaHttpServer(context: Context, private val onlineSubtitles: OnlineSubtitleRoutes? = null) {
 
     private val appContext: Context = context.applicationContext
     private val resolver: ContentResolver get() = appContext.contentResolver
@@ -243,7 +249,47 @@ class MediaHttpServer(context: Context) {
             head("/v/{token}") { handleVideo(call, call.pathParameters["token"]) }
             get("/s/{token}") { handleSubtitle(call, call.pathParameters["token"]) }
             head("/s/{token}") { handleSubtitle(call, call.pathParameters["token"]) }
+            get("/o/{token}/search") {
+                handleOnline(call, call.pathParameters["token"]) { routes, token, uri ->
+                    routes.search(token, uri, call.request.queryParameters["lang"])
+                }
+            }
+            post("/o/{token}/fetch") {
+                handleOnline(call, call.pathParameters["token"]) { routes, token, uri ->
+                    routes.fetch(token, uri, call.request.queryParameters["id"])
+                }
+            }
         }
+    }
+
+    /**
+     * The TV's online-subtitle routes. They take no transfer permit: no file is read here,
+     * and the broker behind [onlineSubtitles] bounds its own concurrency and time.
+     */
+    private suspend fun handleOnline(
+        call: ApplicationCall,
+        pathToken: String?,
+        answer: suspend (OnlineSubtitleRoutes, String, Uri) -> String,
+    ) {
+        if (!hostPinned(call)) {
+            FlickLog.w("http", "reject reason=host_pin status=403")
+            call.respondText("Forbidden", status = HttpStatusCode.Forbidden)
+            return
+        }
+        val served = servedSession.snapshot()
+        val routes = onlineSubtitles
+        if (served == null || routes == null || pathToken == null ||
+            !MessageDigest.isEqual(pathToken.toByteArray(), served.token.toByteArray())
+        ) {
+            FlickLog.w("http", "reject reason=bad_token status=404")
+            call.respondText("Not found", status = HttpStatusCode.NotFound)
+            return
+        }
+        call.respondText(
+            answer(routes, served.token, served.uri),
+            ContentType.Application.Json.withCharset(Charsets.UTF_8),
+            HttpStatusCode.OK,
+        )
     }
 
     /**
@@ -701,6 +747,15 @@ class MediaHttpServer(context: Context) {
             return RangeResult.Partial(start, end)
         }
     }
+}
+
+/**
+ * What the `/o/{token}/…` routes answer once the Host pin and the video token passed: the
+ * JSON body. [videoToken] is the token that passed and [servedUri] the file it serves.
+ */
+interface OnlineSubtitleRoutes {
+    suspend fun search(videoToken: String, servedUri: Uri, lang: String?): String
+    suspend fun fetch(videoToken: String, servedUri: Uri, id: String?): String
 }
 
 /**

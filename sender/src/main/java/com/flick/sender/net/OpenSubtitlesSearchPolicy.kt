@@ -141,6 +141,25 @@ object OpenSubtitlesSearchPolicy {
         }
     }
 
+    /**
+     * The language a TV's `lang` tag asks for (tv-subtitle-search.md §2): an exact code
+     * first (`pt-br`), then the BCP-47 primary subtag (`en-US` → `en`), else
+     * [DefaultLanguage]. A tag outside the contract's grammar counts as no tag.
+     */
+    fun resolveLanguage(tag: String?): OpenSubtitlesLanguage {
+        if (tag == null || !LanguageTagGrammar.matches(tag)) return DefaultLanguage
+        val lower = tag.lowercase(java.util.Locale.ROOT)
+        return OpenSubtitlesLanguage.entries.firstOrNull { it.code == lower }
+            ?: OpenSubtitlesLanguage.entries.firstOrNull { it.code == lower.substringBefore('-') }
+            ?: DefaultLanguage
+    }
+
+    /** The language whose code is exactly [code], ignoring case; null for any other value. */
+    fun languageOfCode(code: String?): OpenSubtitlesLanguage? {
+        val lower = code?.lowercase(java.util.Locale.ROOT) ?: return null
+        return OpenSubtitlesLanguage.entries.firstOrNull { it.code == lower }
+    }
+
     fun validYear(value: Int): Boolean = value in MinimumYear..MaximumYear
     fun validSeason(value: Int): Boolean = value in MinimumSeason..MaximumSeason
     fun validEpisode(value: Int): Boolean = value in MinimumEpisode..MaximumEpisode
@@ -192,4 +211,5 @@ object OpenSubtitlesSearchPolicy {
         0x206D, 0x206E, 0x206F, 0xFEFF, 0xFFF9, 0xFFFA, 0xFFFB,
     )
     private const val MaximumQueryCodePoints = 200
+    private val LanguageTagGrammar = Regex("[A-Za-z0-9-]{1,35}")
 }

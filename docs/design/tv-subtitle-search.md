@@ -74,12 +74,13 @@ Search:
 - `lang`: the OpenSubtitles code actually searched. `languages`: every language the phone
   can search, in the phone's order, `name` being its display name.
 - `query`: the normalised title the text half searched; omitted when only the file's hash
-  was searched.
+  was searched (no title, or a hash match made the text half unnecessary).
 - `results`: 0–30 entries, best first, in the phone's own ranking. `name` is the file
-  name (canonical display label, ≤ 200 code points); `match` = the hash says this file was
+  name (canonical display label, ≤ 200 code points); `lang` is the result's language, or
+  the searched one when OpenSubtitles left it untagged; `match` = the hash says this file was
   uploaded against this exact video; `machine` = machine- or AI-translated; `forced` =
   foreign parts only; `sdh` = hearing impaired. `work`, `year`, `season`, `episode` are
-  omitted when unknown.
+  omitted when unknown. Trailing results are dropped if the body would pass 64 KiB.
 - Failure: `{"v":1,"status":"<code>"}` with no other field.
 
 Fetch:
