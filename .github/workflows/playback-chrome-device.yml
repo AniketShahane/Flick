@@ -33,9 +33,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # No x86_64 Android TV image is published for API 34, the verified TV's level.
-          - { api: 34, image: android-tv, abi: x86, device: tv_1080p }
-          - { api: 36, image: android-tv, abi: x86_64, device: tv_1080p }
+          # Not the android-tv images: under this workload both (API 34 x86, API 36 x86_64)
+          # dropped off adb within two minutes, mid-test, on every run. google_apis with
+          # the TV profile is the image the cast check settled on for the same reason.
+          - { api: 36, image: google_apis, abi: x86_64, device: tv_1080p }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -76,8 +77,8 @@ jobs:
           export ANDROID_AVD_HOME="$HOME/.android/avd"
           mkdir -p "$ANDROID_AVD_HOME"
           echo no | "$SDK/cmdline-tools/latest/bin/avdmanager" create avd -n flick -k "$IMAGE" -d ${{ matrix.device }} --force
-          # A user-build image (android-tv on API 34) trusts only the host key the emulator hands it
-          # at boot, and the emulator hands none unless adb has already made ~/.android/adbkey.
+          # A user-build image trusts only the host key the emulator hands it at boot, and the
+          # emulator hands none unless adb has already made ~/.android/adbkey.
           adb start-server
           nohup "$SDK/emulator/emulator" -avd flick -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics \
             -gpu swiftshader_indirect -camera-back none -camera-front none > emulator.log 2>&1 &
@@ -103,24 +104,34 @@ jobs:
           # takes the emulator down is named, and the classes after it still report.
           failed=""
           : > results.txt
+          # Every adb call that needs the device is bounded: with the device gone, adb
+          # waits for it for ever.
+          alive() { [ "$(timeout 20 adb get-state 2>/dev/null)" = "device" ]; }
+          revive() {
+            alive && return 0
+            echo "adb lost the emulator; qemu process: $(pgrep -f qemu-system >/dev/null && echo running || echo gone)"
+            timeout 20 adb reconnect offline > /dev/null 2>&1 || true
+            timeout 60 adb wait-for-device > /dev/null 2>&1 || true
+            alive
+          }
           for c in FilmStaysClearTest PlaybackChromeSemanticsTest PlaybackStagedTest TvSafeAreaContainmentTest \
             AudioPanelFocusTest SubtitlesPanelFocusTest OrientationPanelFocusTest TransportAndVolumeInteractionTest \
             ChromeLookTest; do
-            if [ "$(adb get-state 2>/dev/null)" != "device" ]; then
+            if ! revive; then
               echo "$c: not run, the emulator is gone" | tee -a results.txt
               failed="$failed $c"
               continue
             fi
-            adb logcat -c || true
+            timeout 30 adb logcat -c || true
             timeout 600 adb shell am instrument -w -e class "com.flick.receiver.ui.$c" \
               com.flick.receiver.test/androidx.test.runner.AndroidJUnitRunner > "instrument-$c.log" 2>&1 || true
             cat "instrument-$c.log"
             if grep -q "^OK (" "instrument-$c.log"; then
               echo "$c: $(grep "^OK (" "instrument-$c.log")" >> results.txt
             else
-              echo "$c: FAILED ($(grep -E "^(Tests run|FAILURES)" "instrument-$c.log" | tr '\n' ' ')$(adb get-state 2>/dev/null || echo 'emulator gone'))" | tee -a results.txt
+              echo "$c: FAILED ($(grep -E "^(Tests run|FAILURES)" "instrument-$c.log" | tr '\n' ' ')$(alive && echo 'emulator up' || echo 'emulator gone'))" | tee -a results.txt
               echo "::group::$c: device log"
-              adb logcat -d 2>/dev/null | grep -E "TestRunner|AndroidRuntime|FATAL|ANR|FlickTV" | tail -n 200 || true
+              timeout 30 adb logcat -d 2>/dev/null | grep -E "TestRunner|AndroidRuntime|FATAL|ANR|FlickTV" | tail -n 200 || true
               echo "::endgroup::"
               failed="$failed $c"
             fi
