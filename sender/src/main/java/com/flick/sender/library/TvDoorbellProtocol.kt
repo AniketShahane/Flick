@@ -1,5 +1,6 @@
 package com.flick.sender.library
 
+import com.flick.sender.ServerStatus
 import com.flick.sender.net.PairLaunch
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
@@ -22,7 +23,9 @@ internal object KnockProtocol {
 
     /**
      * From accept to `knockOk`. A phone woken from deep sleep by the TV's SYN can take a second
-     * or more to schedule the listener thread and build the hello, and the TV waits longer.
+     * or more to schedule the listener thread and build the hello. A current TV waits up to 2.5 s
+     * for the hello and then 3.5 s for the reply, so a reply sent inside this deadline is still
+     * heard; an older TV that gives up sooner simply knocks again.
      */
     const val DEADLINE_MS = 3_500L
 
@@ -401,13 +404,17 @@ internal object TvReadyMode {
  * away from the TV's network, so that case only asks the service to look at its networks again.
  */
 internal object ReadySelfCheck {
-    enum class Action(val journal: String) {
-        NONE("ok"),
-        OFF("off"),
-        OPEN("open"),
-        MODE("mode"),
-        RESTART("restart"),
-        REBIND("rebind"),
+    /**
+     * [restores]: the action puts back something that was lost, so it is journaled. The others
+     * are the normal state, or a look at the networks that runs every check while away.
+     */
+    enum class Action(val journal: String, val restores: Boolean) {
+        NONE("ok", restores = false),
+        OFF("off", restores = false),
+        OPEN("open", restores = true),
+        MODE("mode", restores = true),
+        RESTART("restart", restores = true),
+        REBIND("rebind", restores = false),
     }
 
     fun action(
@@ -424,4 +431,18 @@ internal object ReadySelfCheck {
         !listenerBound -> Action.REBIND
         else -> Action.NONE
     }
+}
+
+/**
+ * The ready notification during a cast. Ready mode runs beside the cast's own service, and
+ * Stop there would turn the doorbell off until Flick is next opened, which nobody pressing
+ * Stop beside a playing film means. So a cast shows no Stop, and a Stop that still arrives
+ * (a notification posted just before the cast began) is not acted on.
+ */
+internal object ReadyNotificationPolicy {
+    fun castServing(status: ServerStatus): Boolean = status == ServerStatus.STARTING || status == ServerStatus.RUNNING
+
+    fun showsStop(castServing: Boolean): Boolean = !castServing
+
+    fun honoursStop(castServing: Boolean): Boolean = !castServing
 }

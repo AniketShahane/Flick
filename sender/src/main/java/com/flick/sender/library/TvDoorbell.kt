@@ -31,7 +31,8 @@ import java.nio.charset.StandardCharsets
  *
  * [onAdmitted] runs on the listener thread for every admitted connection, before the hello is
  * written: the TV's SYN woke the phone only long enough to be received, and the handshake must
- * not wait for the next wake.
+ * not wait for the next wake. What it returns is run once that connection's handling is over,
+ * whatever the outcome; a valid knock's [onKnock] has taken its own hold by then.
  *
  * [journal] keeps what the listener refused or dropped, and its own lifecycle, in the incident
  * journal: a TV that says it could not wake this phone is diagnosed from these lines. Never an
@@ -48,7 +49,7 @@ internal class TvDoorbell(
     private val replyFor: (tvId: String, keyId: String) -> KnockReply = { _, _ -> KnockReply.CONNECT },
     private val onAcceptFailed: (broken: Boolean) -> Unit = {},
     private val pause: (ms: Long) -> Unit = { Thread.sleep(it) },
-    private val onAdmitted: () -> Unit = {},
+    private val onAdmitted: () -> (() -> Unit) = { {} },
     private val journal: (event: String, fields: List<Pair<String, Any?>>) -> Unit =
         { event, fields -> IncidentJournal.record(event, *fields.toTypedArray()) },
 ) {
@@ -59,6 +60,7 @@ internal class TvDoorbell(
     private val peerDrops = ThrottledLog()
     private val hangUps = ThrottledLog()
     private val lateDrops = ThrottledLog()
+    private val bindFailures = ThrottledLog()
     private val lock = Any()
     private var server: ServerSocket? = null
     private var thread: Thread? = null
@@ -87,8 +89,8 @@ internal class TvDoorbell(
                 null
             }
         } ?: run {
-            log("bind failed")
-            journal("doorbell_listener", listOf("state" to "bind_failed"))
+            // Retried on a backoff for as long as the network stays, so one line a minute.
+            bindFailures.line(nowMs(), "bind failed")?.let { record(it, "doorbell_listener", "state" to "bind_failed") }
             return null
         }
         val worker = Thread({ acceptLoop(socket) }, "flick-doorbell").apply { isDaemon = true }
@@ -208,11 +210,24 @@ internal class TvDoorbell(
             rateRefusals.line(startedMs, "knock refused reason=rate")?.let { record(it, "doorbell_refused", "reason" to "rate") }
             return
         }
-        try {
+        val done = try {
             onAdmitted()
         } catch (e: RuntimeException) {
             log("admit report failed err=${e.javaClass.simpleName}")
+            null
         }
+        try {
+            answer(peer, startedMs, remoteIp, localIp!!)
+        } finally {
+            try {
+                done?.invoke()
+            } catch (e: RuntimeException) {
+                log("admit release failed err=${e.javaClass.simpleName}")
+            }
+        }
+    }
+
+    private fun answer(peer: Socket, startedMs: Long, remoteIp: String, localIp: String) {
         val deadline = startedMs + KnockProtocol.DEADLINE_MS
         val verdict = try {
             peer.tcpNoDelay = true
@@ -229,7 +244,7 @@ internal class TvDoorbell(
                 drop(hangUps, startedMs, "hangup")
                 return
             }
-            KnockProtocol.verify(line, phoneNonce, localIp!!, peer.localPort, keyFor)
+            KnockProtocol.verify(line, phoneNonce, localIp, peer.localPort, keyFor)
         } catch (e: IOException) {
             drop(drops, startedMs, "io", "error" to e.javaClass.simpleName)
             return

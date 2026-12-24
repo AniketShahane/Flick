@@ -43,16 +43,30 @@ internal object SilentResumeRetry {
     /**
      * A knock's own resume races the TV's grace (30 s on a current TV, 15 s on an older one)
      * with a /library dial still to come after it, and the TV answered across this LAN a moment
-     * ago: three seconds is many round trips there. Every other resume keeps control's window.
+     * ago: three seconds of silence is many round trips there. Only the connect and upgrade are
+     * held to it; a TV that answered keeps control's whole window for the handshake. Every other
+     * resume keeps control's window for the connect too.
      */
-    const val KNOCK_OPEN_TIMEOUT_MS = 3_000L
+    const val KNOCK_CONNECT_TIMEOUT_MS = 3_000L
 
-    fun openTimeoutMs(kind: SilentResumeKind): Long =
-        if (kind == SilentResumeKind.KNOCK) KNOCK_OPEN_TIMEOUT_MS else ControlClient.OPEN_TIMEOUT_MS
+    /**
+     * The pause before a knock's second sweep when the first one dropped a one-sided direct
+     * link: the link needs a moment to come down before a dial can take the router path.
+     */
+    const val KNOCK_RELEASE_SETTLE_MS = 750L
 
-    /** The pause before the second sweep; a knock's resume has no second to spare. */
-    fun pauseMs(kind: SilentResumeKind): Long =
-        if (kind == SilentResumeKind.KNOCK) 0L else ResumeRetryPolicy.RETRY_DELAY_MS
+    fun connectTimeoutMs(kind: SilentResumeKind): Long =
+        if (kind == SilentResumeKind.KNOCK) KNOCK_CONNECT_TIMEOUT_MS else ControlClient.OPEN_TIMEOUT_MS
+
+    /**
+     * The pause before the second sweep. A knock's resume has no second to spare, so it waits only
+     * for a direct link it has just [released] to settle.
+     */
+    fun pauseMs(kind: SilentResumeKind, released: Boolean): Long = when {
+        kind != SilentResumeKind.KNOCK -> ResumeRetryPolicy.RETRY_DELAY_MS
+        released -> KNOCK_RELEASE_SETTLE_MS
+        else -> 0L
+    }
 
     /** Whether the knock's own address is dialed ahead of the stored endpoint (see [ResumeCandidates.forKnock]). */
     fun knockFirst(kind: SilentResumeKind): Boolean = kind == SilentResumeKind.KNOCK

@@ -39,7 +39,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -140,12 +143,6 @@ internal interface LibraryPhone {
 
     /** Close control v2 with no face, no haptic and no redial. */
     fun hangUpControl()
-
-    /** The address of the TV control v2 is on, or else of the last paired TV; null with neither. */
-    fun tvHost(): String?
-
-    /** Drop this phone's Wi-Fi direct link to [host], under the release dedupe every path shares. */
-    fun releaseDirectLink(host: String, reason: String)
 }
 
 /**
@@ -261,6 +258,14 @@ internal class TvLibrary(
                     closeReadyWindow("cast")
                 }
             }
+        }
+        // Ready mode's notification loses its Stop while a cast is served, and gets it back after.
+        scope.launch {
+            ServerStateHolder.state
+                .map { ReadyNotificationPolicy.castServing(it.status) }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect { if (readyWindow.open && readyWindow.readyMode) TvReadyService.refresh(context) }
         }
     }
 
@@ -821,13 +826,8 @@ internal class TvLibrary(
         if (preferenceStore.stoppedSinceOpened()) preferenceStore.saveStopped(false)
     }
 
-    /** Stop was pressed on the ready notification and Flick has not been opened since. */
-    fun stoppedSinceOpened(): Boolean = preferenceStore.stoppedSinceOpened()
-
-    /** Settings' "Turn back on": Stop no longer holds ready mode back. The window opens as the app leaves. */
-    fun clearStopped() {
-        if (preferenceStore.stoppedSinceOpened()) preferenceStore.saveStopped(false)
-    }
+    /** The doorbell holds a port now. */
+    fun doorbellBound(): Boolean = doorbellPort != null
 
     /** The phone booted or Flick was updated (§8): only ready mode starts from here. */
     fun onSystemStart() {
@@ -836,9 +836,15 @@ internal class TvLibrary(
         openReadyWindow(justLeftForeground = false)
     }
 
-    /** The process started for any reason: the self-check is armed again while ready mode holds. */
+    /**
+     * The process started for any reason: the self-check is armed again while ready mode holds.
+     * Off the main thread: the battery check and the alarm are binder calls on a cold start's path
+     * to the first frame. Everything [readyModeHolds] reads is safe from any thread.
+     */
     fun onProcessStart() {
-        if (readyModeHolds()) ReadyCheckReceiver.arm(context)
+        scope.launch(Dispatchers.IO) {
+            if (readyModeHolds()) ReadyCheckReceiver.arm(context)
+        }
     }
 
     /**
@@ -855,16 +861,10 @@ internal class TvLibrary(
         )
         FlickLog.i("library", "ready check action=${action.journal}")
         when (action) {
-            ReadySelfCheck.Action.NONE -> return
-            ReadySelfCheck.Action.OFF -> {
-                ReadyCheckReceiver.cancel(context)
-                return
-            }
-            // Away from the TV's network this is the normal state: a look at the networks, no line.
-            ReadySelfCheck.Action.REBIND -> {
-                TvReadyService.start(context, readyName(), readyMode = true)
-                return
-            }
+            ReadySelfCheck.Action.NONE -> Unit
+            ReadySelfCheck.Action.OFF -> ReadyCheckReceiver.cancel(context)
+            // The service is promoted already: a plain start asks it to look at its networks.
+            ReadySelfCheck.Action.REBIND -> TvReadyService.reevaluate(context)
             ReadySelfCheck.Action.OPEN -> openReadyWindow(justLeftForeground = false)
             ReadySelfCheck.Action.MODE -> reconcileReadyMode()
             ReadySelfCheck.Action.RESTART -> {
@@ -875,6 +875,7 @@ internal class TvLibrary(
                 openReadyWindow(justLeftForeground = false)
             }
         }
+        if (!action.restores) return
         IncidentJournal.record(
             "ready_check", "action" to action.journal, "restored" to (readyWindow.open && readyWindow.readyMode),
         )
@@ -1021,13 +1022,9 @@ internal class TvLibrary(
     private fun hangUpIdle() {
         readyDeadlineJob = null
         val linked = link.isOpen || phone.control.connection.value == ConnectionStatus.CONNECTED
-        val host = phone.tvHost()
         closeLink("idle")
         if (phone.control.connection.value != ConnectionStatus.DISCONNECTED) phone.hangUpControl()
         if (linked) FlickLog.i("library", "ready idle hang_up")
-        // The TV resets its own end of a direct link when control closes; a phone that kept its
-        // end would swallow the next knock's dial-back into a link the TV no longer listens on.
-        host?.let { phone.releaseDirectLink(it, "idle_hang_up") }
     }
 
     private fun closeReadyWindow(reason: String) {
@@ -1041,7 +1038,10 @@ internal class TvLibrary(
     }
 
     private fun readyWindowEnded(end: TvReadyService.End) {
-        if (end == TvReadyService.End.USER) preferenceStore.saveStopped(true)
+        val castServing = phone.castLive() || ReadyNotificationPolicy.castServing(ServerStateHolder.state.value.status)
+        if (end == TvReadyService.End.USER && ReadyNotificationPolicy.honoursStop(castServing)) {
+            preferenceStore.saveStopped(true)
+        }
         if (!readyWindow.open) return
         readyWindow.closed()
         readyDeadlineJob?.cancel()

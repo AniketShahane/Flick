@@ -62,10 +62,14 @@ class ControlClient(private val scope: CoroutineScope) {
             val pairCodeSent: Boolean = false,
             val fault: DialFault = DialFault.NO_ANSWER,
         ) : Result
-        /** The dial neither completed nor failed inside the attempt window. */
+        /**
+         * The dial neither completed nor failed inside the attempt window. [upgraded]: the TV
+         * did answer the upgrade, and the window ran out in the handshake after it.
+         */
         data class TimedOut(
             val pairCodeSent: Boolean = false,
             val fault: DialFault = DialFault.NO_ANSWER,
+            val upgraded: Boolean = false,
         ) : Result
         /**
          * The upgrade succeeded and the receiver then closed the socket. This is an
@@ -258,23 +262,26 @@ class ControlClient(private val scope: CoroutineScope) {
         }
     }
 
-    /** [openTimeoutMs] replaces [OPEN_TIMEOUT_MS] for this dial and its handshake together. */
+    /**
+     * [connectTimeoutMs] bounds only the TCP connect and WebSocket upgrade; once the TV has
+     * answered, upgrade plus handshake keep [OPEN_TIMEOUT_MS] together as for every dial.
+     */
     suspend fun resume(
         pairing: PairingStore.Pairing,
         host: String = pairing.host,
         port: Int = pairing.port,
-        openTimeoutMs: Long = OPEN_TIMEOUT_MS,
+        connectTimeoutMs: Long = OPEN_TIMEOUT_MS,
     ): Result {
         if (pairing.needsRepair || !PairLaunch.isCanonicalIpv4(host) || port !in 1..65535) return Result.Unreachable()
         _connection.value = ConnectionStatus.CONNECTING
         // No decision budget: resume must stay silent and instant. It never reaches a
         // prompt — the receiver's confirmation lives only on the `pair` path — so the
-        // whole handshake keeps exactly the one six-second window it always had.
+        // whole handshake keeps the one [OPEN_TIMEOUT_MS] window it always had.
         return open(
             host,
             port,
             decisionBudgetMs = controlDecisionBudgetMs(firstTimePairing = false),
-            openTimeoutMs = openTimeoutMs,
+            connectTimeoutMs = connectTimeoutMs,
         ) { socket, _ ->
             val clientNonce = ControlProtocolV2.randomId()
             socket.send(Frame.Text(frame("resumeInit", "v" to 2, "tvId" to pairing.tvId, "keyId" to pairing.keyId, "clientNonce" to clientNonce)))
@@ -532,18 +539,20 @@ class ControlClient(private val scope: CoroutineScope) {
     /**
      * Dials [host]:[port] and runs [action] on the session.
      *
-     * The window is split rather than widened. [OPEN_TIMEOUT_MS] still bounds the
-     * upgrade absolutely, and the action is handed what is LEFT of it so that its own
-     * pre-decision phase fits inside exactly the budget the whole handshake used to
-     * have. [decisionBudgetMs] is extra time on top, and it is nonzero only where the
+     * The window is split rather than widened. [OPEN_TIMEOUT_MS] bounds upgrade plus the
+     * action's pre-decision phase together: the action is handed what is LEFT of it.
+     * [connectTimeoutMs] (at most [OPEN_TIMEOUT_MS]) bounds the upgrade alone, so a caller
+     * racing a deadline can give up on silence sooner without starving a TV that answered.
+     * [decisionBudgetMs] is extra time on top, and it is nonzero only where the
      * action is waiting on a person rather than on software — that is what keeps a TV
-     * that is off, asleep or on another subnet reported as unreachable in six seconds.
+     * that is off, asleep or on another subnet reported as unreachable within
+     * [connectTimeoutMs].
      */
     private suspend fun open(
         host: String,
         port: Int,
         decisionBudgetMs: Long,
-        openTimeoutMs: Long = OPEN_TIMEOUT_MS,
+        connectTimeoutMs: Long = OPEN_TIMEOUT_MS,
         action: suspend (DefaultClientWebSocketSession, Long) -> Result,
     ): Result {
         FlickLog.d("ws", "dial $host:$port")
@@ -553,19 +562,18 @@ class ControlClient(private val scope: CoroutineScope) {
         var upgraded = false
         return try {
             closeInternal()
-            // Built before the dial's window opens, so a first dial keeps all six seconds.
+            // Built before the dial's window opens, so a first dial keeps its whole window.
             val http = httpClient()
             // withTimeoutOrNull, not withTimeout: null means OUR window elapsed, while a
             // cancellation from an enclosing timeout still propagates as a
             // CancellationException and must not be reported as a TV that timed out.
-            withTimeoutOrNull(openTimeoutMs + decisionBudgetMs) {
+            withTimeoutOrNull(OPEN_TIMEOUT_MS + decisionBudgetMs) {
                 val dialStartedAtMs = System.nanoTime() / 1_000_000L
-                // The dial keeps the ORIGINAL six seconds of its own, whatever the
-                // action is allowed to wait for afterwards. A null here is a dial that
-                // never completed, and it falls through to exactly the TimedOut this
-                // method has always answered with rather than being absorbed by the
-                // wider window.
-                val socket = withTimeoutOrNull(openTimeoutMs) {
+                // The upgrade has [connectTimeoutMs] of its own, whatever the action is
+                // allowed to wait for afterwards. A null here is a dial that never
+                // completed, and it falls through to exactly the TimedOut this method has
+                // always answered with rather than being absorbed by the wider window.
+                val socket = withTimeoutOrNull(connectTimeoutMs.coerceAtMost(OPEN_TIMEOUT_MS)) {
                     http.webSocketSession(host = host, port = port, path = "/control")
                 }
                 if (socket == null) {
@@ -573,11 +581,11 @@ class ControlClient(private val scope: CoroutineScope) {
                 } else {
                     upgraded = true
                     session = socket
-                    // What is left of those six seconds. The action's own pre-decision
+                    // What is left of [OPEN_TIMEOUT_MS]. The action's own pre-decision
                     // phase has to fit inside it, so upgrade plus handshake together
-                    // are still bounded by exactly the budget they had before.
+                    // are still bounded by exactly the budget they always had.
                     val handshakeBudgetMs =
-                        (openTimeoutMs - (System.nanoTime() / 1_000_000L - dialStartedAtMs)).coerceAtLeast(0L)
+                        (OPEN_TIMEOUT_MS - (System.nanoTime() / 1_000_000L - dialStartedAtMs)).coerceAtLeast(0L)
                     val result = action(socket, handshakeBudgetMs)
                     if (result !is Result.Paired && result !is Result.Resumed) {
                         _connection.value = ConnectionStatus.DISCONNECTED
@@ -588,7 +596,7 @@ class ControlClient(private val scope: CoroutineScope) {
             } ?: run {
                 FlickLog.w("ws", "connect timed out $host:$port upgraded=$upgraded")
                 _connection.value = ConnectionStatus.DISCONNECTED
-                closeInternal(); Result.TimedOut()
+                closeInternal(); Result.TimedOut(upgraded = upgraded)
             }
         } catch (e: CancellationException) {
             _connection.value = ConnectionStatus.DISCONNECTED
@@ -828,8 +836,9 @@ class ControlClient(private val scope: CoroutineScope) {
  *
  * Resume gets zero, and that is the whole rule worth testing: a phone reconnecting to
  * a TV it has already paired with must never stop on a prompt, so it keeps exactly the
- * single six-second budget it has always had and a TV that has gone is still reported
- * as unreachable in six seconds. Only a first-time pairing can reach the receiver's
+ * single [ControlClient.OPEN_TIMEOUT_MS] budget it has always had and a TV that has gone
+ * is still reported as unreachable within its connect window (shorter for a knock's own
+ * resume, [SilentResumeRetry]). Only a first-time pairing can reach the receiver's
  * "Allow this phone?" card, and only because it presented a correct code to get there.
  */
 internal fun controlDecisionBudgetMs(firstTimePairing: Boolean): Long =

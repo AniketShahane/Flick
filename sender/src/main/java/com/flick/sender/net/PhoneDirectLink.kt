@@ -33,9 +33,13 @@ internal object PhoneDirectLink {
     /** Bytes written to the TV this recently mean a stream is still flowing; leave its link. */
     const val SERVING_PROOF_MS = 3_000L
 
-    /** A dial the TV never answered: no SYN-ACK, or no route. A refusal or denial is the TV hearing. */
+    /**
+     * A dial the TV never answered: no SYN-ACK, or no route. A refusal or denial is the TV hearing,
+     * and so is a window that ran out after the upgrade.
+     */
     fun provesUnheard(result: ControlClient.Result): Boolean = when (result) {
-        is ControlClient.Result.TimedOut -> result.fault == DialFault.NO_ANSWER || result.fault == DialFault.NO_ROUTE
+        is ControlClient.Result.TimedOut ->
+            !result.upgraded && (result.fault == DialFault.NO_ANSWER || result.fault == DialFault.NO_ROUTE)
         is ControlClient.Result.Unreachable -> result.fault == DialFault.NO_ANSWER || result.fault == DialFault.NO_ROUTE
         else -> false
     }
