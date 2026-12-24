@@ -1,5 +1,6 @@
 package com.flick.sender.net
 
+import org.json.JSONObject
 import java.net.URI
 import java.util.Locale
 
@@ -278,6 +279,13 @@ object OpenSubtitlesWire {
         kind = SubtitleKindAgreement.AGREES,
         metadata = 2,
     )
+
+    /**
+     * The `/download` request body. Without `sub_format` the API may answer with the
+     * uploader's original format (MicroDVD `.sub`, for one), which no TV parser reads.
+     */
+    fun downloadBody(fileId: Long): String =
+        JSONObject().put("file_id", fileId).put("sub_format", "srt").toString()
 
     /**
      * The remaining-downloads figure out of a `/download` answer, or null when it stated

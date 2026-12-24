@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import com.flick.sender.media.MovieHash
 import com.flick.sender.media.SubtitleFiles
+import com.flick.sender.media.SubtitleText
 import com.flick.sender.util.FlickLog
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
@@ -126,6 +127,10 @@ sealed interface SubtitleFetchOutcome {
      * download had already come out of the shared daily allowance.
      */
     data object NotSaved : SubtitleFetchOutcome
+
+    /** The file arrived but is no subtitle format the TV can parse (MicroDVD, an error page). */
+    data object Unreadable : SubtitleFetchOutcome
+
     data object Unavailable : SubtitleFetchOutcome
 }
 
@@ -256,7 +261,7 @@ class OpenSubtitlesClient private constructor(
             http.post("$API/download") {
                 apiHeaders(key.value)
                 contentType(ContentType.Application.Json)
-                setBody(JSONObject().put("file_id", subtitle.fileId).toString())
+                setBody(OpenSubtitlesWire.downloadBody(subtitle.fileId))
             }
         } ?: return@withContext SubtitleFetchOutcome.Offline
         FlickLog.i("http", "opensubtitles download status=${response.status.value}")
@@ -283,12 +288,29 @@ class OpenSubtitlesClient private constructor(
             is Fetched.Failed -> return@withContext fetched.outcome
             is Fetched.Bytes -> fetched.value
         }
-        val name = cacheFileName(subtitle.fileName)
+        val normalized = SubtitleText.normalize(
+            bytes = bytes,
+            languageHint = subtitle.language,
+            sourceExtension = SubtitleFiles.extensionOf(subtitle.fileName),
+        )
+        if (normalized == null) {
+            FlickLog.i("subtitle", "download unreadable bytesIn=${bytes.size}")
+            return@withContext SubtitleFetchOutcome.Unreadable
+        }
+        FlickLog.i(
+            "subtitle",
+            "download normalized format=${normalized.extension} charset=${normalized.charset} " +
+                "cues=${normalized.cues ?: "-"} bytesIn=${bytes.size} bytesOut=${normalized.bytes.size}",
+        )
+        if (normalized.bytes.size > SubtitleFiles.MaxSubtitleBytes) {
+            return@withContext SubtitleFetchOutcome.TooLarge
+        }
+        val name = cacheFileName(subtitle.fileName, normalized.extension)
         val written = runCatching {
             val directory = File(appContext?.cacheDir ?: return@runCatching null, CACHE_DIR)
             directory.mkdirs()
             pruneCache(directory)
-            File(directory, name).apply { writeBytes(bytes) }
+            File(directory, name).apply { writeBytes(normalized.bytes) }
         }.getOrNull() ?: return@withContext SubtitleFetchOutcome.NotSaved
         SubtitleFetchOutcome.Ready(Uri.fromFile(written), name, subtitle.language, quota)
     }
@@ -425,16 +447,16 @@ class OpenSubtitlesClient private constructor(
 
     /**
      * The server picks this name, so it is treated as hostile: only a safe alphabet
-     * survives, and the extension has to be one the receiver can actually load.
+     * survives. The extension is never the server's: it names the format the content was
+     * found to be, because the TV picks its parser by it.
      */
-    private fun cacheFileName(fileName: String): String {
+    private fun cacheFileName(fileName: String, extension: String): String {
         val cleaned = fileName.substringAfterLast('/').substringAfterLast('\\')
             .map { if (it.isLetterOrDigit() || it == '.' || it == '-' || it == '_') it else '_' }
             .joinToString("")
             .trimStart('.')
             .takeLast(80)
         val stem = SubtitleFiles.baseName(cleaned).ifBlank { "subtitle" }
-        val extension = SubtitleFiles.extensionOf(cleaned)?.takeIf { it in SubtitleFiles.SubtitleExtensions } ?: "srt"
         return "$stem.$extension"
     }
 

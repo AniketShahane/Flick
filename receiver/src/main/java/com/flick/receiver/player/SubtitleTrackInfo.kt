@@ -149,6 +149,45 @@ internal fun subtitleTrackOverride(tracks: Tracks, id: String): TrackSelectionOv
 }
 
 /**
+ * The id the one sideloaded subtitle is attached under, so it can be told apart from the
+ * film's own text tracks once Media3 lists them side by side.
+ */
+internal const val EXTERNAL_SUBTITLE_TRACK_ID = "flick-external-subtitle"
+
+/**
+ * The attached subtitle's place in a [Tracks] listing: the override that selects it,
+ * whether it is already selected, and whether the text renderer can draw it at all.
+ */
+internal class ExternalSubtitleTrack(
+    val override: TrackSelectionOverride,
+    val selected: Boolean,
+    val supported: Boolean,
+)
+
+/**
+ * Finds the attached subtitle in [tracks], or null while Media3 has not listed it yet —
+ * the listing goes empty on every `setMediaItem` and fills in only after prepare.
+ */
+internal fun externalSubtitleTrack(tracks: Tracks): ExternalSubtitleTrack? {
+    for (group in tracks.groups) {
+        if (group.type != C.TRACK_TYPE_TEXT) continue
+        for (trackIndex in 0 until group.length) {
+            if (!isExternalSubtitleFormatId(group.getTrackFormat(trackIndex).id)) continue
+            return ExternalSubtitleTrack(
+                override = TrackSelectionOverride(group.mediaTrackGroup, trackIndex),
+                selected = group.isTrackSelected(trackIndex),
+                supported = group.isTrackSupported(trackIndex),
+            )
+        }
+    }
+    return null
+}
+
+/** `MergingMediaPeriod` prefixes every child's format id with `"<child index>:"`. */
+internal fun isExternalSubtitleFormatId(id: String?): Boolean =
+    id != null && (id == EXTERNAL_SUBTITLE_TRACK_ID || id.endsWith(":$EXTERNAL_SUBTITLE_TRACK_ID"))
+
+/**
  * A container-declared track title wins; otherwise the language is rendered as
  * its own endonym ("Español", "Français"), which is how every player names a
  * subtitle track. Null means the container declared nothing usable.
