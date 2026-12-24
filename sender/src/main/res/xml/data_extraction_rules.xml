@@ -22,6 +22,8 @@
         <exclude domain="file" path="datastore/flick_playback_progress.preferences_pb" />
         <!-- Remembered A/V nudges are keyed by that same hash and name nothing elsewhere. -->
         <exclude domain="file" path="datastore/flick_audio_delay.preferences_pb" />
+        <!-- Remembered audio tracks: the same hash, and show names, which are viewing history. -->
+        <exclude domain="file" path="datastore/flick_audio_track.preferences_pb" />
         <!--
           Same hash again for the records — and the directory beside them holds verbatim
           copies of the user's own subtitle files, which are their reading of the films
@@ -44,6 +46,7 @@
         <exclude domain="sharedpref" path="flick_library.xml" />
         <exclude domain="file" path="datastore/flick_playback_progress.preferences_pb" />
         <exclude domain="file" path="datastore/flick_audio_delay.preferences_pb" />
+        <exclude domain="file" path="datastore/flick_audio_track.preferences_pb" />
         <exclude domain="file" path="datastore/flick_subtitle_memory.preferences_pb" />
         <exclude domain="file" path="subtitle_memory" />
         <exclude domain="file" path="datastore/flick_watched.preferences_pb" />
