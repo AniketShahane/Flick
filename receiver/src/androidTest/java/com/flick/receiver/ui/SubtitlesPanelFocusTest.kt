@@ -26,6 +26,7 @@ import com.flick.receiver.player.HdrType
 import com.flick.receiver.player.PlaybackPhase
 import com.flick.receiver.player.SubtitleTrackFocusIdentity
 import com.flick.receiver.player.SubtitleTrackInfo
+import com.flick.receiver.subtitles.OnlineSubtitleState
 import com.flick.receiver.ui.screens.PlaybackPanel
 import com.flick.receiver.ui.screens.PlaybackScreen
 import com.flick.receiver.ui.screens.SubtitleSize
@@ -278,7 +279,74 @@ class SubtitlesPanelFocusTest {
         }
     }
 
-    private fun setPlaybackWithOpenSubtitles(tracks: List<SubtitleTrackInfo>) {
+    @Test
+    fun find_online_sits_between_the_last_track_and_size() {
+        var found = 0
+        setSubtitlesPanel(
+            tracks = {
+                listOf(
+                    subtitle(id = "0:0", label = "English", selected = true, number = 1),
+                    subtitle(id = "0:1", label = "Spanish", selected = false, number = 2),
+                )
+            },
+            onFindOnline = { found++ },
+        )
+
+        composeRule.onNodeWithText("English").assertIsFocused().press(Key.DirectionUp)
+        composeRule.onNodeWithText("Off").assertIsFocused().press(Key.DirectionDown)
+        composeRule.onNodeWithText("English").assertIsFocused().press(Key.DirectionDown)
+        composeRule.onNodeWithText("Spanish").assertIsFocused().press(Key.DirectionDown)
+        val findOnline = composeRule.onNodeWithText("Find online").assertIsFocused()
+        findOnline.press(Key.DirectionDown)
+        val medium = composeRule.onNodeWithText("Medium").assertIsFocused()
+        medium.press(Key.DirectionUp)
+        findOnline.assertIsFocused().press(Key.DirectionUp)
+        composeRule.onNodeWithText("Spanish").assertIsFocused()
+
+        findOnline.performClick()
+        composeRule.runOnIdle { assertEquals(1, found) }
+    }
+
+    @Test
+    fun find_online_follows_off_when_the_video_has_no_tracks() {
+        setSubtitlesPanel(tracks = { emptyList() }, onFindOnline = {})
+
+        composeRule.onNodeWithText("Off").assertIsFocused().press(Key.DirectionDown)
+        composeRule.onNodeWithText("Find online").assertIsFocused().press(Key.DirectionDown)
+        composeRule.onNodeWithText("Medium").assertIsFocused().press(Key.DirectionUp)
+        composeRule.onNodeWithText("Find online").assertIsFocused().press(Key.DirectionUp)
+        composeRule.onNodeWithText("Off").assertIsFocused()
+    }
+
+    @Test
+    fun find_online_is_reachable_below_a_scrolling_list_on_the_real_screen() {
+        val tracks = (1..6).map { number ->
+            subtitle(id = "0:$number", label = "Track $number", selected = false, number = number)
+        }
+        setPlaybackWithOpenSubtitles(tracks, findSubtitles = OnlineSubtitleState())
+
+        var focused = composeRule.onNodeWithText("Off").assertIsFocused()
+        tracks.indices.forEach { index ->
+            focused.press(Key.DirectionDown)
+            focused = composeRule.onNodeWithText("Track ${index + 1}").assertIsFocused()
+        }
+        focused.press(Key.DirectionDown)
+        composeRule.onNodeWithText("Find online").assertIsFocused().assertIsDisplayed().press(Key.DirectionDown)
+        composeRule.onNodeWithText("Medium").assertIsFocused().press(Key.DirectionUp)
+        composeRule.onNodeWithText("Find online").assertIsFocused().performClick()
+        composeRule.onNodeWithText("Find subtitles").assertIsDisplayed()
+    }
+
+    @Test
+    fun there_is_no_find_online_row_without_a_cast_to_search_for() {
+        setPlaybackWithOpenSubtitles(tracks = emptyList())
+        composeRule.onNodeWithText("Find online").assertDoesNotExist()
+    }
+
+    private fun setPlaybackWithOpenSubtitles(
+        tracks: List<SubtitleTrackInfo>,
+        findSubtitles: OnlineSubtitleState? = null,
+    ) {
         composeRule.setContent {
             var openPanel by remember { mutableStateOf(PlaybackPanel.Subtitles) }
             val playFocusRequester = remember { FocusRequester() }
@@ -305,6 +373,7 @@ class SubtitlesPanelFocusTest {
                     playFocusRequester = playFocusRequester,
                     subtitleTracks = tracks,
                     subtitleSize = SubtitleSize.Medium,
+                    findSubtitles = findSubtitles,
                     openPanel = openPanel,
                     onOpenPanel = { openPanel = it },
                     onEndSession = {},
@@ -317,6 +386,7 @@ class SubtitlesPanelFocusTest {
     private fun setSubtitlesPanel(
         tracks: () -> List<SubtitleTrackInfo>,
         onSelectTrack: (String?) -> Unit = {},
+        onFindOnline: (() -> Unit)? = null,
     ) {
         composeRule.setContent {
             FlickTvTheme {
@@ -327,6 +397,7 @@ class SubtitlesPanelFocusTest {
                     onSelectSize = {},
                     onDismiss = {},
                     modifier = Modifier.height(360.dp),
+                    onFindOnline = onFindOnline,
                 )
             }
         }

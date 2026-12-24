@@ -141,6 +141,9 @@ import com.flick.receiver.session.ReceiverErrorFace
 import com.flick.receiver.session.ResumePointPrefs
 import com.flick.receiver.session.ResumePoints
 import com.flick.receiver.session.SessionController
+import com.flick.receiver.subtitles.OnlineSubtitleSearch
+import com.flick.receiver.subtitles.PhoneOnlineSubtitleSource
+import com.flick.receiver.subtitles.SubtitleLanguagePrefs
 import com.flick.receiver.summon.ForegroundSummoner
 import com.flick.receiver.summon.SummonPolicy
 import com.flick.receiver.ui.components.FilmDimReading
@@ -482,6 +485,16 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
             resumePoints = ResumePoints(ResumePointPrefs(context)),
         )
     }
+    // The TV's remote for the phone's OpenSubtitles search (tv-subtitle-search.md).
+    val onlineSubtitles = remember {
+        OnlineSubtitleSearch(
+            scope = scope,
+            source = PhoneOnlineSubtitleSource(),
+            store = SubtitleLanguagePrefs(context),
+            currentCast = session::activeCastMedia,
+        )
+    }
+    val onlineSubtitleState by onlineSubtitles.state.collectAsState()
     val libraryPrefs = remember { LibraryPrefs(context) }
     var autoplayNext by remember { mutableStateOf(libraryPrefs.autoplayNext) }
     val library = remember {
@@ -1137,6 +1150,7 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
         throughput = ThroughputSnapshot.EMPTY
         subtitleTracks = emptyList()
         openPanel = PlaybackPanel.None
+        onlineSubtitles.onCastChanged((stage as? MediaStage.Active)?.castId)
         scrubFocused = false
         // The hint is once per CAST, and a re-target is a new film with a new
         // reading. The controller clears the reading itself; this clears the
@@ -1643,6 +1657,7 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
             stage is MediaStage.Active && upNextShowing -> library.dismissUpNext()
             // An open side panel is the topmost surface: dismiss it before Back is
             // allowed to hide the chrome underneath it or end the cast.
+            stage is MediaStage.Active && openPanel == PlaybackPanel.FindSubtitles -> openPanel = PlaybackPanel.Subtitles
             stage is MediaStage.Active && openPanel != PlaybackPanel.None -> openPanel = PlaybackPanel.None
             stage is MediaStage.Active && chromeVisible -> chromeVisible = false
             stage is MediaStage.Active -> if (!server.stopLocalCast()) session.backToStandby()
@@ -1739,7 +1754,12 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
                     bandNotice = bandNotice.takeIf { bandNoticeShowing },
                     reconnectingTo = reconnectingTo,
                     openPanel = openPanel,
-                    onOpenPanel = { openPanel = it },
+                    onOpenPanel = {
+                        // Ahead of the panel's first composition, so a cached list is
+                        // already there for focus to land on.
+                        if (it == PlaybackPanel.FindSubtitles) onlineSubtitles.open()
+                        openPanel = it
+                    },
                     onScrubFocusChanged = { scrubFocused = it },
                     onSelectSubtitleTrack = { id ->
                         controller.selectSubtitleTrack(id)
@@ -1749,6 +1769,11 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
                         subtitleTracks = subtitleTracks.map { it.copy(isSelected = id != null && it.id == id) }
                     },
                     onSelectSubtitleSize = { subtitleSizeOrdinal = it.ordinal },
+                    findSubtitles = onlineSubtitleState.takeIf { activeCastId != null },
+                    onChooseSubtitleLanguage = onlineSubtitles::chooseLanguage,
+                    onPickOnlineSubtitle = onlineSubtitles::pick,
+                    onRetryOnlineSubtitles = onlineSubtitles::retry,
+                    onOnlineSubtitleAttached = onlineSubtitles::acknowledgeAttached,
                     onSelectAudioTrack = { session.onSelectAudioTrack(it) },
                     onSelectVideoRotation = { controller.setVideoRotation(it) },
                     // Same terminal path as Back on the playback surface.

@@ -627,6 +627,30 @@ transport bar while the panel is still being drawn away. A reveal also reports
 itself settled-and-hidden when it composes hidden and is never opened, so every
 caller qualifies the report with its own open/closed state.
 
+### 5.4.1 Find subtitles panel (`ui/screens/FindSubtitlesPanel.kt`)
+
+Opened from the Subtitles panel's **Find online** row, which sits after the last track
+(D-pad: Off → tracks → Find online → size; Up from size returns to Find online). The row
+is drawn only while a cast is active. Contract and outcomes: `tv-subtitle-search.md`.
+
+Same slot, glass, radius, padding and origin (the subtitles card) as §5.4, **448 dp**
+wide so a release file name wraps to two lines instead of ending at its title.
+
+- Header: "Find subtitles" 22 sp + close button (back to Subtitles).
+- A `LANGUAGE` row (mono eyebrow + the phone's name for the language). OK opens an
+  in-panel list of the phone's languages (check glyph on the current one); a pick
+  re-searches and is remembered on the TV (`flick_subtitle_search`); Back closes the list.
+- A status sentence when there is one (Searching…, no results, a failure), and Try again
+  after a failed search.
+- Result rows: file name **16 sp** bold, at most 2 lines, then one mono 14 sp meta line:
+  `IN SYNC · TRUSTED · SDH · FOREIGN PARTS · MACHINE · <WORK YEAR | S02E01> · 182K
+  DOWNLOADS`, unknown parts dropped. The downloading row wears the selected fill and
+  reads `DOWNLOADING…`.
+
+Focus enters on the first result, else on the language row. The last row is the bottom
+edge. Back (or close) returns to the Subtitles panel with focus on Find online; an
+attached pick does the same.
+
 ### 5.5 Stream metrics panel (new — `ui/screens/StreamMetricsPanel.kt`)
 
 Right-anchored above the transport panel, **488 dp** wide, `GlassPanel`, 20 dp radius,
