@@ -2,6 +2,7 @@ package com.flick.receiver.net
 
 import android.content.Context
 import android.net.wifi.WifiManager
+import com.flick.receiver.util.IncidentJournal
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -24,21 +25,32 @@ internal object KnockLinkRepair {
 
     /** [lastMediaByteAtMs] is `elapsedRealtime`, [Long.MIN_VALUE] before any. */
     fun allowed(castActive: Boolean, lastMediaByteAtMs: Long, nowMs: Long): Boolean =
-        !castActive &&
-            (lastMediaByteAtMs == Long.MIN_VALUE || nowMs - lastMediaByteAtMs >= IdleLinkChecks.DELAYS_MS.first())
+        blocker(castActive, lastMediaByteAtMs, nowMs) == null
 
-    /** True when a teardown was asked for and the link has had a moment to clear. */
-    suspend fun run(context: Context, host: String, allowed: () -> Boolean): Boolean = withContext(Dispatchers.IO) {
-        if (!allowed()) return@withContext false
-        val wifi = context.applicationContext.getSystemService(WifiManager::class.java) ?: return@withContext false
-        if (!runCatching { wifi.isTdlsSupported }.getOrDefault(false)) return@withContext false
-        val address = runCatching { InetAddress.getByName(host) }.getOrNull() ?: return@withContext false
-        if (DirectLinkReset.answers(address, PROBE_TIMEOUT_MS)) return@withContext false
+    /** Why a repair may not run now, journaled by name; null when it may. */
+    fun blocker(castActive: Boolean, lastMediaByteAtMs: Long, nowMs: Long): String? = when {
+        castActive -> "cast"
+        lastMediaByteAtMs != Long.MIN_VALUE && nowMs - lastMediaByteAtMs < IdleLinkChecks.DELAYS_MS.first() -> "media_recent"
+        else -> null
+    }
+
+    /** True when a teardown was asked for and the link has had a moment to clear. Every skip is journaled. */
+    suspend fun run(context: Context, host: String, blocker: () -> String?): Boolean = withContext(Dispatchers.IO) {
+        blocker()?.let { return@withContext skipped(it) }
+        val wifi = context.applicationContext.getSystemService(WifiManager::class.java) ?: return@withContext skipped("no_wifi")
+        if (!runCatching { wifi.isTdlsSupported }.getOrDefault(false)) return@withContext skipped("unsupported")
+        val address = runCatching { InetAddress.getByName(host) }.getOrNull() ?: return@withContext skipped("no_address")
+        if (DirectLinkReset.answers(address, PROBE_TIMEOUT_MS)) return@withContext skipped("probe_answered")
         // The probe blocks for up to its timeout: a round stopped, or a cast adopted, inside it is seen here.
         currentCoroutineContext().ensureActive()
-        if (!allowed()) return@withContext false
+        blocker()?.let { return@withContext skipped(it) }
         DirectLinkReset.tearDown(wifi, address, TeardownSite.KNOCK, "at=knock peer=unanswered")
         delay(PreflightLinkRepair.SETTLE_MS)
         true
+    }
+
+    private fun skipped(why: String): Boolean {
+        IncidentJournal.record("knock_repair", "skip" to why)
+        return false
     }
 }

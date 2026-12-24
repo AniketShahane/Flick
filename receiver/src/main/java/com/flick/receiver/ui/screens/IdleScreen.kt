@@ -41,6 +41,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.tv.material3.Text
 import com.flick.receiver.R
 import com.flick.receiver.library.DoorbellFace
+import com.flick.receiver.library.KnockReason
 import com.flick.receiver.ui.components.FlickSwap
 import com.flick.receiver.ui.components.FlickTvButton
 import com.flick.receiver.ui.components.FocusBeaconHost
@@ -101,6 +102,15 @@ private fun Modifier.idleStage(
         alpha = stage
         translationY = (1f - stage) * rise.toPx()
     }
+}
+
+/** The hint under the paired line for each reason the TV could not wake the phone. */
+private fun wakeHintText(reason: KnockReason): Int = when (reason) {
+    KnockReason.GENERIC -> R.string.idle_wake_hint
+    KnockReason.NOT_RUNNING -> R.string.idle_wake_hint_not_running
+    KnockReason.NOT_FOUND -> R.string.idle_wake_hint_not_found
+    KnockReason.REFUSED -> R.string.idle_wake_hint_refused
+    KnockReason.NO_LINK -> R.string.idle_wake_hint_no_link
 }
 
 /** [doorbell] is QUIET unless the line speaks for a knock (WAKING or ASKING). */
@@ -174,6 +184,7 @@ fun IdleScreen(
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
     doorbell: DoorbellFace = DoorbellFace.QUIET,
+    doorbellReason: KnockReason = KnockReason.GENERIC,
     clockSource: () -> Long = System::currentTimeMillis,
 ) {
     val retained = LocalShellRetained.current
@@ -283,10 +294,11 @@ fun IdleScreen(
             }
             // Below the dot's line, not beside it: the dot speaks for the pairing,
             // never for the warning.
-            FlickSwap(target = doorbell == DoorbellFace.UNANSWERED, label = "idleWakeHint") { hinted ->
-                if (hinted) {
+            val hint = if (doorbell == DoorbellFace.UNANSWERED) doorbellReason else null
+            FlickSwap(target = hint, label = "idleWakeHint") { why ->
+                if (why != null) {
                     Text(
-                        text = stringResource(R.string.idle_wake_hint),
+                        text = stringResource(wakeHintText(why)),
                         style = FlickType.body(sizeSp = 14),
                         color = FlickRoom.OnSurfaceDim,
                         modifier = Modifier.padding(start = IdleDotSize + IdleDotGap),

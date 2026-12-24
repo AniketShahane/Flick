@@ -11,6 +11,7 @@ import io.ktor.websocket.readText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.security.SecureRandom
@@ -31,7 +32,21 @@ class LibraryServer(
     private val findKey: (tvId: String, keyId: String) -> String?,
     private val hub: TvLibrary,
     private val knockBook: KnockAddressBook? = null,
+    private val knockTimes: KnockTimes? = null,
+    private val clock: () -> Long = { System.nanoTime() / 1_000_000L },
+    private val journal: (event: String, fields: List<Pair<String, Any?>>) -> Unit = { _, _ -> },
 ) {
+    /** Told of every phone proven on control v2, with no lock of this class or the control server held. */
+    @Volatile var onControlLinked: ((keyId: String) -> Unit)? = null
+
+    /** One installed `/library` socket and when the TV last read a frame from it. */
+    private class Live(val session: DefaultWebSocketSession, val keyId: String, heardAtMs: Long) {
+        @Volatile var heardAtMs: Long = heardAtMs
+        val probing = AtomicBoolean(false)
+    }
+
+    private val live: MutableSet<Live> = ConcurrentHashMap.newKeySet()
+
     /**
      * A handshake that has read a key and not yet been installed. A forget marks it, so a
      * proof finished against a key the TV has since removed installs nothing — the same
@@ -67,6 +82,40 @@ class LibraryServer(
      */
     fun onControlProven(keyId: String, peer: String) {
         knockBook?.recordPeer(keyId, peer) { findKey(tvId(), keyId) != null }
+        onControlLinked?.invoke(keyId)
+    }
+
+    /** A frame read from [keyId]'s control socket at [atMs] (the [clock]'s time base). */
+    fun onControlHeard(keyId: String, atMs: Long) {
+        knockTimes?.onHeard(keyId, atMs)
+    }
+
+    /**
+     * Checks every `/library` socket the TV has read nothing from for [quietMs]: one left by a
+     * phone gone while the TV slept would otherwise hold every knock off until its 60-s ping
+     * and 20-s timeout run out. Its ping is tightened for one round trip (the phone's Ktor
+     * client answers pings itself), then restored; a dead one closes as a ping timeout, which
+     * counts as lost and so owes the knock. Returns how many were checked.
+     */
+    fun verifyQuiet(quietMs: Long = VERIFY_QUIET_MS): Int {
+        val now = clock()
+        var checked = 0
+        live.forEach { link ->
+            val quietFor = now - link.heardAtMs
+            if (quietFor < quietMs || !link.probing.compareAndSet(false, true)) return@forEach
+            checked++
+            link.session.launch {
+                var alive = false
+                try {
+                    link.session.verifyByPing(VERIFY_PING_INTERVAL_MS, VERIFY_PING_TIMEOUT_MS, PING_INTERVAL_MS, PING_TIMEOUT_MS)
+                    alive = true
+                } finally {
+                    link.probing.set(false)
+                    journal("library_verify", listOf("quiet_s" to quietFor / 1_000, "alive" to alive))
+                }
+            }
+        }
+        return checked
     }
 
     /** One `/library` socket that has passed the control server's binding, Host and peer gates. */
@@ -173,6 +222,9 @@ class LibraryServer(
             return closePolicy("auth_forgotten")
         }
         FlickLog.i("library", "auth ok keyIdFp=${FlickLog.fp(proven.keyId)}")
+        val self = Live(this, proven.keyId, clock())
+        live.add(self)
+        knockTimes?.onHeard(proven.keyId, self.heardAtMs)
         // A phone gone without a close (Wi-Fi drop, process kill) otherwise stays linked, and
         // a linked phone holds every knock off. The phone's Ktor client answers pings itself.
         timeoutMillis = PING_TIMEOUT_MS
@@ -198,6 +250,8 @@ class LibraryServer(
                     threw = cause != null
                     break
                 }
+                self.heardAtMs = clock()
+                knockTimes?.onHeard(proven.keyId, self.heardAtMs)
                 val verdict = when (frame) {
                     is Frame.Text -> if (!frame.fin) {
                         TvLibrary.Verdict.CLOSE
@@ -240,6 +294,7 @@ class LibraryServer(
             }
             throw failure
         } finally {
+            live.remove(self)
             hub.onClosed(link, end.lost)
             link.markClosing()
             writer.cancel()
@@ -257,6 +312,11 @@ class LibraryServer(
         const val AUTH_TIMEOUT_MS = 6_000L
         const val PING_INTERVAL_MS = 60_000L
         const val PING_TIMEOUT_MS = 20_000L
+
+        /** A socket quiet this long when the app comes back is checked before it may hold knocks off. */
+        const val VERIFY_QUIET_MS = 30_000L
+        const val VERIFY_PING_INTERVAL_MS = 1_000L
+        const val VERIFY_PING_TIMEOUT_MS = 4_000L
         const val CLOSE_SETTLE_MS = 2_000L
 
         /** Far above any burst the hub sends; reaching it means the phone stopped reading. */
@@ -268,3 +328,23 @@ class LibraryServer(
         }
     }
 }
+
+/**
+ * Pings this session within [probeIntervalMs] and closes it as a ping timeout unless the peer
+ * answers within [probeTimeoutMs]; then puts its own pinger back to [restoreIntervalMs] /
+ * [restoreTimeoutMs]. Ktor 3.4.4 restarts its pinger whenever either value is set (measured in
+ * `ControlEngineTest`), so the probe needs no frame of its own. Returns only if the session
+ * outlived the probe; a session that ends cancels it.
+ */
+internal suspend fun DefaultWebSocketSession.verifyByPing(
+    probeIntervalMs: Long, probeTimeoutMs: Long, restoreIntervalMs: Long, restoreTimeoutMs: Long,
+) {
+    timeoutMillis = probeTimeoutMs
+    pingIntervalMillis = probeIntervalMs
+    delay(probeIntervalMs + probeTimeoutMs + VERIFY_SETTLE_MS)
+    timeoutMillis = restoreTimeoutMs
+    pingIntervalMillis = restoreIntervalMs
+}
+
+/** Past the probe's timeout, for the pinger's close to land before the values are restored. */
+private const val VERIFY_SETTLE_MS = 500L
