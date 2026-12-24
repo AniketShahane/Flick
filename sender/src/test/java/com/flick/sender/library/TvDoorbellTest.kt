@@ -117,16 +117,31 @@ class TvDoorbellTest {
         assertTrue(result.isFailure)
     }
 
-    @Test fun admissionIsOnePerFiveSecondsAndSixPerMinutePerPeer() {
+    @Test fun admissionIsOnePerThreeSecondsAndTwelvePerMinutePerPeer() {
+        assertEquals(3_000L, KnockPolicy.MIN_INTERVAL_MS)
+        assertEquals(12, KnockPolicy.PER_MINUTE)
+        assertEquals(60, KnockPolicy.GLOBAL_PER_MINUTE)
         val gate = KnockGate()
         val peer = "192.168.1.30"
         assertTrue(gate.tryAdmit(peer, 0))
-        assertFalse(gate.tryAdmit(peer, 4_999))
-        assertTrue(gate.tryAdmit(peer, 5_000))
-        for (t in listOf(10_000L, 15_000L, 20_000L, 25_000L)) assertTrue(gate.tryAdmit(peer, t))
-        assertFalse(gate.tryAdmit(peer, 30_000))
+        assertFalse(gate.tryAdmit(peer, 2_999))
+        assertTrue(gate.tryAdmit(peer, 3_000))
+        for (i in 2..11) assertTrue(gate.tryAdmit(peer, i * 3_000L))
+        assertFalse(gate.tryAdmit(peer, 36_000))
         assertFalse(gate.tryAdmit(peer, 59_999))
         assertTrue(gate.tryAdmit(peer, 60_000))
+    }
+
+    @Test fun theTvsOwnFollowUpRoundsAreAllAdmitted() {
+        // A TV's first round with its quick retry, then its 10/20/45/90-s rounds, two ports each.
+        val gate = KnockGate()
+        val peer = "192.168.1.30"
+        val knocks = listOf(0L, 3_000L, 10_000L, 13_000L, 30_000L, 33_000L, 75_000L, 78_000L, 165_000L)
+        knocks.forEach { assertTrue("t=$it", gate.tryAdmit(peer, it)) }
+    }
+
+    @Test fun theKnockDeadlineLeavesRoomForAPhoneWokenFromSleep() {
+        assertEquals(3_500L, KnockProtocol.DEADLINE_MS)
     }
 
     @Test fun oneBusyPeerCannotLockTheTvOut() {
@@ -423,7 +438,9 @@ class TvDoorbellTest {
 
     @Test fun readyModeOpensWithoutALink() {
         assertTrue(TvReadyWindowPolicy.mayOpen(true, false, false, false, true, readyMode = true))
-        assertFalse(TvReadyWindowPolicy.mayOpen(true, false, false, true, true, readyMode = true))
+        // A cast does not hold ready mode back: its own service would not bring the doorbell back.
+        assertTrue(TvReadyWindowPolicy.mayOpen(true, false, false, true, true, readyMode = true))
+        assertFalse(TvReadyWindowPolicy.mayOpen(true, false, false, true, false, readyMode = true))
         assertFalse(TvReadyWindowPolicy.mayOpen(false, false, false, false, true, readyMode = true))
         assertFalse(TvReadyWindowPolicy.mayOpen(true, false, false, false, true, readyMode = false))
     }

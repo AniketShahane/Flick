@@ -41,6 +41,8 @@ class FlickApplication : Application() {
             "subtitles_key" to ApiKeys.openSubtitlesSource.label,
         )
         coordinator = CastCoordinator(applicationContext, applicationScope)
+        // A process started by anything, including the self-check alarm after a death, re-arms it.
+        coordinator.onProcessStart()
         // Here rather than on the one screen that knows about it: the grant a retired
         // subtitles source took is invisible from every surface, so no surface can be the
         // thing that expires it. This scope is Main.immediate, so the call runs inline only

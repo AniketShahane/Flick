@@ -27,6 +27,7 @@ import com.flick.sender.MainActivity
 import com.flick.sender.R
 import com.flick.sender.net.PairingStore
 import com.flick.sender.util.FlickLog
+import com.flick.sender.util.IncidentJournal
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -40,8 +41,12 @@ import java.net.InetAddress
  *
  * In ready mode (§8, §13) it also runs the doorbell: a listener on the Wi-Fi address only,
  * bound while a Wi-Fi network is up. Idle, it holds no wake lock, no Wi-Fi lock, no
- * multicast lock and no timer. A partial wake lock is only ever taken for seconds: around a
- * valid knock, while a TV request is answered, and while a listener that failed is put back.
+ * multicast lock and no timer. A partial wake lock is only ever taken for seconds: from an
+ * admitted connection through a valid knock, while a TV request is answered, and while a
+ * listener that failed is put back.
+ *
+ * Ready mode stays up through a cast, beside the cast's own service: that one is not sticky,
+ * so after a process death mid-film only this one brings the doorbell back.
  */
 class TvReadyService : Service() {
 
@@ -90,22 +95,26 @@ class TvReadyService : Service() {
             // A start the platform let through and then refused at promotion: the window
             // simply does not open.
             FlickLog.w("library", "ready window refused err=${e.javaClass.simpleName}")
+            IncidentJournal.record("ready_window", "state" to "promote_refused", "error" to e.javaClass.simpleName)
             events.tryEmit(End.REFUSED)
             endService(startId)
             return
         }
         ready = readyMode
+        running = readyMode
         if (readyMode) startDoorbell() else stopDoorbell()
     }
 
     private fun endService(startId: Int) {
         ready = false
+        running = false
         stopDoorbell()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelfResult(startId)
     }
 
     override fun onDestroy() {
+        running = false
         stopDoorbell()
         releaseKnockWake()
         super.onDestroy()
@@ -129,6 +138,7 @@ class TvReadyService : Service() {
                 main.post { coordinator()?.onDoorbellKnock(tvId, keyId, peerHost, reply) ?: releaseKnockWake() }
             },
             nowMs = { SystemClock.elapsedRealtime() },
+            onAdmitted = { holdBriefWake(this@TvReadyService) },
             replyFor = { tvId, _ -> coordinator()?.knockReply(tvId) ?: KnockReply.CONNECT },
             onAcceptFailed = { broken ->
                 // The listener's own pauses do not count down while the phone sleeps.
@@ -351,6 +361,10 @@ class TvReadyService : Service() {
 
         private val events = MutableSharedFlow<End>(extraBufferCapacity = 4)
 
+        /** This process holds the service promoted in ready mode, doorbell and all. */
+        @Volatile internal var running = false
+            private set
+
         /** The window ended from inside the service: the person pressed Stop, or promotion was refused. */
         internal val ended: SharedFlow<End> = events.asSharedFlow()
 
@@ -422,6 +436,7 @@ class TvReadyService : Service() {
         } catch (e: IllegalStateException) {
             // ForegroundServiceStartNotAllowedException on API 31+, an IllegalStateException.
             FlickLog.w("library", "ready window start refused err=${e.javaClass.simpleName}")
+            IncidentJournal.record("ready_window", "state" to "start_refused", "error" to e.javaClass.simpleName)
             false
         }
 

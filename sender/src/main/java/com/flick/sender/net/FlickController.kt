@@ -28,6 +28,8 @@ import com.flick.sender.library.SilentResumeKind
 import com.flick.sender.library.TvConnectMode
 import com.flick.sender.library.TvLibrary
 import com.flick.sender.library.TvReadyService
+import com.flick.sender.library.TvWakeStatus
+import com.flick.sender.library.TvWakeStatusPolicy
 import com.flick.sender.WifiAssociationMonitor
 import com.flick.sender.currentProcessImportance
 import com.flick.sender.currentVideoAccess
@@ -1009,6 +1011,10 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         override fun hangUpControl() {
             if (currentCastId == null && pendingCast == null && !castProbeRunning()) control.close()
         }
+        override fun tvHost() = _connectedTv.value?.host ?: store.last()?.host
+        override fun releaseDirectLink(host: String, reason: String) {
+            this@CastCoordinator.releaseDirectLink(host, reason)
+        }
     })
 
     /** "Show my library on my TV" (library channel, contract §3). */
@@ -1038,16 +1044,40 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
 
     internal fun readyServiceRestarted(): String? = tvLibrary.readyServiceRestarted()
 
+    /** The ready-mode self-check alarm fired (library contract §8.1). */
+    internal fun onReadySelfCheck() = tvLibrary.onReadySelfCheck()
+
+    /** The process has just started, whatever started it. */
+    internal fun onProcessStart() = tvLibrary.onProcessStart()
+
+    /**
+     * Settings' answer to whether the TV can wake this phone. [batteryExempt] and [restricted]
+     * are read by the screen on each resume; the rest is read here.
+     */
+    internal fun tvWakeStatus(batteryExempt: Boolean, restricted: Boolean): TvWakeStatus =
+        TvWakeStatusPolicy.status(
+            libraryOn = tvLibrary.enabled.value,
+            paired = store.last()?.takeIf { !it.needsRepair } != null,
+            mediaAccess = currentVideoAccess(appContext) != MediaAccess.NONE,
+            batteryExempt = batteryExempt,
+            restricted = restricted,
+            stopped = tvLibrary.stoppedSinceOpened(),
+        )
+
+    /** "Turn back on" for a ready mode the notification's Stop held back. */
+    fun resumeTvWake() = tvLibrary.clearStopped()
+
     /**
      * The silent resume for a knock, the app coming to the foreground, or the prompt's
      * Connect: [refreshTvName]'s shape. Nobody tapped Connect for it, so a failure is silent,
      * never marks the pairing for repair and never moves the route.
      *
      * [knockHost] proved the pairing key by knocking, and control v2 authenticates whatever
-     * answers there, so it is tried — at the stored port, after the stored endpoint has
-     * failed — for a TV whose address changed; [ResumeCandidates] never puts a different
-     * host ahead of the verified one. Only a resume that succeeds there writes it, as any
-     * resume does. Every way out journals once; every failure lets the knock's wake lock go,
+     * answers there, so it is tried at the stored port for a TV whose address changed: first
+     * for a knock's own resume, which dials moments after the knock, and behind the stored
+     * endpoint otherwise ([ResumeCandidates.forKnock]). Only a resume that succeeds there
+     * writes it, as any resume does. A knock's resume also dials on shorter windows
+     * ([SilentResumeRetry]) so it lands inside the TV's grace. Every way out journals once; every failure lets the knock's wake lock go,
      * since a knock that arrived meanwhile from the same TV waits on this resume.
      *
      * A resume a knock stands behind sweeps its endpoints once more ([SilentResumeRetry]),
@@ -1055,7 +1085,10 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
      */
     private fun silentResume(pairing: PairingStore.Pairing, knockHost: String?, kind: SilentResumeKind): Boolean {
         if (pairingJob?.isActive == true) return false
-        val candidates = ArrayDeque(ResumeCandidates.forKnock(pairing.host, pairing.port, pairing.tvId, knockHost))
+        val candidates = ArrayDeque(
+            ResumeCandidates.forKnock(pairing.host, pairing.port, pairing.tvId, knockHost, SilentResumeRetry.knockFirst(kind)),
+        )
+        val openTimeoutMs = SilentResumeRetry.openTimeoutMs(kind)
         val attempt = beginPairingAttempt()
         _connectSilent.value = true
         val run = SilentResumeRun(pairing.tvId, kind)
@@ -1079,7 +1112,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
                         dialed += endpoint.address
                         swept += endpoint
                         dials += 1
-                        val result = control.resume(pairing, endpoint.host, endpoint.port)
+                        val result = control.resume(pairing, endpoint.host, endpoint.port, openTimeoutMs)
                         if (!pairingGate.isCurrent(attempt)) {
                             outcome = "superseded"
                             return@launch
@@ -1127,7 +1160,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
                     // The first sweep may have used most of the knock's lock, and the wait below
                     // does not count down while the phone sleeps.
                     TvReadyService.extendKnockWake()
-                    delay(ResumeRetryPolicy.RETRY_DELAY_MS)
+                    delay(SilentResumeRetry.pauseMs(kind))
                     if (!pairingGate.isCurrent(attempt)) {
                         outcome = "superseded"
                         return@launch
@@ -3443,6 +3476,20 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         return true
     }
 
+    /**
+     * A cast ended: the TV resets its end of a Wi-Fi direct link on stop, so the phone drops its
+     * own, or the next knock's dial-back can vanish into a link only this side still holds.
+     * Decided a dispatch later, like the ready window: a new film supersedes the old one through
+     * the same cleanup, and a link torn down under a starting cast is the half-open setup again.
+     */
+    private fun releaseDirectLinkAfterCast() {
+        val host = _connectedTv.value?.host ?: return
+        scope.launch(Dispatchers.Main) {
+            if (currentCastId != null || pendingCast != null || castProbeRunning()) return@launch
+            releaseDirectLink(host, "cast_end")
+        }
+    }
+
     private fun linkReleasedThisStartup(): Boolean =
         castStartedAtMs > 0L && lastDirectLinkReleaseAtMs >= castStartedAtMs
 
@@ -3815,7 +3862,10 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         if (loadSentCastId == castId) loadSentCastId = null
         // Before the stop: the TV library's ready window is started while this cast's own
         // foreground service still holds the process (library contract §8).
-        if (currentCastId == castId) tvLibrary.onCastCleanup(castId)
+        if (currentCastId == castId) {
+            tvLibrary.onCastCleanup(castId)
+            releaseDirectLinkAfterCast()
+        }
         CastServerService.stop(appContext, castId)
         // Both are cast-scoped: a stale cleanup must not cancel a newer cast's
         // retarget or disarm the subtitle its load is about to carry.
