@@ -43,15 +43,22 @@ internal object ResumeCandidates {
 
     /**
      * A doorbell knock's dial (library contract §13.3): the stored endpoint, then the address
-     * the knock came from at the stored port. A valid knock proves only that the knocker
-     * holds the pairing key, so its address is a hint like an advertisement and never goes
-     * ahead of the verified endpoint.
+     * the knock came from at the stored port.
+     *
+     * [knockFirst] is a knock's own resume, dialing moments after that knock arrived: its source
+     * is where the TV is now, and the stored endpoint may be a DHCP lease ago, so the knock's
+     * address goes first. Safe because control v2 authenticates whatever answers there and a
+     * resume writes an endpoint only once that proof holds. Otherwise (the prompt's tap, perhaps
+     * minutes later) the hint stays behind the verified endpoint.
      */
-    fun forKnock(lastHost: String, lastPort: Int, tvId: String, knockHost: String?): List<Endpoint> {
+    fun forKnock(lastHost: String, lastPort: Int, tvId: String, knockHost: String?, knockFirst: Boolean = false): List<Endpoint> {
         val hint = knockHost?.let {
             DiscoveredTv(name = "", host = it, port = lastPort, tvId = tvId, model = null, state = TvAvailability.UNKNOWN)
         }
-        return ordered(lastHost, lastPort, tvId, listOfNotNull(hint))
+        val ordered = ordered(lastHost, lastPort, tvId, listOfNotNull(hint))
+        if (!knockFirst || knockHost == null) return ordered
+        val (fromKnock, rest) = ordered.partition { it.host == knockHost }
+        return fromKnock + rest
     }
 }
 

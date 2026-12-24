@@ -1,5 +1,7 @@
 package com.flick.sender.net
 
+import com.flick.sender.library.SilentResumeKind
+
 /**
  * Whether a resume the person is waiting on gets a second sweep before the face.
  *
@@ -37,4 +39,21 @@ internal object SilentResumeRetry {
 
     fun sweepsAgain(sweep: Int, knocked: Boolean, transportOnly: Boolean, onWifi: Boolean): Boolean =
         sweep == 1 && knocked && transportOnly && onWifi
+
+    /**
+     * A knock's own resume races the TV's grace (30 s on a current TV, 15 s on an older one)
+     * with a /library dial still to come after it, and the TV answered across this LAN a moment
+     * ago: three seconds is many round trips there. Every other resume keeps control's window.
+     */
+    const val KNOCK_OPEN_TIMEOUT_MS = 3_000L
+
+    fun openTimeoutMs(kind: SilentResumeKind): Long =
+        if (kind == SilentResumeKind.KNOCK) KNOCK_OPEN_TIMEOUT_MS else ControlClient.OPEN_TIMEOUT_MS
+
+    /** The pause before the second sweep; a knock's resume has no second to spare. */
+    fun pauseMs(kind: SilentResumeKind): Long =
+        if (kind == SilentResumeKind.KNOCK) 0L else ResumeRetryPolicy.RETRY_DELAY_MS
+
+    /** Whether the knock's own address is dialed ahead of the stored endpoint (see [ResumeCandidates.forKnock]). */
+    fun knockFirst(kind: SilentResumeKind): Boolean = kind == SilentResumeKind.KNOCK
 }
