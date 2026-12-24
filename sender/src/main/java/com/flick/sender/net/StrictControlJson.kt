@@ -6,6 +6,11 @@ import org.json.JSONObject
  * The platform JSONObject parser is convenient for values but does not expose enough
  * lexical information to enforce the wire contract by itself. Keep duplicate-key and
  * trailing-byte rejection at the transport boundary before schema validation.
+ *
+ * Duplicates are refused in EVERY object, not only the outer one: Android's org.json
+ * keeps the last of two equal keys without a word, so a nested `{"index":0,"index":1}`
+ * would otherwise reach the schema as a well-formed entry that says something other than
+ * what its first key claimed.
  */
 internal object StrictControlJson {
     /**
@@ -17,9 +22,9 @@ internal object StrictControlJson {
      * lexical pass, which runs BEFORE `JSONObject` is constructed, so the deep
      * document never reaches the platform parser at all.
      *
-     * The deepest legitimate receiver frame is the top-level object plus its `cap`
-     * array of capability strings — two levels (`ControlFrameSchema.preAuth`). No
-     * frame in the protocol nests further, so 32 refuses nothing real.
+     * The deepest legitimate receiver frame is `audioTracks`: the top-level object, its
+     * `tracks` array and one object per track — three levels. No frame in the protocol
+     * nests further, so 32 refuses nothing real.
      */
     private const val MAX_DEPTH = 32
 
@@ -115,9 +120,11 @@ internal object StrictControlJson {
         var index = start + 1
         index = skipWhitespace(text, index)
         if (index < text.length && text[index] == close) return index + 1
+        val names = if (open == '{') HashSet<String>() else null
         while (true) {
-            index = if (open == '{') {
+            index = if (names != null) {
                 val key = readString(text, index) ?: return null
+                if (!names.add(key.value)) return null
                 var afterKey = skipWhitespace(text, key.next)
                 if (afterKey >= text.length || text[afterKey++] != ':') return null
                 skipValue(text, skipWhitespace(text, afterKey), depth) ?: return null
