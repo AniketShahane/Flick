@@ -6,6 +6,7 @@ import android.os.SystemClock
 import com.flick.receiver.library.LibraryServer
 import com.flick.receiver.logs.LogsServer
 import com.flick.receiver.player.AudioDelayPolicy
+import com.flick.receiver.player.AudioTrackInfo
 import com.flick.receiver.player.PlaybackFrame
 import com.flick.receiver.update.UpdateServer
 import com.flick.receiver.util.FlickLog
@@ -168,6 +169,8 @@ class ControlServer(
     private val counter = AtomicLong()
     private val sequence = AtomicLong()
     private val ownership = ControlOwnership()
+    /** The audio-track listing's dedupe and reattach budget, for the one cast it last heard of. */
+    private val audioTracksFeed = AudioTracksFeed()
     private val preAuthConnections = ConnectionPermitGate(MAX_PREAUTH_CONNECTIONS, MAX_PREAUTH_CONNECTIONS_PER_PEER)
     // Only handshakes that have read a credential and not yet been granted or
     // refused a lease, so it is bounded by MAX_PREAUTH_CONNECTIONS: the session
@@ -377,6 +380,35 @@ class ControlServer(
         emit(connection, json(audioSilentFrameFields(castId, mime)))
     }
 
+    /**
+     * The film's audio tracks, for the phone's picker. The session calls this only once
+     * the cast's `loadReady` has gone out, and goes through the same lease, ownership and
+     * takeover gates as [sendAudioSilent].
+     *
+     * Every listing is remembered for the cast even when it cannot be delivered, so a
+     * reattach can resend what changed while the phone was away. [forced] answers a
+     * `setAudioTrack` whether or not anything changed: the phone holds a pending pick
+     * that only a listing resolves.
+     *
+     * Sent in call order behind `loadReady` (see [emitInOrder]): a listing that
+     * overtook it would reach a phone that has not yet adopted the cast it names.
+     */
+    fun sendAudioTracks(castId: String, tracks: List<AudioTrackInfo>, forced: Boolean) {
+        val entries = audioTrackWireEntries(tracks)
+        if (entries.isEmpty()) return
+        val connection = active
+        val deliverable = connection != null &&
+            holdsLease(connection) &&
+            ownership.isCurrent(connection.token, connection.generation, castId) &&
+            speaksUnprompted(connection.inheritedCast.get())
+        if (!audioTracksFeed.offer(castId, entries, forced, deliverable)) {
+            if (forced) FlickLog.i("ws", "audioTracks drop reason=no_lease forced=true castIdFp=${FlickLog.fp(castId)}")
+            return
+        }
+        FlickLog.i("ws", "audioTracks emit ${audioTracksSummary(entries)} forced=$forced castIdFp=${FlickLog.fp(castId)}")
+        emitInOrder(connection!!, json(audioTracksFrameFields(castId, entries)))
+    }
+
     /** Whether a cast is loading or playing, so the direct link to its phone is in use. Safe from any thread. */
     fun castActive(): Boolean = ownership.isBusy()
 
@@ -497,7 +529,9 @@ class ControlServer(
         // A terminal result authorizes an idle replacement immediately. Capture
         // this lease's sender before releasing ownership so that replacement does
         // not suppress the final result for the socket that owned the cast.
-        if (terminal) connection.emitBeforeClose(frame) else emit(connection, frame)
+        // `loadReady` in call order, so the audio-track listing sent right after it can
+        // never reach the phone first.
+        if (terminal) connection.emitBeforeClose(frame) else emitInOrder(connection, frame)
         if (terminal) {
             synchronized(serverLock) { ownership.clearCast(connection.token, connection.generation, castId) }
             releaseDirectLink(connection.peer, "cast_failed")
@@ -1109,6 +1143,11 @@ class ControlServer(
                 if (!o.exactly(AUDIO_DELAY_FIELDS) || !AudioDelayPolicy.accepts(value)) return false
                 if (!ownership.isCurrent(connection.token, connection.generation, cast)) stale(cast) else post(connection, cast, type) { commands.onSetAudioDelay(cast, value.toInt()) }
             }
+            "setAudioTrack" -> {
+                val cast = castId() ?: return false
+                val index = audioTrackCommandIndex(o) ?: return false
+                if (!ownership.isCurrent(connection.token, connection.generation, cast)) stale(cast) else post(connection, cast, type) { commands.onSetAudioTrack(cast, index) }
+            }
             else -> return false
         }
         return true
@@ -1143,15 +1182,26 @@ class ControlServer(
      * The answer to a reattach: the film never stopped, so the phone is given the two
      * frames a cast start ends with, in that order, and nothing it would have to wait
      * on. One coroutine sends both — two launches are not ordered against each other.
+     *
+     * The audio-track listing follows in the same coroutine, inside its reattach budget
+     * (see [AudioTracksFeed.reattach]): the phone that comes back may be a restarted
+     * app holding no listing at all, and only this TV knows what the film carries.
      */
     private fun sendReattached(connection: Connection, castId: String) {
         if (!holdsLease(connection) || !ownership.isCurrent(connection.token, connection.generation, castId)) return
         val accepted = resultFrame(ControlCastResult.Accepted(castId))
         val ready = resultFrame(ControlCastResult.Ready(castId, probeLatencyMs = 0L, startupMs = 0L))
-        connection.session.launch {
-            if (active?.token !== connection.token || generation != connection.generation) return@launch
-            connection.emit(accepted)
-            connection.emit(ready)
+        val tracks = audioTracksFeed.reattach(castId)
+        connection.session.launchInCallOrder {
+            if (active?.token !== connection.token || generation != connection.generation) return@launchInCallOrder
+            runCatching {
+                connection.emit(accepted)
+                connection.emit(ready)
+                if (tracks != null) {
+                    FlickLog.i("ws", "audioTracks emit ${audioTracksSummary(tracks)} forced=reattach castIdFp=${FlickLog.fp(castId)}")
+                    connection.emit(json(audioTracksFrameFields(castId, tracks)))
+                }
+            }
         }
     }
 
@@ -1301,6 +1351,18 @@ class ControlServer(
         if (active?.token !== connection.token || active?.generation != connection.generation || generation != connection.generation) return
         connection.session.launch { if (active?.token === connection.token && generation == connection.generation) connection.emit(payload) }
     }
+
+    /**
+     * [emit], but queued on the socket's fair send lock before this call returns, so
+     * two frames sent this way leave in the order they were called. [emit]'s launch is
+     * dispatched, and two dispatched launches race for the lock.
+     */
+    private fun emitInOrder(connection: Connection, payload: String) {
+        if (!holdsLease(connection)) return
+        connection.session.launchInCallOrder {
+            if (holdsLease(connection)) runCatching { connection.emit(payload) }
+        }
+    }
     private fun notifyControlLost(lostGeneration: Long, reason: ControlLossReason, keyId: String?) {
         IncidentJournal.record("control_lost", "gen" to lostGeneration, "reason" to reason)
         main.post { commands.onControlLost(lostGeneration, reason, keyId) }
@@ -1413,6 +1475,20 @@ internal const val SUB_LANG_FIELD = "subLang"
  * wire accepts can be asserted without a socket.
  */
 internal val AUDIO_DELAY_FIELDS = setOf("t", "v", "castId", "delayMs")
+
+/** The `setAudioTrack` field set — exact, like every other command frame. */
+internal val AUDIO_TRACK_FIELDS = setOf("t", "v", "castId", "index")
+
+/**
+ * The `index` of a well-formed `setAudioTrack`, or null for a malformed frame. A
+ * fractional, exponent or string index is refused rather than read, exactly as an
+ * out-of-range `setVolume` level is: the phone only ever names an index the TV listed.
+ */
+internal fun audioTrackCommandIndex(o: StrictJsonValue.Obj): Int? {
+    if (!o.exactly(AUDIO_TRACK_FIELDS)) return null
+    val value = o.integer("index") ?: return null
+    return value.takeIf { it in 0 until MAX_AUDIO_TRACKS }?.toInt()
+}
 
 private val LOAD_BASE_FIELDS = setOf("t", "v", "castId", "url", "title", "durationMs", "startMs")
 private val LOAD_ALL_FIELDS = LOAD_BASE_FIELDS + setOf(SUB_URL_FIELD, SUB_LABEL_FIELD, SUB_LANG_FIELD)
@@ -1807,12 +1883,25 @@ internal fun negotiatedFrameFields(
     "cap" to capabilities,
 )
 
-/** Converts protocol collections explicitly because Android's JSONObject does not. */
-internal fun controlFrameJson(values: Map<String, Any?>): String = JSONObject().also { target ->
-    values.forEach { (key, value) ->
-        target.put(key, if (value is Collection<*>) JSONArray(value) else value)
-    }
-}.toString()
+/**
+ * Converts protocol collections explicitly because Android's JSONObject does not.
+ *
+ * Nested maps become `JSONObject`s built by `put` in the map's own order rather than
+ * through `JSONArray(Collection)`'s reflective wrap: the platform keeps a
+ * `JSONObject`'s keys in insertion order, and building each one here is what makes
+ * that the order the frame's own [LinkedHashMap] states.
+ */
+internal fun controlFrameJson(values: Map<String, Any?>): String = controlJsonObject(values).toString()
+
+private fun controlJsonObject(values: Map<*, *>): JSONObject = JSONObject().also { target ->
+    values.forEach { (key, value) -> target.put(key as String, controlJsonValue(value)) }
+}
+
+private fun controlJsonValue(value: Any?): Any? = when (value) {
+    is Map<*, *> -> controlJsonObject(value)
+    is Collection<*> -> JSONArray().also { array -> value.forEach { array.put(controlJsonValue(it)) } }
+    else -> value
+}
 
 internal fun stoppedFrameFields(castId: String): LinkedHashMap<String, Any?> = linkedMapOf(
     "t" to "stopped",
@@ -1834,3 +1923,85 @@ internal fun audioSilentFrameFields(castId: String, mime: String): LinkedHashMap
     "castId" to castId,
     "mime" to mime,
 )
+
+/** At most this many audio tracks are listed; `setAudioTrack.index` is bounded by it too. */
+internal const val MAX_AUDIO_TRACKS = 16
+internal const val MAX_AUDIO_TRACK_NAME = 60
+private const val MAX_AUDIO_TRACK_LANG = 35
+private const val MAX_AUDIO_TRACK_MIME = 64
+private const val MAX_AUDIO_TRACK_CHANNELS = 32
+internal const val AUDIO_TRACK_LANG_UNDETERMINED = "und"
+internal const val AUDIO_TRACK_MIME_UNKNOWN = "unknown"
+private val AUDIO_TRACK_LANG = Regex("[A-Za-z0-9-]{1,$MAX_AUDIO_TRACK_LANG}")
+
+/** `lang` on the wire: the tag as Media3 reports it when it has the wire's shape, else `und`. */
+internal fun audioTrackWireLang(raw: String?): String =
+    raw?.takeIf { AUDIO_TRACK_LANG.matches(it) && !it.equals(AUDIO_TRACK_LANG_UNDETERMINED, ignoreCase = true) }
+        ?: AUDIO_TRACK_LANG_UNDETERMINED
+
+/**
+ * `name` on the wire: the container title in the canonical label form the phone checks
+ * it against, or `""`.
+ *
+ * Two things [normalizeLabel] alone does not guarantee. A cap that falls just after a
+ * collapsed space leaves a trailing one, which the phone's normaliser would strip — so
+ * the value would no longer equal its own canonical form and the phone would refuse the
+ * frame and close the socket. And a lone surrogate cannot survive UTF-8 encoding, so the
+ * phone would read a different string than this TV checked. Both are removed here, and
+ * the result is re-checked rather than assumed.
+ */
+internal fun audioTrackWireName(raw: String?): String {
+    if (raw == null) return ""
+    val wellFormed = StringBuilder()
+    raw.codePoints().forEach { codePoint ->
+        if (Character.getType(codePoint) != Character.SURROGATE.toInt()) wellFormed.appendCodePoint(codePoint)
+    }
+    val name = normalizeLabel(wellFormed.toString(), MAX_AUDIO_TRACK_NAME).trimEnd()
+    return if (normalizeLabel(name, MAX_AUDIO_TRACK_NAME) == name) name else ""
+}
+
+/** `mime` on the wire: printable ASCII up to 64 characters, else the `unknown` literal `audio_silent` uses. */
+internal fun audioTrackWireMime(raw: String?): String =
+    raw?.takeIf { it.length in 1..MAX_AUDIO_TRACK_MIME && it.all { c -> c.code in 0x20..0x7e } } ?: AUDIO_TRACK_MIME_UNKNOWN
+
+/** `ch` on the wire; 0 is unknown, and so is anything a channel count cannot be. */
+internal fun audioTrackWireChannels(raw: Int): Int = if (raw in 0..MAX_AUDIO_TRACK_CHANNELS) raw else 0
+
+/**
+ * The listing's `tracks` array: the first [MAX_AUDIO_TRACKS] audio tracks, each
+ * exactly `index,lang,name,mime,ch,ok,sel` in that order, `index` equal to its position
+ * and at most one `sel`. Empty when the film has no audio track, which is never sent.
+ */
+internal fun audioTrackWireEntries(tracks: List<AudioTrackInfo>): List<LinkedHashMap<String, Any?>> {
+    var selectedSeen = false
+    return tracks.take(MAX_AUDIO_TRACKS).mapIndexed { position, track ->
+        val selected = track.selected && !selectedSeen
+        if (selected) selectedSeen = true
+        linkedMapOf(
+            "index" to position,
+            "lang" to audioTrackWireLang(track.language),
+            "name" to audioTrackWireName(track.label),
+            "mime" to audioTrackWireMime(track.mimeType),
+            "ch" to audioTrackWireChannels(track.channelCount),
+            "ok" to track.supported,
+            "sel" to selected,
+        )
+    }
+}
+
+/**
+ * The listing frame. Four keys and never a fifth — the phone validates both levels
+ * against exact-key allowlists, and a refused frame closes its control socket.
+ */
+internal fun audioTracksFrameFields(castId: String, entries: List<Map<String, Any?>>): LinkedHashMap<String, Any?> = linkedMapOf(
+    "t" to "audioTracks",
+    "v" to 2,
+    "castId" to castId,
+    "tracks" to entries,
+)
+
+/** `n=… sel=… ok=…` for a log line: counts and the selected index only, never a track name. */
+internal fun audioTracksSummary(entries: List<Map<String, Any?>>): String {
+    val selected = entries.firstOrNull { it["sel"] == true }?.get("index") ?: "none"
+    return "n=${entries.size} sel=$selected ok=${entries.count { it["ok"] == true }}"
+}

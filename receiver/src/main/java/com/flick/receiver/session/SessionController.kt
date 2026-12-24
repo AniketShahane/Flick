@@ -12,6 +12,8 @@ import com.flick.receiver.net.ControlLossReason
 import com.flick.receiver.net.ExternalSubtitle
 import com.flick.receiver.net.PreflightProbe
 import com.flick.receiver.net.ProbeResult
+import com.flick.receiver.player.AudioTrackInfo
+import com.flick.receiver.player.AudioTrackPick
 import com.flick.receiver.player.PlaybackFailureClassifier
 import com.flick.receiver.player.PlaybackPhase
 import com.flick.receiver.player.SessionPlayer
@@ -283,6 +285,12 @@ class SessionController(
     private var audioSilent: ((String, String) -> Unit)? = null
     /** Whether this cast has already told the phone its film plays silent. */
     private var audioSilentSent = false
+    private var audioTracksEmit: ((String, List<AudioTrackInfo>, Boolean) -> Unit)? = null
+    /** The current cast's last published audio listing; held until `loadReady` lets it out. */
+    private var latestAudioTracks: List<AudioTrackInfo> = emptyList()
+    /** The phone's applied pick that no listing has confirmed yet, and its fallback answer. */
+    private var owedAudioTrack: Int? = null
+    private var owedAudioAnswerJob: Job? = null
 
     /**
      * The last cast a stop command ended: the phone's Stop or this TV's Back. Set before the
@@ -295,11 +303,14 @@ class SessionController(
         controller.setPlaybackFailureListener(::onPlaybackError)
         controller.setExternalSubtitleDroppedListener(::onExternalSubtitleDropped)
         controller.setSilentAudioListener(::onSilentAudio)
+        controller.setAudioTracksListener(::onAudioTracks)
     }
 
     fun attachTerminal(emit: (String, CastFailureCode, Boolean, Int?, Boolean) -> Unit) { terminal = emit }
     fun attachReady(emit: (String, Long, Long) -> Unit) { ready = emit }
     fun attachAudioSilent(emit: (String, String) -> Unit) { audioSilent = emit }
+    /** `(castId, tracks, forced)`; called only once the cast's `loadReady` has gone out. */
+    fun attachAudioTracks(emit: (String, List<AudioTrackInfo>, Boolean) -> Unit) { audioTracksEmit = emit }
     fun pokeChrome() { chromePoke++ }
     fun onPlay() { castId?.let(::onPlay) }
     fun onPause() { castId?.let(::onPause) }
@@ -345,6 +356,9 @@ class SessionController(
         // back to [beginLoad] before the first frame, a startup retry, and the
         // player rebuild a background/foreground cycle causes.
         controller.setAudioDelay(0)
+        // The audio-track choice is the cast's on exactly the delay's terms: kept by a
+        // reload, a startup retry and a player rebuild, never carried into another film.
+        controller.clearAudioTrackChoice()
         // The same seam, for a reading rather than a setting: the notice is once per
         // CAST, and the player's own latch is cleared by every RELOAD too — so an
         // external subtitle attached mid-watch re-raises the identical reading for
@@ -728,6 +742,9 @@ class SessionController(
                 )
                 retainedResult = outcome
                 ready?.invoke(castId, outcome.probeLatencyMs, outcome.startupMs)
+                // Only now: a listing that went out ahead of `loadReady` would reach a
+                // phone that has not adopted the cast it names.
+                emitAudioTracks(castId, forced = false)
             },
             onError = { error, detail ->
                 onStartupError(castId, generation, probeLatencyMs, startedElapsedMs, error, detail)
@@ -917,6 +934,59 @@ class SessionController(
     override fun onSetAudioDelay(castId: String, delayMs: Int) {
         if (!current(castId)) return dropStale("setAudioDelay", castId)
         controller.setAudioDelay(delayMs)
+    }
+
+    /**
+     * The phone's pick. Every outcome is answered with a listing: one that changed
+     * nothing is answered now (forced), and an applied one by the listing its
+     * `onTracksChanged` publishes — or, should Media3 publish none, by a forced one
+     * after [AUDIO_TRACK_ANSWER_MS], so the phone's pending row never waits on silence.
+     */
+    override fun onSetAudioTrack(castId: String, index: Int) {
+        if (!current(castId)) return dropStale("setAudioTrack", castId)
+        if (controller.selectAudioTrack(index, via = "phone") != AudioTrackPick.APPLY) {
+            emitAudioTracks(castId, forced = true)
+            return
+        }
+        owedAudioTrack = index
+        owedAudioAnswerJob?.cancel()
+        owedAudioAnswerJob = scope.launch {
+            delay(AUDIO_TRACK_ANSWER_MS)
+            owedAudioAnswerJob = null
+            if (owedAudioTrack == null || !current(castId)) return@launch
+            owedAudioTrack = null
+            FlickLog.i("cast", "audioTrack answer reason=unconfirmed castIdFp=${FlickLog.fp(castId)}")
+            emitAudioTracks(castId, forced = true)
+        }
+    }
+
+    /** The TV remote's pick; it reaches the phone as the listing the switch publishes. */
+    fun onSelectAudioTrack(index: Int) {
+        if (castId == null || stage !is MediaStage.Active) return
+        controller.selectAudioTrack(index, via = "remote")
+    }
+
+    /** A listing for THIS cast's media, from the player — see `PlayerController.reconcileAudioTracks`. */
+    private fun onAudioTracks(mediaId: String, tracks: List<AudioTrackInfo>) {
+        val id = castId ?: return
+        if (mediaId != mediaIdFor(id, generation)) return
+        latestAudioTracks = tracks
+        val owed = owedAudioTrack
+        if (owed != null && tracks.getOrNull(owed)?.selected == true) clearOwedAudioAnswer()
+        if (stage is MediaStage.Active) emitAudioTracks(id, forced = false)
+    }
+
+    private fun emitAudioTracks(castId: String, forced: Boolean) {
+        if (stage !is MediaStage.Active) return
+        val tracks = if (forced) controller.audioTrackListing().ifEmpty { latestAudioTracks } else latestAudioTracks
+        if (tracks.isEmpty()) return
+        audioTracksEmit?.invoke(castId, tracks, forced)
+    }
+
+    private fun clearOwedAudioAnswer() {
+        owedAudioTrack = null
+        owedAudioAnswerJob?.cancel()
+        owedAudioAnswerJob = null
     }
 
     override fun onCancelLoad(castId: String): Boolean {
@@ -1149,6 +1219,8 @@ class SessionController(
         clearOrphan()
         controller.clearStartupListener()
         clearStartupState()
+        latestAudioTracks = emptyList()
+        clearOwedAudioAnswer()
         castUrl = null
         controlLeaseGeneration = null
         castFilm = null
@@ -1272,6 +1344,12 @@ class SessionController(
 
     private companion object {
         const val STARTUP_DEADLINE_MS = 18_000L
+        /**
+         * How long an applied phone pick waits for the listing that confirms it before
+         * the TV answers with a forced one. Well inside the phone's own 4 s timeout, and
+         * well past an in-place audio swap, which publishes its tracks in a few frames.
+         */
+        const val AUDIO_TRACK_ANSWER_MS = 1_500L
         const val NO_SCRUB_TICK = -1L
 
         /**

@@ -6,7 +6,10 @@ import com.flick.receiver.net.ControlCastResult
 import com.flick.receiver.net.ExternalSubtitle
 import com.flick.receiver.net.ProbeResult
 import com.flick.receiver.player.PlaybackFrame
+import com.flick.receiver.player.AudioTrackInfo
+import com.flick.receiver.player.AudioTrackPick
 import com.flick.receiver.player.SessionPlayer
+import com.flick.receiver.player.audioTrackPick
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -589,6 +592,37 @@ internal class RecordingPlayer : SessionPlayer {
     override fun setAutoVideoRotation() { autoRotations++ }
 
     override fun setAudioDelay(delayMs: Int) { audioDelays += delayMs }
+
+    private var audioTracksListener: ((String, List<AudioTrackInfo>) -> Unit)? = null
+    /** What `audioTrackListing` answers: the live tracks of the film. */
+    var audioListing: List<AudioTrackInfo> = emptyList()
+    /** Every pick the session forwarded, as `index:via`. */
+    val audioPicks = mutableListOf<String>()
+    /** The ordinal the session's picks made the choice, or null once cleared. */
+    var audioChoice: Int? = null
+    var audioChoiceClears = 0
+        private set
+
+    override fun setAudioTracksListener(listener: ((String, List<AudioTrackInfo>) -> Unit)?) {
+        audioTracksListener = listener
+    }
+    override fun audioTrackListing(): List<AudioTrackInfo> = audioListing
+    override fun selectAudioTrack(index: Int, via: String): AudioTrackPick {
+        audioPicks += "$index:$via"
+        val pick = audioTrackPick(index, audioListing)
+        if (pick == AudioTrackPick.APPLY || pick == AudioTrackPick.ALREADY_SELECTED) audioChoice = index
+        return pick
+    }
+    override fun clearAudioTrackChoice() {
+        audioChoice = null
+        audioChoiceClears++
+    }
+
+    /** The player republishing its tracks, as `onTracksChanged` does. */
+    fun publishAudioTracks(mediaId: String, tracks: List<AudioTrackInfo>) {
+        audioListing = tracks
+        audioTracksListener?.invoke(mediaId, tracks)
+    }
     /** What the player reports: where the film is and what it is doing. */
     var frame = PlaybackFrame.IDLE
     override fun readPlaybackState(): PlaybackFrame = frame
