@@ -55,6 +55,10 @@ internal class AudioTracksFeed(
         return true
     }
 
+    /** Whether a listing for [castId] is remembered at all — a reattach with none has nothing to resend. */
+    @Synchronized
+    fun holds(castId: String): Boolean = castId == this.castId && latest != null
+
     /**
      * The listing the reattach answer on [lease] for [castId] carries, at [nowMs] (when
      * the answer goes out), or null for none.

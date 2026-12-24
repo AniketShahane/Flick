@@ -634,11 +634,15 @@ class ControlServer(
                     } else {
                         ownership.adoptIdleConnection(token, next)?.displaced
                     }
+                    if (decision == LeaseAdmission.TAKEOVER) {
+                        inherited = ownership.currentCast(token, next)
+                        // Before the install below: a listing that finds this socket
+                        // installed must also find it waiting for its first `loadMedia`.
+                        connection.inheritedCast.set(inherited)
+                    }
                     generation = next
                     active = connection
                     if (decision == LeaseAdmission.TAKEOVER) {
-                        inherited = ownership.currentCast(token, next)
-                        connection.inheritedCast.set(inherited)
                         // Posted under [serverLock], where every control loss is posted
                         // too: a revoke of this new lease cannot reach the main thread
                         // ahead of the move and be discarded as a stranger's.
@@ -1018,9 +1022,33 @@ class ControlServer(
                 // Decided under [serverLock], waited on WITHOUT it: the main thread takes
                 // that lock itself (terminal results, a local stop, a forget), so waiting
                 // for it while holding the lock could only ever end at the deadline.
+                var inherited: String? = null
                 val adoption = synchronized(serverLock) {
                     if (active?.token !== connection.token || active?.generation != connection.generation) return reject("ownership")
-                    ownership.adoptCast(connection.token, connection.generation, cast).also {
+                    // The adoption, the hold and the spend of the inherited cast are one step
+                    // under [audioTracksFeed]'s monitor, which every listing is decided under:
+                    // none can see this socket owning the cast without also seeing it held.
+                    // Order is [serverLock] then the feed monitor; nothing takes them the
+                    // other way round.
+                    val adopted = synchronized(audioTracksFeed) {
+                        ownership.adoptCast(connection.token, connection.generation, cast).also {
+                            if (it != ControlOwnership.CastAdoption.STALE_LEASE) {
+                                // Spent by the first `loadMedia` on this socket whatever it asks
+                                // for. A new cast may be the phone reattaching to a film it lost
+                                // the socket of; a repeat may only be that on the socket that
+                                // inherited the cast. Held before the inherited cast is spent,
+                                // which is what lets this socket speak unprompted: from here
+                                // until the reattach answer is on its way, a listing is only
+                                // remembered. Released below on every path that is not a
+                                // readopt, and by [sendReattached] on the one that is.
+                                if (it == ControlOwnership.CastAdoption.NEW || connection.inheritedCast.get() == cast) {
+                                    connection.listingsHeld.set(true)
+                                }
+                                inherited = connection.inheritedCast.getAndSet(null)
+                            }
+                        }
+                    }
+                    adopted.also {
                         if (it == ControlOwnership.CastAdoption.NEW) pairing.closeSurface()
                         if (it != ControlOwnership.CastAdoption.STALE_LEASE) DirectLinkReset.castStarted()
                     }
@@ -1030,15 +1058,6 @@ class ControlServer(
                     ControlOwnership.CastAdoption.DUPLICATE -> true
                     ControlOwnership.CastAdoption.NEW -> false
                 }
-                // Spent by the first `loadMedia` on this socket whatever it asks for. A
-                // new cast may be the phone reattaching to a film it lost the socket of;
-                // a repeat may only be that on the socket that inherited the cast.
-                // Held before the inherited cast is spent, which is what lets this socket
-                // speak unprompted: from here until the reattach answer is on its way, a
-                // listing is only remembered. Released below on every path that is not a
-                // readopt, and by [sendReattached] on the one that is.
-                if (!reload || connection.inheritedCast.get() == cast) connection.listingsHeld.set(true)
-                val inherited = connection.inheritedCast.getAndSet(null)
                 val reattach = !reload || inherited == cast
                 val readopted = AtomicBoolean(false)
                 var answering = false
@@ -1243,6 +1262,10 @@ class ControlServer(
                 synchronized(audioTracksFeed) {
                     connection.listingsHeld.set(false)
                     if (!holdsLease(connection)) return@synchronized
+                    if (!audioTracksFeed.holds(castId)) {
+                        FlickLog.i("ws", "audioTracks skip reason=no_listing castIdFp=${FlickLog.fp(castId)}")
+                        return@synchronized
+                    }
                     val tracks = audioTracksFeed.reattach(castId, connection.generation, SystemClock.elapsedRealtime())
                     if (tracks != null) {
                         FlickLog.i("ws", "audioTracks emit ${audioTracksSummary(tracks)} forced=reattach castIdFp=${FlickLog.fp(castId)}")

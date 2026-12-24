@@ -33,6 +33,16 @@ class AudioTracksFeedTest {
         assertTrue(feed.offer(CAST, a, forced = true, deliverable = true, lease = 1, nowMs = 20))
     }
 
+    @Test fun aCastHoldsAListingOnlyOnceOneWasOffered() {
+        val feed = AudioTracksFeed()
+        assertFalse(feed.holds(CAST))
+        feed.offer(CAST, a, forced = false, deliverable = false, lease = 1, nowMs = 0)
+        assertTrue(feed.holds(CAST))
+        assertFalse(feed.holds(OTHER))
+        feed.offer(OTHER, b, forced = false, deliverable = false, lease = 1, nowMs = 10)
+        assertFalse(feed.holds(CAST))
+    }
+
     @Test fun nothingIsSentWithoutALeaseButTheListingIsRemembered() {
         val feed = AudioTracksFeed()
         feed.offer(CAST, a, forced = false, deliverable = true, lease = 1, nowMs = 0)
