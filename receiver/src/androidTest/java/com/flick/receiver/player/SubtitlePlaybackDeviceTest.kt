@@ -26,9 +26,12 @@ import org.junit.runner.RunWith
  * selection, lazy loading and the reload deadline are only real on a device. A loopback
  * server stands in for the phone and serves the films by byte range, as the phone does.
  *
- * The films are 20 s of flat colour (H.264 + AAC), each with one cue over 0.5–19.5 s, made
- * with ffmpeg 6.1 from `color` and `sine` sources. Every subtitle file says something
- * different, so the drawn cue names the track that drew it:
+ * The films are 60 s of flat colour and silence (H.264 + AAC), made with ffmpeg 6.1 from
+ * `color` and `anullsrc` sources, and every text track has a one-second cue each second. A
+ * subtitle loads only once selected, and Media3 discards its cues that start before the
+ * position its load began at, so a single long cue would vanish whenever the load starts
+ * after it; with a cue each second the next one shows while the film plays. Every track
+ * says something different, so the drawn cue names the track that drew it:
  * - `film-default.mkv`: an embedded SubRip track flagged default, the common MKV case
  * - `film-forced.mkv`: the same track flagged default and forced
  * - `film-plain.mp4`: no text track, like most phone recordings
@@ -195,6 +198,8 @@ class SubtitlePlaybackDeviceTest {
             controller.player!!.setVideoSurface(frames.surface)
         }
         waitFor("the film to be ready") { controller.player?.playbackState == Player.STATE_READY }
+        // The stage raises the picture once its card is down; here nothing else will.
+        onMain { controller.onPictureUp() }
     }
 
     private fun reload(film: String, subtitle: ExternalSubtitle) {
@@ -204,7 +209,7 @@ class SubtitlePlaybackDeviceTest {
         assertTrue("reloadInPlace refused", reloaded)
     }
 
-    /** Seeks the way the phone's bar does and waits for exactly [line] on screen. */
+    /** Seeks the way the phone's bar does and waits, while the film plays, for exactly [line]. */
     private fun showAt(positionMs: Long, line: String) {
         onMain { controller.seekTo(positionMs) }
         waitFor("\"$line\" on screen at ${positionMs}ms") {
