@@ -80,8 +80,11 @@ jobs:
           # A user-build image trusts only the host key the emulator hands it at boot, and the
           # emulator hands none unless adb has already made ~/.android/adbkey.
           adb start-server
+          # swangle, not swiftshader: the cast check measured swiftshader freezing or killing a
+          # TV emulator in 5 of 6 runs and swangle in none, and this job's own lost emulators
+          # logged "Failed to find ColorBuffer" from the swiftshader renderer.
           nohup "$SDK/emulator/emulator" -avd flick -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics \
-            -gpu swiftshader_indirect -camera-back none -camera-front none > emulator.log 2>&1 &
+            -gpu swangle_indirect -camera-back none -camera-front none > emulator.log 2>&1 &
           EMULATOR=$!
           # An emulator that died leaves adb waiting for ever, so the wait watches the process too.
           for i in $(seq 1 200); do
