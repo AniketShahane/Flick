@@ -1682,6 +1682,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         // A TV that re-adopted the cast kept the chosen track itself; one that restarted
         // the film starts on its default, and is asked again only for a track it listed.
         if (restarted) session.reassertAudioTrack()
+        session.onReattachFinished()
         publishTransport()
     }
 
@@ -4160,10 +4161,14 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         if (transportCommandable()) session.setRotation(choice)
         else FlickLog.w("cast", "setRotation drop reason=not_commandable choice=$choice")
     }
-    /** Gated as [setRotation] is: a pick that cannot leave must not draw a pending row. */
-    fun setAudioTrack(index: Int) {
-        if (transportCommandable()) session.setAudioTrack(index, AudioTrackVia.PHONE)
-        else FlickLog.w("cast", "audioTrack drop reason=not_commandable index=$index via=phone")
+    /**
+     * Gated as [setRotation] is: a pick that cannot leave must not draw a pending row.
+     * True only when the pick went on the wire, which is what the sheet's haptic confirms.
+     */
+    fun setAudioTrack(index: Int): Boolean {
+        if (transportCommandable()) return session.setAudioTrack(index, AudioTrackVia.PHONE)
+        FlickLog.w("cast", "audioTrack drop reason=not_commandable index=$index via=phone")
+        return false
     }
     fun dismissAudioTrackNotice() = session.dismissAudioTrackNotice()
     fun setAudioDelay(delayMs: Int) = session.setAudioDelay(delayMs); fun nudgeAudioDelay(later: Boolean) = session.nudgeAudioDelay(later); fun resetAudioDelay() = session.resetAudioDelay()
