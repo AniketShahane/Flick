@@ -38,6 +38,9 @@ import com.flick.sender.mediaServerListening
 import com.flick.sender.media.AudioDelayMemoryStore
 import com.flick.sender.media.AudioDelayRecorder
 import com.flick.sender.media.AudioDelayWrite
+import com.flick.sender.media.AudioTrackMemoryPolicy
+import com.flick.sender.media.AudioTrackMemoryStore
+import com.flick.sender.media.rememberedAudioTrack
 import com.flick.sender.media.LibraryFolder
 import com.flick.sender.media.LibraryFolderChoice
 import com.flick.sender.media.LibraryFolderId
@@ -537,6 +540,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
     private val playbackProgressRecorder = PlaybackProgressRecorder()
     private val audioDelayStore = AudioDelayMemoryStore(appContext, scope)
     private val audioDelayRecorder = AudioDelayRecorder()
+    private val audioTrackStore = AudioTrackMemoryStore(appContext, scope)
     private val subtitleMemoryStore = SubtitleMemoryStore(appContext, scope)
     private val libraryFolderStore = LibraryFolderStore(appContext)
     private val librarySortStore = LibrarySortStore(appContext)
@@ -871,6 +875,9 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
 
     /** The A/V nudge in force for this cast. Nothing on the wire reports it back. */
     val audioDelayMs = session.audioDelayMs
+
+    /** The TV's audio tracks for this cast; null while no listing is held (an older TV). */
+    val audioTracks = session.audioTracks
     internal val playbackProgress = playbackProgressStore.state
 
     /** What this phone has proven about the link carrying the live cast. Never terminal. */
@@ -1672,6 +1679,9 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         val nudge = session.audioDelayTargetMs
         if (nudge != AudioDelayPolicy.IN_SYNC_MS) session.applyRememberedAudioDelay(nudge)
         if ((restarted || subtitleOwed) && rotation != VideoRotation.Auto) session.setRotation(rotation)
+        // A TV that re-adopted the cast kept the chosen track itself; one that restarted
+        // the film starts on its default, and is asked again only for a track it listed.
+        if (restarted) session.reassertAudioTrack()
         publishTransport()
     }
 
@@ -4049,8 +4059,34 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
             "audio_silent" -> _castingItem.value?.let { item ->
                 _silentAudioFiles.value = silentAudioMemory.mark(item.uriKey, frame.getString("mime"))
             }
+            "audioTracks" -> onAudioTracks(frame)
             "stopped" -> completeCastToLibrary(id)
         }
+    }
+
+    /**
+     * A listing for the current cast. A choice the TV has confirmed is remembered for the
+     * film (and the show, for an episode); the cast's first listing is where a remembered
+     * choice is put back. Both are filed against the item the cast is serving, which the id
+     * check in [onFrame] has already proven is this one.
+     *
+     * The memory is read without waiting, as the audio delay's is: a store still loading on
+     * the one cast that outran the disk costs a pick the viewer re-makes in one tap.
+     */
+    private fun onAudioTracks(frame: JSONObject) {
+        val outcome = session.onAudioTracksFrame(frame) ?: return
+        val item = _castingItem.value ?: return
+        val fingerprint = PlaybackMediaFingerprint.of(item)
+        val showKey = AudioTrackMemoryPolicy.showKey(item.name)
+        outcome.confirmed?.let { track -> audioTrackStore.remember(fingerprint, showKey, track) }
+        if (!outcome.first) return
+        val tracks = session.audioTracks.value?.tracks ?: return
+        val (film, show) = rememberedAudioTrack(audioTrackStore.state.value, fingerprint, showKey)
+        val recall = AudioTrackMemoryPolicy.recall(tracks, film, show) ?: return
+        // Not gated on Active, unlike a tap: the TV sends its first listing right behind
+        // `loadReady`, before this phone's startup has published Active for it, and the
+        // listing itself is the proof that this TV takes the verb for this cast.
+        session.setAudioTrack(recall.index, recall.via)
     }
 
     /**
@@ -4124,6 +4160,12 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         if (transportCommandable()) session.setRotation(choice)
         else FlickLog.w("cast", "setRotation drop reason=not_commandable choice=$choice")
     }
+    /** Gated as [setRotation] is: a pick that cannot leave must not draw a pending row. */
+    fun setAudioTrack(index: Int) {
+        if (transportCommandable()) session.setAudioTrack(index, AudioTrackVia.PHONE)
+        else FlickLog.w("cast", "audioTrack drop reason=not_commandable index=$index via=phone")
+    }
+    fun dismissAudioTrackNotice() = session.dismissAudioTrackNotice()
     fun setAudioDelay(delayMs: Int) = session.setAudioDelay(delayMs); fun nudgeAudioDelay(later: Boolean) = session.nudgeAudioDelay(later); fun resetAudioDelay() = session.resetAudioDelay()
     /** The window stands down through [beginUserCast]: a tap outranks anything waiting. */
     fun retryCast() { if (castHeldForTvUpdate()) return; retryItem?.let { request -> retryItem = null; beginUserCast(request) } }
