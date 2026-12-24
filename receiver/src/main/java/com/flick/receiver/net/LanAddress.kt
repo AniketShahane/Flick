@@ -1,5 +1,7 @@
 package com.flick.receiver.net
 
+import android.content.Context
+import android.net.ConnectivityManager
 import java.net.Inet4Address
 import java.net.NetworkInterface
 
@@ -21,6 +23,29 @@ object LanAddress {
      * telling that TV to connect to Wi-Fi is advice it has already taken.
      */
     fun hasAnyIpv4(): Boolean = ipv4Addresses().isNotEmpty()
+
+    /**
+     * The prefix length of the network that carries [host], from that network's
+     * `LinkProperties`, else from the interface holding it; null when neither says.
+     * Binder calls: never on the main thread.
+     */
+    fun prefixLength(context: Context, host: String): Int? {
+        val manager = context.applicationContext.getSystemService(ConnectivityManager::class.java)
+        @Suppress("DEPRECATION")
+        val fromLink = runCatching {
+            manager?.allNetworks?.firstNotNullOfOrNull { network ->
+                manager.getLinkProperties(network)?.linkAddresses
+                    ?.firstOrNull { it.address is Inet4Address && it.address.hostAddress == host }
+                    ?.prefixLength
+            }
+        }.getOrNull()
+        return fromLink ?: runCatching {
+            NetworkInterface.getNetworkInterfaces().toList()
+                .flatMap { it.interfaceAddresses.orEmpty() }
+                .firstOrNull { it.address is Inet4Address && it.address.hostAddress == host }
+                ?.networkPrefixLength?.toInt()
+        }.getOrNull()
+    }
 
     // Materialised inside the runCatching rather than returned lazily: `isUp` throws,
     // and a sequence would throw it at the caller's iteration, past the catch.
