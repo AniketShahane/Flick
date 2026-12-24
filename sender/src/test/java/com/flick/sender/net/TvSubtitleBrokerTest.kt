@@ -3,8 +3,10 @@ package com.flick.sender.net
 import com.flick.sender.media.MovieHash
 import com.flick.sender.media.VideoNames
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -29,7 +31,14 @@ class TvSubtitleBrokerTest {
         var downloadAnswer: suspend (OnlineSubtitle) -> TvSubtitleDownload<String> =
             { TvSubtitleDownload.Ready("file-${it.fileId}", "en", 17) }
 
-        override suspend fun currentCast() = cast
+        var castGate: CompletableDeferred<Unit>? = null
+        var onCurrentCast: () -> Unit = {}
+
+        override suspend fun currentCast(): TvSubtitleCast? {
+            castGate?.await()
+            onCurrentCast()
+            return cast
+        }
         override suspend fun fingerprint(cast: TvSubtitleCast): MovieHash.Fingerprint {
             fingerprints += cast.castId
             return MovieHash.Fingerprint("0123456789abcdef", cast.sizeBytes)
@@ -230,22 +239,67 @@ class TvSubtitleBrokerTest {
         assertEquals(2, port.attached.size)
     }
 
-    @Test fun atMostTwoSearchesAtOnce() = runTest {
-        val gate = CompletableDeferred<Unit>()
+    /** The TV hangs up on a search a newer one replaces; the phone stops it and forgets it. */
+    @Test fun theNewestSearchForACastWins() = runTest {
+        val gates = mutableListOf<CompletableDeferred<Unit>>()
         port.searchAnswer = {
+            val gate = CompletableDeferred<Unit>().also { gates += it }
             gate.await()
-            SubtitleSearchOutcome.Found(emptyList())
+            SubtitleSearchOutcome.Found(listOf(result(gates.size.toLong())))
         }
         val broker = broker()
         val first = async { broker.search(TOKEN_A, KEY_A, null) }
+        runCurrent()
         val second = async { broker.search(TOKEN_A, KEY_A, null) }
         runCurrent()
-        assertEquals("busy", status(broker.search(TOKEN_A, KEY_A, null)))
+        assertTrue(first.isCompleted)
+        assertEquals("unavailable", status(first.await()))
+        port.searchAnswer = { SubtitleSearchOutcome.Found(listOf(result(3))) }
+        // Two slow searches went out; the third still gets a slot.
+        assertEquals("ok", status(broker.search(TOKEN_A, KEY_A, null)))
+        assertEquals("unavailable", status(second.await()))
+        assertEquals(3, port.queries.size)
+        // Even released late, a superseded search's results are never remembered.
+        gates.forEach { it.complete(Unit) }
+        runCurrent()
+        assertEquals("unknown_id", status(broker.fetch(TOKEN_A, KEY_A, "1")))
+        assertEquals("unknown_id", status(broker.fetch(TOKEN_A, KEY_A, "2")))
+        assertEquals("attached", status(broker.fetch(TOKEN_A, KEY_A, "3")))
+        assertEquals(listOf(3L), port.downloads)
+    }
+
+    /** Superseded after its list came back but before it was kept: the list is still dropped. */
+    @Test fun aSupersededSearchsLateResultsAreNotRemembered() = runTest {
+        val broker = broker()
+        var reads = 0
+        var second: String? = null
+        port.onCurrentCast = {
+            // The second read is the first search's recheck after its list came back.
+            if (++reads == 2) {
+                port.searchAnswer = { SubtitleSearchOutcome.Found(listOf(result(2))) }
+                launch(start = CoroutineStart.UNDISPATCHED) { second = broker.search(TOKEN_A, KEY_A, null) }
+            }
+        }
+        assertEquals("unavailable", status(broker.search(TOKEN_A, KEY_A, null)))
+        runCurrent()
+        assertEquals("ok", status(second!!))
+        assertEquals("unknown_id", status(broker.fetch(TOKEN_A, KEY_A, "1")))
+        assertEquals("attached", status(broker.fetch(TOKEN_A, KEY_A, "2")))
+    }
+
+    @Test fun atMostTwoSearchesAtOnce() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        port.castGate = gate
+        val broker = broker()
+        val first = async { broker.search(TOKEN_A, KEY_A, null) }
+        val second = async { broker.search(TOKEN_B, KEY_B, null) }
+        runCurrent()
+        assertEquals("busy", status(broker.search("token-c", KEY_A, null)))
         gate.complete(Unit)
         assertEquals("ok", status(first.await()))
-        assertEquals("ok", status(second.await()))
+        assertEquals("stale", status(second.await()))
         assertEquals("ok", status(broker.search(TOKEN_A, KEY_A, null)))
-        assertEquals(3, port.queries.size)
+        assertEquals(2, port.queries.size)
     }
 
     @Test fun eachHandlerIsBoundedAtFortySeconds() = runTest {

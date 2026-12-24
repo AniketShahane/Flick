@@ -5,6 +5,8 @@ import android.content.Context
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import com.flick.sender.net.CastRestBridge
+import com.flick.sender.net.WakeReason
 import com.flick.sender.util.FlickLog
 import com.flick.sender.util.IncidentJournal
 import io.ktor.http.ContentType
@@ -285,11 +287,16 @@ class MediaHttpServer(context: Context, private val onlineSubtitles: OnlineSubti
             call.respondText("Not found", status = HttpStatusCode.NotFound)
             return
         }
-        call.respondText(
-            answer(routes, served.token, served.uri),
-            ContentType.Application.Json.withCharset(Charsets.UTF_8),
-            HttpStatusCode.OK,
-        )
+        // A resting cast would run the OpenSubtitles round trips lockless with the screen
+        // off and stall them into the TV's cut; the second mark keeps a rest from starting
+        // the moment a long search ends.
+        CastRestBridge.activity(WakeReason.TV_SUBTITLES, SystemClock.elapsedRealtime())
+        val body = try {
+            answer(routes, served.token, served.uri)
+        } finally {
+            CastRestBridge.activity(WakeReason.TV_SUBTITLES, SystemClock.elapsedRealtime())
+        }
+        call.respondText(body, ContentType.Application.Json.withCharset(Charsets.UTF_8), HttpStatusCode.OK)
     }
 
     /**

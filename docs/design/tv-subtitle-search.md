@@ -45,8 +45,15 @@ a cast is being served, like `/v/` and `/s/`.
 | `POST /o/{token}/fetch?id=<digits>` | download one result from the phone's last searches and attach it |
 
 `lang` is optional: ASCII letters, digits and `-`, 1–35 characters. The phone resolves it
-to one of its OpenSubtitles languages: an exact code match first (`pt-br`, `zh-tw`),
-then the BCP-47 primary subtag (`en-US` → `en`), else the phone's default (English).
+to one of its OpenSubtitles languages, for the tags Android's `Locale.toLanguageTag()`
+produces: an exact code match first, ignoring case (`pt-BR`, `zh-TW`); then the BCP-47
+forms OpenSubtitles spells differently — `zh` with `Hant` or region `TW`/`HK`/`MO` is
+Traditional Chinese and any other `zh` Simplified, `pt-BR` is Brazilian and any other
+`pt` European Portuguese, `es-419` and the Americas' regions (`es-MX`, `es-US`, …) are
+Latin American Spanish, `nb`/`nn` are Norwegian, `fil` is Tagalog, `yue` Cantonese, and the
+legacy `iw`/`in` are Hebrew/Indonesian; then the primary subtag (`en-US` → `en`); then the
+first code sharing that primary subtag (`az-Latn-AZ` → `az-az`); else the phone's default
+(English).
 Anything else in the query string is ignored. A `lang` that is not well formed is treated
 as absent.
 
@@ -111,7 +118,7 @@ Status codes (`v` stays `1` while every change is additive):
 | `not_saved` | fetch | it downloaded but the phone could not store it |
 | `unreadable` | fetch | not a subtitle format the TV can show |
 | `unknown_id` | fetch | id not among this cast's recent results |
-| `busy` | both | another download (fetch) or two searches (search) are already running |
+| `busy` | both | another download (fetch), or two other casts' searches (search), are already running |
 | `stale` | both | the cast this token belonged to is no longer the phone's current cast |
 | `unavailable` | both | anything else, including the phone's own 40 s bound running out |
 
@@ -127,8 +134,13 @@ and a TV that sees a `v` it does not know treats the reply as `unavailable`.
 
 ## 4. Bounds
 
-Phone: each handler is bounded at 40 s (then `unavailable`); at most two searches and one
-fetch run at once (then `busy`); the routes take no video transfer permit; neither the
+Phone: each handler is bounded at 40 s (then `unavailable`); the newest search for a cast
+wins — a newer one cancels the older one still running for the same token, whose results
+are never kept and whose own answer is `unavailable` (its TV has hung up; the phone's server
+does not notice a client going away); beyond that at most two searches and one fetch run at
+once (then `busy`); a request wakes a cast resting in a long pause and counts as activity
+at its start and end, so the locks are held while OpenSubtitles is asked
+(`locks_wake reason=tv_subtitles`); the routes take no video transfer permit; neither the
 query, the file names nor the token is ever logged — only `tvsubs search status=… lang=…
 results=… ms=…` and `tvsubs fetch status=… ms=…`. The download is the one OpenSubtitles
 counts against the day's allowance, exactly as a tap on the phone is.

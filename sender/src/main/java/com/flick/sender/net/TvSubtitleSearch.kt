@@ -2,7 +2,15 @@ package com.flick.sender.net
 
 import com.flick.sender.media.MovieHash
 import com.flick.sender.media.VideoNames
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -11,7 +19,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 
 /** Every `status` the TV subtitle routes answer (docs/design/tv-subtitle-search.md §3). */
 enum class TvSubtitleStatus(val wire: String) {
@@ -207,23 +214,35 @@ class TvSubtitleBroker<F>(
     private var fingerprintCastId: String? = null
     private var fingerprint: MovieHash.Fingerprint? = null
     private val fingerprintMutex = Mutex()
-    private val searches = AtomicInteger(0)
+    private var searches = 0
+    private val flights = HashMap<String, Flight>()
     private val fetching = AtomicBoolean(false)
 
+    /**
+     * The newest search for a token wins: an older one still running for it is cancelled
+     * and answers [TvSubtitleStatus.UNAVAILABLE] to a TV that has already hung up on it,
+     * since the server does not cancel a handler whose client went away.
+     */
     suspend fun search(token: String, servedKey: String, lang: String?): String {
         val startedMs = clockMs()
         val language = OpenSubtitlesSearchPolicy.resolveLanguage(lang)
         var results = 0
-        val body: Pair<TvSubtitleStatus, String> = if (searches.incrementAndGet() > MAX_SEARCHES) {
-            searches.decrementAndGet()
-            TvSubtitleStatus.BUSY to TvSubtitleWire.failure(TvSubtitleStatus.BUSY)
-        } else {
-            try {
+        val body: Pair<TvSubtitleStatus, String> = coroutineScope {
+            val work = async(start = CoroutineStart.LAZY) {
+                val flight = flightOf(coroutineContext.job)
                 withTimeoutOrNull(boundMs) {
-                    runSearch(token, servedKey, language) { results = it }
+                    runSearch(token, servedKey, language, flight) { results = it }
                 } ?: (TvSubtitleStatus.UNAVAILABLE to TvSubtitleWire.failure(TvSubtitleStatus.UNAVAILABLE))
+            }
+            val flight = board(token, work)
+                ?: return@coroutineScope TvSubtitleStatus.BUSY to TvSubtitleWire.failure(TvSubtitleStatus.BUSY)
+            try {
+                work.await()
+            } catch (cancelled: CancellationException) {
+                currentCoroutineContext().ensureActive()
+                TvSubtitleStatus.UNAVAILABLE to TvSubtitleWire.failure(TvSubtitleStatus.UNAVAILABLE)
             } finally {
-                searches.decrementAndGet()
+                land(token, flight)
             }
         }
         log("tvsubs search status=${body.first.wire} lang=${language.code} results=$results ms=${clockMs() - startedMs}")
@@ -257,6 +276,7 @@ class TvSubtitleBroker<F>(
         token: String,
         servedKey: String,
         language: OpenSubtitlesLanguage,
+        flight: Flight?,
         onResults: (Int) -> Unit,
     ): Pair<TvSubtitleStatus, String> {
         val cast = currentFor(token, servedKey)
@@ -278,7 +298,9 @@ class TvSubtitleBroker<F>(
         if (currentFor(token, servedKey)?.castId != cast.castId) {
             return TvSubtitleStatus.STALE to TvSubtitleWire.failure(TvSubtitleStatus.STALE)
         }
-        remember(cast.castId, outcome.results)
+        if (!remember(token, flight, cast.castId, outcome.results)) {
+            return TvSubtitleStatus.UNAVAILABLE to TvSubtitleWire.failure(TvSubtitleStatus.UNAVAILABLE)
+        }
         val term = OpenSubtitlesSearchPolicy.textQuery(parsed.searchQuery)
         val query = term.value?.takeIf { OpenSubtitlesSearchPolicy.shouldRunTextFallback(outcome.results, term) }
         val shown = outcome.results.take(TvSubtitleWire.MAX_RESULTS)
@@ -328,13 +350,59 @@ class TvSubtitleBroker<F>(
             computed
         }
 
-    private fun remember(castId: String, results: List<OnlineSubtitle>) = synchronized(lock) {
-        if (memoryCastId != castId) {
-            memoryCastId = castId
-            memory.clear()
+    /** False, remembering nothing, when [flight] was superseded: its TV is no longer listening. */
+    private fun remember(token: String, flight: Flight?, castId: String, results: List<OnlineSubtitle>): Boolean =
+        synchronized(lock) {
+            if (flight == null || flights[token] !== flight) return false
+            if (memoryCastId != castId) {
+                memoryCastId = castId
+                memory.clear()
+            }
+            memory.addLast(results.take(TvSubtitleWire.MAX_RESULTS).associateBy { it.fileId })
+            while (memory.size > REMEMBERED_SEARCHES) memory.removeFirst()
+            true
         }
-        memory.addLast(results.take(TvSubtitleWire.MAX_RESULTS).associateBy { it.fileId })
-        while (memory.size > REMEMBERED_SEARCHES) memory.removeFirst()
+
+    /**
+     * Registers [work] as [token]'s newest search, cancelling the one it supersedes and
+     * handing over that one's slot. Null, with [work] cancelled, when every slot is taken
+     * by another token's search.
+     */
+    private fun board(token: String, work: Job): Flight? {
+        val superseded: Flight?
+        val flight = synchronized(lock) {
+            superseded = flights.remove(token)
+            if (superseded != null && superseded.holdsSlot) {
+                superseded.holdsSlot = false
+                searches--
+            }
+            if (searches >= MAX_SEARCHES) {
+                null
+            } else {
+                searches++
+                Flight(work).also { flights[token] = it }
+            }
+        }
+        superseded?.work?.cancel()
+        if (flight == null) work.cancel()
+        return flight
+    }
+
+    private fun land(token: String, flight: Flight) = synchronized(lock) {
+        if (flights[token] === flight) flights.remove(token)
+        if (flight.holdsSlot) {
+            flight.holdsSlot = false
+            searches--
+        }
+    }
+
+    private fun flightOf(work: Job): Flight? = synchronized(lock) {
+        flights.values.firstOrNull { it.work === work }
+    }
+
+    /** One search's claim on a slot; fields guarded by the broker's lock. */
+    private class Flight(val work: Job) {
+        var holdsSlot = true
     }
 
     private fun recalled(castId: String, fileId: Long): OnlineSubtitle? = synchronized(lock) {

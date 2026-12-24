@@ -13,20 +13,61 @@ import org.junit.Test
  */
 class TvSubtitleWireTest {
 
-    @Test fun languageResolutionPrefersAnExactCodeThenThePrimarySubtagThenEnglish() {
-        val resolve = OpenSubtitlesSearchPolicy::resolveLanguage
-        assertEquals(OpenSubtitlesLanguage.PORTUGUESE_BRAZIL, resolve("pt-br"))
-        assertEquals(OpenSubtitlesLanguage.PORTUGUESE_BRAZIL, resolve("PT-BR"))
-        assertEquals(OpenSubtitlesLanguage.CHINESE_TRADITIONAL, resolve("zh-TW"))
-        assertEquals(OpenSubtitlesLanguage.ENGLISH, resolve("en-US"))
-        assertEquals(OpenSubtitlesLanguage.FRENCH, resolve("fr-CA"))
-        assertEquals(OpenSubtitlesLanguage.SPANISH, resolve("es-419"))
-        assertEquals(OpenSubtitlesLanguage.GERMAN, resolve("de"))
-        assertEquals(OpenSubtitlesLanguage.AZERBAIJANI, resolve("az-AZ"))
-        // No code is a bare "pt" or "zh": the primary subtag names nothing, so the default.
-        assertEquals(OpenSubtitlesLanguage.ENGLISH, resolve("pt"))
-        assertEquals(OpenSubtitlesLanguage.ENGLISH, resolve("zh-Hant-HK"))
-        assertEquals(OpenSubtitlesLanguage.ENGLISH, resolve("xx-YY"))
+    /** Real `Locale.toLanguageTag()` output, and a few tags no TV sends. */
+    @Test fun languageResolutionMapsAndroidLocaleTags() {
+        val cases = listOf(
+            "pt-br" to OpenSubtitlesLanguage.PORTUGUESE_BRAZIL,
+            "pt-BR" to OpenSubtitlesLanguage.PORTUGUESE_BRAZIL,
+            "PT-BR" to OpenSubtitlesLanguage.PORTUGUESE_BRAZIL,
+            "pt" to OpenSubtitlesLanguage.PORTUGUESE,
+            "pt-PT" to OpenSubtitlesLanguage.PORTUGUESE,
+            "pt-AO" to OpenSubtitlesLanguage.PORTUGUESE,
+            "zh" to OpenSubtitlesLanguage.CHINESE_SIMPLIFIED,
+            "zh-CN" to OpenSubtitlesLanguage.CHINESE_SIMPLIFIED,
+            "zh-SG" to OpenSubtitlesLanguage.CHINESE_SIMPLIFIED,
+            "zh-Hans" to OpenSubtitlesLanguage.CHINESE_SIMPLIFIED,
+            "zh-Hans-CN" to OpenSubtitlesLanguage.CHINESE_SIMPLIFIED,
+            "zh-Hans-HK" to OpenSubtitlesLanguage.CHINESE_SIMPLIFIED,
+            "zh-TW" to OpenSubtitlesLanguage.CHINESE_TRADITIONAL,
+            "zh-HK" to OpenSubtitlesLanguage.CHINESE_TRADITIONAL,
+            "zh-MO" to OpenSubtitlesLanguage.CHINESE_TRADITIONAL,
+            "zh-Hant" to OpenSubtitlesLanguage.CHINESE_TRADITIONAL,
+            "zh-Hant-TW" to OpenSubtitlesLanguage.CHINESE_TRADITIONAL,
+            "zh-Hant-HK" to OpenSubtitlesLanguage.CHINESE_TRADITIONAL,
+            "yue-HK" to OpenSubtitlesLanguage.CHINESE_CANTONESE,
+            "nb-NO" to OpenSubtitlesLanguage.NORWEGIAN,
+            "nn" to OpenSubtitlesLanguage.NORWEGIAN,
+            "nn-NO" to OpenSubtitlesLanguage.NORWEGIAN,
+            "no" to OpenSubtitlesLanguage.NORWEGIAN,
+            "fil" to OpenSubtitlesLanguage.TAGALOG,
+            "fil-PH" to OpenSubtitlesLanguage.TAGALOG,
+            "tl" to OpenSubtitlesLanguage.TAGALOG,
+            "es" to OpenSubtitlesLanguage.SPANISH,
+            "es-ES" to OpenSubtitlesLanguage.SPANISH,
+            "es-419" to OpenSubtitlesLanguage.SPANISH_LATIN_AMERICA,
+            "es-MX" to OpenSubtitlesLanguage.SPANISH_LATIN_AMERICA,
+            "es-US" to OpenSubtitlesLanguage.SPANISH_LATIN_AMERICA,
+            "en-US" to OpenSubtitlesLanguage.ENGLISH,
+            "en-GB" to OpenSubtitlesLanguage.ENGLISH,
+            "fr-CA" to OpenSubtitlesLanguage.FRENCH,
+            "de" to OpenSubtitlesLanguage.GERMAN,
+            "de-DE" to OpenSubtitlesLanguage.GERMAN,
+            "he-IL" to OpenSubtitlesLanguage.HEBREW,
+            "iw-IL" to OpenSubtitlesLanguage.HEBREW,
+            "in-ID" to OpenSubtitlesLanguage.INDONESIAN,
+            "sr-Latn-RS" to OpenSubtitlesLanguage.SERBIAN,
+            "az" to OpenSubtitlesLanguage.AZERBAIJANI,
+            "az-AZ" to OpenSubtitlesLanguage.AZERBAIJANI,
+            "az-Latn-AZ" to OpenSubtitlesLanguage.AZERBAIJANI,
+            "ja-JP" to OpenSubtitlesLanguage.JAPANESE,
+            // Nothing the phone searches.
+            "xx-YY" to OpenSubtitlesLanguage.ENGLISH,
+            "und" to OpenSubtitlesLanguage.ENGLISH,
+            "-" to OpenSubtitlesLanguage.ENGLISH,
+            "-pt" to OpenSubtitlesLanguage.ENGLISH,
+            "419" to OpenSubtitlesLanguage.ENGLISH,
+        )
+        for ((tag, expected) in cases) assertEquals(tag, expected, OpenSubtitlesSearchPolicy.resolveLanguage(tag))
     }
 
     @Test fun aMalformedTagCountsAsNoTag() {

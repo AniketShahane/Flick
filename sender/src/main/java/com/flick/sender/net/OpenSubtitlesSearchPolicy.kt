@@ -142,17 +142,61 @@ object OpenSubtitlesSearchPolicy {
     }
 
     /**
-     * The language a TV's `lang` tag asks for (tv-subtitle-search.md §2): an exact code
-     * first (`pt-br`), then the BCP-47 primary subtag (`en-US` → `en`), else
-     * [DefaultLanguage]. A tag outside the contract's grammar counts as no tag.
+     * The language a TV's `lang` tag asks for (tv-subtitle-search.md §2), for the tags
+     * `Locale.toLanguageTag()` produces: an exact code first (`pt-br`), then the BCP-47
+     * forms OpenSubtitles spells differently ([aliased]), then the primary subtag
+     * (`en-US` → `en`), then the first code sharing that primary subtag (`az` → `az-az`),
+     * else [DefaultLanguage]. A tag outside the contract's grammar counts as no tag.
      */
     fun resolveLanguage(tag: String?): OpenSubtitlesLanguage {
         if (tag == null || !LanguageTagGrammar.matches(tag)) return DefaultLanguage
-        val lower = tag.lowercase(java.util.Locale.ROOT)
+        val subtags = tag.lowercase(java.util.Locale.ROOT).split('-')
+        val lower = subtags.joinToString("-")
+        val primary = subtags.first()
         return OpenSubtitlesLanguage.entries.firstOrNull { it.code == lower }
-            ?: OpenSubtitlesLanguage.entries.firstOrNull { it.code == lower.substringBefore('-') }
+            ?: aliased(primary, subtags.drop(1))
+            ?: OpenSubtitlesLanguage.entries.firstOrNull { it.code == primary }
+            ?: OpenSubtitlesLanguage.entries.firstOrNull { primary.isNotEmpty() && it.code.substringBefore('-') == primary }
             ?: DefaultLanguage
     }
+
+    private fun aliased(primary: String, rest: List<String>): OpenSubtitlesLanguage? = when (primary) {
+        "zh" -> when {
+            "hant" in rest -> OpenSubtitlesLanguage.CHINESE_TRADITIONAL
+            "hans" in rest -> OpenSubtitlesLanguage.CHINESE_SIMPLIFIED
+            rest.any { it in TraditionalChineseRegions } -> OpenSubtitlesLanguage.CHINESE_TRADITIONAL
+            else -> OpenSubtitlesLanguage.CHINESE_SIMPLIFIED
+        }
+        "pt" -> if ("br" in rest) OpenSubtitlesLanguage.PORTUGUESE_BRAZIL else OpenSubtitlesLanguage.PORTUGUESE
+        "es" -> if (rest.any { it in LatinAmericanSpanishRegions }) OpenSubtitlesLanguage.SPANISH_LATIN_AMERICA else null
+        else -> PrimaryAliases[primary]
+    }
+
+    /** BCP-47 primary subtags (and the legacy ones Java may still emit) whose OpenSubtitles code differs. */
+    private val PrimaryAliases = mapOf(
+        "nb" to OpenSubtitlesLanguage.NORWEGIAN,
+        "nn" to OpenSubtitlesLanguage.NORWEGIAN,
+        "fil" to OpenSubtitlesLanguage.TAGALOG,
+        "yue" to OpenSubtitlesLanguage.CHINESE_CANTONESE,
+        "iw" to OpenSubtitlesLanguage.HEBREW,
+        "in" to OpenSubtitlesLanguage.INDONESIAN,
+        "prs" to OpenSubtitlesLanguage.DARI,
+        "ast" to OpenSubtitlesLanguage.ASTURIAN,
+        "ext" to OpenSubtitlesLanguage.EXTREMADURAN,
+        "mni" to OpenSubtitlesLanguage.MANIPURI,
+        "cnr" to OpenSubtitlesLanguage.MONTENEGRIN,
+        "sat" to OpenSubtitlesLanguage.SANTALI,
+        "syr" to OpenSubtitlesLanguage.SYRIAC,
+        "tet" to OpenSubtitlesLanguage.TETUM,
+        "tok" to OpenSubtitlesLanguage.TOKI_PONA,
+    )
+    private val TraditionalChineseRegions = setOf("tw", "hk", "mo")
+
+    /** `419` and the Spanish-speaking Americas; `es-US` is Android's Latin American Spanish. */
+    private val LatinAmericanSpanishRegions = setOf(
+        "419", "ar", "bo", "cl", "co", "cr", "cu", "do", "ec", "gt", "hn", "mx", "ni", "pa",
+        "pe", "pr", "py", "sv", "us", "uy", "ve",
+    )
 
     /** The language whose code is exactly [code], ignoring case; null for any other value. */
     fun languageOfCode(code: String?): OpenSubtitlesLanguage? {
