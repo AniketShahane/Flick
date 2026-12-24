@@ -19,6 +19,9 @@ on:
       - 'receiver/src/androidTest/java/com/flick/receiver/player/AudioTracksDeviceTest.kt'
       - 'receiver/src/androidTest/java/com/flick/receiver/ui/AudioPanelFocusTest.kt'
       - 'receiver/src/androidTest/java/com/flick/receiver/net/ControlWireSerializationTest.kt'
+      - 'sender/src/main/java/com/flick/sender/ui/screens/AudioTrackList.kt'
+      - 'sender/src/main/java/com/flick/sender/ui/screens/AudioTrackLabels.kt'
+      - 'sender/src/androidTest/java/com/flick/sender/ui/AudioTrackListSemanticsTest.kt'
       - '.github/workflows/audio-tracks-device.yml'
 
 permissions:
@@ -30,7 +33,7 @@ concurrency:
 
 jobs:
   emulator:
-    name: TV audio tracks on API ${{ matrix.api }} (${{ matrix.image }})
+    name: ${{ matrix.module == 'sender' && 'Phone' || 'TV' }} audio tracks on API ${{ matrix.api }} (${{ matrix.image }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -38,8 +41,10 @@ jobs:
       matrix:
         include:
           # No x86_64 Android TV image is published for API 34.
-          - { api: 34, image: android-tv, abi: x86, device: tv_1080p, tests: 10 }
-          - { api: 36, image: android-tv, abi: x86_64, device: tv_1080p, tests: 10 }
+          - { module: receiver, api: 34, image: android-tv, abi: x86, device: tv_1080p, tests: 10, classes: 'com.flick.receiver.player.AudioTracksDeviceTest,com.flick.receiver.ui.AudioPanelFocusTest,com.flick.receiver.net.ControlWireSerializationTest' }
+          - { module: receiver, api: 36, image: android-tv, abi: x86_64, device: tv_1080p, tests: 10, classes: 'com.flick.receiver.player.AudioTracksDeviceTest,com.flick.receiver.ui.AudioPanelFocusTest,com.flick.receiver.net.ControlWireSerializationTest' }
+          # The phone's Track rows: role, selection, disabled and pending state as TalkBack reads them.
+          - { module: sender, api: 34, image: google_apis, abi: x86_64, device: pixel_6, tests: 3, classes: 'com.flick.sender.ui.AudioTrackListSemanticsTest' }
 
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -65,7 +70,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
 
       - name: Build the app and its device tests
-        run: ./gradlew :receiver:assembleDebug :receiver:assembleDebugAndroidTest --stacktrace
+        run: ./gradlew :${{ matrix.module }}:assembleDebug :${{ matrix.module }}:assembleDebugAndroidTest --stacktrace
 
       - name: Start an emulator
         timeout-minutes: 20
@@ -104,12 +109,12 @@ jobs:
 
       - name: Run the audio-track device tests
         run: |
-          adb install -r -t receiver/build/outputs/apk/debug/receiver-debug.apk
-          adb install -r -t receiver/build/outputs/apk/androidTest/debug/receiver-debug-androidTest.apk
+          MODULE=${{ matrix.module }}
+          adb install -r -t "$MODULE/build/outputs/apk/debug/$MODULE-debug.apk"
+          adb install -r -t "$MODULE/build/outputs/apk/androidTest/debug/$MODULE-debug-androidTest.apk"
           adb logcat -c
-          adb shell am instrument -w \
-            -e class com.flick.receiver.player.AudioTracksDeviceTest,com.flick.receiver.ui.AudioPanelFocusTest,com.flick.receiver.net.ControlWireSerializationTest \
-            com.flick.receiver.test/androidx.test.runner.AndroidJUnitRunner | tee instrument.log
+          adb shell am instrument -w -e class '${{ matrix.classes }}' \
+            com.flick.$MODULE.test/androidx.test.runner.AndroidJUnitRunner | tee instrument.log
           adb logcat -d > logcat.txt
           echo "::group::Player and test lines from the device log"
           grep -E "FlickAudioTest|ExoPlayerImpl|MediaCodec|AudioTrack|AndroidRuntime|TestRunner" logcat.txt | tail -n 400 || true
