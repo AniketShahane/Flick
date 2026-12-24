@@ -1122,7 +1122,7 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
 
     // Let the session push TV→phone `error` frames through the live control
     // socket (preflight/backgrounded/fatal → phone S12 instead of a frozen UI).
-    LaunchedEffect(server, session) { session.attachTerminal(server::sendTerminal); session.attachReady(server::sendReady); session.attachAudioSilent(server::sendAudioSilent) }
+    LaunchedEffect(server, session) { session.attachTerminal(server::sendTerminal); session.attachReady(server::sendReady); session.attachAudioSilent(server::sendAudioSilent); session.attachAudioTracks(server::sendAudioTracks) }
 
     // Return to baseline between casts: drop the detached PlayerView (+ its
     // SurfaceView) once the session leaves Active rather than holding it for hours.
@@ -1723,6 +1723,9 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
                     throughput = throughputNow,
                     subtitleTracks = subtitleTracks,
                     subtitleSize = subtitleSize,
+                    // Compose state the player writes from `onTracksChanged`; the pick goes
+                    // through the session so it becomes the cast's choice and reaches the phone.
+                    audioTracks = controller.audioTracks,
                     // Owned by the controller rather than mirrored here: it
                     // is the thing that knows what the decoder was given, and
                     // it resets the choice with every new film.
@@ -1746,6 +1749,7 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
                         subtitleTracks = subtitleTracks.map { it.copy(isSelected = id != null && it.id == id) }
                     },
                     onSelectSubtitleSize = { subtitleSizeOrdinal = it.ordinal },
+                    onSelectAudioTrack = { session.onSelectAudioTrack(it) },
                     onSelectVideoRotation = { controller.setVideoRotation(it) },
                     // Same terminal path as Back on the playback surface.
                     onEndSession = { if (!server.stopLocalCast()) session.backToStandby() },
