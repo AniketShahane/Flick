@@ -84,6 +84,17 @@ internal class SubtitleReloadWatchdog {
         return current.readyAfterReload && current.presentedAfterReload && !current.subtitleLoaded
     }
 
+    /**
+     * Whether this attempt's subtitle has already loaded. Once it has, the file is proven
+     * good, and a film still buffering at the deadline (a slow 4K refill, a seek sent during
+     * the reload) is not something dropping it could fix.
+     */
+    fun subtitleLoaded(token: Long, mediaId: String?): Boolean {
+        val current = attempt?.takeIf { it.token == token && it.mediaId == mediaId }
+            ?: return false
+        return current.subtitleLoaded
+    }
+
     fun cancel() {
         attempt = null
     }

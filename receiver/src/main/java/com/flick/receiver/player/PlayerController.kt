@@ -274,6 +274,9 @@ class PlayerController(context: Context) : SessionPlayer {
      */
     private var externalSubtitleSelectionPending = false
 
+    /** Whether the drawn text track is the attached one; every parsed track shares one MIME. */
+    private var subtitleSelectedExternal = false
+
     private val subtitleFailureState = ExternalSubtitleFailureState()
 
     /** One-shot deadline for an Active cast's in-place external-subtitle attach/swap. */
@@ -695,7 +698,9 @@ class PlayerController(context: Context) : SessionPlayer {
                 if (selected) break
             }
             val selectionChanged = selected != instrumentation.subtitleTrackSelected ||
-                selectedMimeType != instrumentation.subtitleTrackMimeType
+                selectedMimeType != instrumentation.subtitleTrackMimeType ||
+                selectedExternal != subtitleSelectedExternal
+            subtitleSelectedExternal = selectedExternal
             instrumentation.subtitleTrackSelected = selected
             instrumentation.subtitleTrackMimeType = selectedMimeType
             if (selectionChanged) instrumentation.subtitleCueKind = SubtitleCueKind.NONE
@@ -889,7 +894,15 @@ class PlayerController(context: Context) : SessionPlayer {
             }
             pendingSubtitleReloadDeadline = null
             pendingSubtitleReloadAttemptToken = null
+            val subtitleLoaded = subtitleReloadWatchdog.subtitleLoaded(attemptToken, currentMediaId)
             if (!subtitleReloadWatchdog.consumeDeadline(attemptToken, currentMediaId)) return@Runnable
+            // A loaded subtitle is a good file. What is late is the film, and a rollback would
+            // only re-prepare it again under a notice blaming the subtitle; the film keeps the
+            // ordinary recovery it has without one.
+            if (subtitleLoaded) {
+                FlickLog.w("subtitle", "external reload not resumed within ${waitedMs}ms; subtitle loaded, kept")
+                return@Runnable
+            }
             val external = externalSubtitleTrack(exo.currentTracks)
             dropExternalSubtitle(
                 "external reload did not resume within ${waitedMs}ms " +
@@ -2824,20 +2837,40 @@ class PlayerController(context: Context) : SessionPlayer {
      */
     fun selectSubtitleTrack(id: String?) {
         val exo = player ?: return
-        externalSubtitleSelectionPending = false
         val builder = exo.trackSelectionParameters.buildUpon()
         if (id == null) {
+            viewerChoseSubtitle(choseAttached = false)
             exo.trackSelectionParameters = builder
                 .clearOverridesOfType(C.TRACK_TYPE_TEXT)
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                 .build()
             return
         }
+        // A tap resolved against a listing that has since moved on is no choice at all, so
+        // it must not cancel the attached subtitle's own selection either.
         val selection: TrackSelectionOverride = subtitleTrackOverride(exo.currentTracks, id) ?: return
+        viewerChoseSubtitle(
+            choseAttached = isExternalSubtitleFormatId(
+                selection.mediaTrackGroup.getFormat(selection.trackIndices.first()).id,
+            ),
+        )
         exo.trackSelectionParameters = builder
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
             .setOverrideForType(selection)
             .build()
+    }
+
+    /**
+     * The viewer's own pick on the panel outranks the automatic one. Picking Off or another
+     * track also means the attached subtitle will never load, so a reload deadline still
+     * waiting on it would drop it under a notice that blames a file nobody is showing.
+     */
+    private fun viewerChoseSubtitle(choseAttached: Boolean) {
+        externalSubtitleSelectionPending = false
+        if (!choseAttached && pendingSubtitleReloadDeadline != null) {
+            FlickLog.i("subtitle", "viewer chose another text track; reload deadline stood down")
+            cancelSubtitleReloadDeadline()
+        }
     }
 
     /** Whether a media session is currently loaded (drives idle-vs-playing UI). */

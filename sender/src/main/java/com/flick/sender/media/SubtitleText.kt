@@ -39,15 +39,23 @@ internal object SubtitleText {
     private const val Utf16SampleBytes = 4_096
 
     /**
-     * Hours optional and fraction optional, as in Media3; `.` accepted as well as `,`; any
-     * text after whitespace (SubRip `X1:` positions, VTT cue settings) tolerated.
+     * Hours optional and fraction optional, as in Media3; `.` accepted as well as `,`, and a
+     * fraction of any length; any text after whitespace (SubRip `X1:` positions, VTT cue
+     * settings) tolerated.
      */
     private val Timing = Regex(
-        """^\s*(?:(\d+):)?(\d{1,2}):(\d{1,2})(?:[,.](\d{1,3}))?\s*-->\s*""" +
-            """(?:(\d+):)?(\d{1,2}):(\d{1,2})(?:[,.](\d{1,3}))?(?:\s.*)?$""",
+        """^\s*(?:(\d+):)?(\d{1,2}):(\d{1,2})(?:[,.](\d+))?\s*-->\s*""" +
+            """(?:(\d+):)?(\d{1,2}):(\d{1,2})(?:[,.](\d+))?(?:\s.*)?$""",
     )
 
     private val SsaSection = Regex("""^\s*\[(script info|events)]\s*$""", RegexOption.IGNORE_CASE)
+
+    /**
+     * Lenient UTF-8 is kept only when valid non-ASCII characters outnumber the bytes it had
+     * to replace by at least this much; a legacy code page read as UTF-8 yields almost no
+     * valid non-ASCII characters at all.
+     */
+    private const val ValidPerReplacement = 8
 
     /** Never throws: a subtitle in an unknown encoding still decodes, as mojibake at worst. */
     fun decode(bytes: ByteArray, languageHint: String?): Decoded {
@@ -56,6 +64,7 @@ internal object SubtitleText {
         }
         utf16WithoutBom(bytes)?.let { return Decoded(String(bytes, Charset.forName(it)), it) }
         strictUtf8(bytes)?.let { return Decoded(it, "UTF-8") }
+        lenientUtf8(bytes)?.let { return Decoded(it, "UTF-8 (lenient)") }
         val legacy = legacyCharset(languageHint)
         return Decoded(String(bytes, legacy), legacy.name())
     }
@@ -64,20 +73,26 @@ internal object SubtitleText {
         val lines = lines(text).map { it.trimStart(Bom) }
         val first = lines.firstOrNull { it.isNotBlank() } ?: return null
         if (first.trimStart().startsWith("WEBVTT")) return Format.WebVtt
-        if (lines.any { SsaSection.matches(it) }) return Format.Ssa
-        if (lines.any { Timing.matches(it) }) return Format.SubRip
-        return null
+        val hasTiming = lines.any { Timing.matches(it) }
+        if (lines.any { SsaSection.matches(it) } &&
+            (!hasTiming || lines.any { it.trimStart().startsWith("Dialogue:", ignoreCase = true) })
+        ) {
+            return Format.Ssa
+        }
+        return if (hasTiming) Format.SubRip else null
     }
 
     /**
-     * SubRip re-emitted in Media3's exact shape. A cue is found by its timing line, never by
-     * its index, so missing, padded or BOM-prefixed indices and missing blank lines between
-     * cues all survive. Its text is every non-blank line up to the next timing line, less a
-     * final bare integer (the next cue's index when no blank line separated them).
+     * SubRip re-emitted in Media3's exact shape. A cue is opened by its timing line, never by
+     * its index, so missing, padded or BOM-prefixed indices survive. As in Media3, its text is
+     * the non-blank lines that follow, up to the first blank line; lines outside a cue (a cue
+     * whose timing line is unreadable, trailing credits) are dropped. The one tolerance for a
+     * missing blank line: a timing line, or a bare integer directly followed by one, ends the
+     * open cue and starts the next.
      *
-     * A fraction is read as a decimal fraction of a second (`1,5` and `1.5` are both 500 ms)
-     * because that is what every authoring tool writing a short fraction means; Media3 would
-     * read the `,` form as 5 ms.
+     * A fraction is read as a decimal fraction of a second, first three digits kept (`1,5`,
+     * `1.50` and `1,5000` are all 500 ms), because that is what every authoring tool writing
+     * one means; Media3 accepts exactly three digits after a comma and skips any other cue.
      */
     fun canonicalSrt(text: String): String = cues(text).let(::emit)
 
@@ -93,7 +108,9 @@ internal object SubtitleText {
                 cueCount = cues.size
                 emit(cues)
             }
-            Format.WebVtt -> body.dropWhile { it.isBlank() }.joinToString("\n", postfix = "\n")
+            Format.WebVtt -> body.dropWhile { it.isBlank() }
+                .mapIndexed { index, line -> if (index == 0) line.trimStart() else line }
+                .joinToString("\n", postfix = "\n")
             Format.Ssa -> body.joinToString("\n", postfix = "\n")
         }
         val extension = if (format == Format.Ssa && sourceExtension.equals("ssa", ignoreCase = true)) {
@@ -109,19 +126,17 @@ internal object SubtitleText {
     private fun cues(text: String): List<Cue> {
         val out = ArrayList<Cue>()
         var open: Cue? = null
-        for (raw in lines(text)) {
-            val line = raw.trimStart(Bom)
+        val lines = lines(text).map { it.trimStart(Bom) }
+        lines.forEachIndexed { index, line ->
             val timing = Timing.matchEntire(line)
             when {
                 timing != null -> {
-                    open?.let {
-                        if (it.text.lastOrNull()?.let(::isIndex) == true) it.text.removeAt(it.text.lastIndex)
-                    }
                     val g = timing.groupValues
                     open = Cue(millis(g[1], g[2], g[3], g[4]), millis(g[5], g[6], g[7], g[8]))
                         .also(out::add)
                 }
-                line.isBlank() -> Unit
+                line.isBlank() -> open = null
+                isIndex(line) && lines.getOrNull(index + 1)?.let(Timing::matches) == true -> open = null
                 else -> open?.text?.add(line)
             }
         }
@@ -144,7 +159,7 @@ internal object SubtitleText {
 
     private fun millis(hours: String, minutes: String, seconds: String, fraction: String): Long {
         val h = hours.toLongOrNull() ?: 0L
-        val ms = if (fraction.isEmpty()) 0L else fraction.padEnd(3, '0').toLong()
+        val ms = if (fraction.isEmpty()) 0L else fraction.take(3).padEnd(3, '0').toLong()
         return ((h * 60L + minutes.toLong()) * 60L + seconds.toLong()) * 1_000L + ms
     }
 
@@ -203,17 +218,29 @@ internal object SubtitleText {
     }
 
     /**
+     * UTF-8 with a few stray bytes (one line pasted from a legacy file) rather than a legacy
+     * file: reading it whole in a code page would garble every accent.
+     */
+    private fun lenientUtf8(bytes: ByteArray): String? {
+        val text = String(bytes, Charsets.UTF_8)
+        val replacements = text.count { it == '\uFFFD' }
+        val validNonAscii = text.count { it.code > 0x7F } - replacements
+        return text.takeIf { validNonAscii > 0 && validNonAscii >= ValidPerReplacement * replacements }
+    }
+
+    /**
      * The code page a subtitle in this language was most likely saved in, by whatever
      * Windows tool its uploader used. Language codes are OpenSubtitles' own ("pt-BR",
-     * "zh-TW", "ze").
+     * "zh-TW", "ze"). Serbian goes with the Latin code page: most Serbian subtitles are in
+     * Latin script.
      */
     private fun legacyCharset(languageHint: String?): Charset {
         val parts = languageHint.orEmpty().lowercase().split('-', '_')
         val language = parts.first()
         val region = parts.getOrNull(1)
         val candidates = when (language) {
-            "ru", "uk", "bg", "be", "mk", "sr" -> listOf("windows-1251")
-            "pl", "cs", "sk", "hu", "ro", "hr", "sl", "bs", "sq" -> listOf("windows-1250")
+            "ru", "uk", "bg", "be", "mk" -> listOf("windows-1251")
+            "pl", "cs", "sk", "hu", "ro", "hr", "sl", "bs", "sq", "sr" -> listOf("windows-1250")
             "el" -> listOf("windows-1253")
             "tr" -> listOf("windows-1254")
             "he" -> listOf("windows-1255")

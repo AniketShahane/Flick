@@ -18,7 +18,7 @@ class SubtitleTextTest {
 
     /** Media3 1.10.1 SubripParser's timing pattern, matched against the whole line. */
     private val media3Timing = Regex(
-        """\s*((?:(\d+):)?(\d+):(\d+)(?:,(\d+))?)\s*-->\s*((?:(\d+):)?(\d+):(\d+)(?:,(\d+))?)\s*""",
+        """\s*((?:(\d+):)?(\d+):(\d+)(?:,(\d{3}))?)\s*-->\s*((?:(\d+):)?(\d+):(\d+)(?:,(\d{3}))?)\s*""",
     )
 
     private fun bytes(vararg values: Int) = ByteArray(values.size) { values[it].toByte() }
@@ -98,6 +98,20 @@ class SubtitleTextTest {
         assertEquals("windows-1252", decoded.charset)
     }
 
+    @Test fun mostlyUtf8WithAStrayLegacyByteStaysUtf8() {
+        val good = "1\n00:00:01,000 --> 00:00:02,000\nCafé, résumé, naïve, déjà vu, señor, à bientôt\n\n".toByteArray(Charsets.UTF_8)
+        val stray = "2\n00:00:03,000 --> 00:00:04,000\ncaf".toByteArray(Charsets.UTF_8) + bytes(0xE9) + "\n".toByteArray()
+        val decoded = decode(good + stray, "fr")
+        assertTrue(decoded.text.contains("Café, résumé, naïve, déjà vu, señor, à bientôt"))
+        assertEquals("UTF-8 (lenient)", decoded.charset)
+    }
+
+    @Test fun aSerbianHintReadsWindows1250() {
+        val decoded = decode("Šta želiš? Čekaj".toByteArray(Charset.forName("windows-1250")), "sr")
+        assertEquals("Šta želiš? Čekaj", decoded.text)
+        assertEquals("windows-1250", decoded.charset)
+    }
+
     // ---- detect ----
 
     @Test fun webVttIsDetectedFromItsHeader() {
@@ -107,6 +121,17 @@ class SubtitleTextTest {
     @Test fun ssaIsDetectedFromASectionHeader() {
         assertEquals(Format.Ssa, SubtitleText.detect("[Script Info]\nTitle: x\n"))
         assertEquals(Format.Ssa, SubtitleText.detect("; comment\n[EVENTS]\nFormat: Layer\n"))
+    }
+
+    @Test fun aSubRipCueMentioningASsaHeaderStaysSubRip() {
+        assertEquals(Format.SubRip, SubtitleText.detect("1\n00:00:01,000 --> 00:00:02,000\n[Events]\n"))
+    }
+
+    @Test fun assWithDialogueLinesIsSsaEvenWithATimingLookalike() {
+        val ass = "[Script Info]\nTitle: x\n\n[Events]\nFormat: Layer, Start, End, Text\n" +
+            "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Hi\n" +
+            "Comment: 0:00:01.00 --> 0:00:02.00\n"
+        assertEquals(Format.Ssa, SubtitleText.detect(ass))
     }
 
     @Test fun subRipIsDetectedFromATimingLine() {
@@ -170,6 +195,57 @@ class SubtitleTextTest {
             "1\n00:00:01,000 --> 00:00:02,000\nA\n\n2\n00:00:03,000 --> 00:00:04,000\nB\n",
             out,
         )
+    }
+
+    @Test fun aMissingBlankLineBeforeAnIndexStillSplits() {
+        val out = SubtitleText.canonicalSrt(
+            "6\n00:00:05,000 --> 00:00:06,000\nA\n7\n00:00:07,000 --> 00:00:08,000\nB\n",
+        )
+        assertEquals(
+            "1\n00:00:05,000 --> 00:00:06,000\nA\n\n2\n00:00:07,000 --> 00:00:08,000\nB\n",
+            out,
+        )
+    }
+
+    @Test fun aCueWithAMalformedTimingLineIsDroppedNotGlued() {
+        val out = SubtitleText.canonicalSrt(
+            "1\n00:01:00,000 --> 00:01:02,000\nGood one\n\n" +
+                "2\n00:01:03,000 -> 00:01:05,000\nBroken\n\n" +
+                "3\n00:01:06,000 --> 00:01:08,000\nGood two\n",
+        )
+        assertEquals(
+            "1\n00:01:00,000 --> 00:01:02,000\nGood one\n\n2\n00:01:06,000 --> 00:01:08,000\nGood two\n",
+            out,
+        )
+        assertMedia3Shape(out)
+    }
+
+    @Test fun trailingCreditsAfterTheLastCueAreNotAppended() {
+        val out = SubtitleText.canonicalSrt(
+            "1\n00:00:01,000 --> 00:00:02,000\nLast line\n\nSubtitles by someone\nwww.example.org\n",
+        )
+        assertEquals("1\n00:00:01,000 --> 00:00:02,000\nLast line\n", out)
+    }
+
+    @Test fun numberOnlyDialogueIsKeptWithoutIndices() {
+        val out = SubtitleText.canonicalSrt(
+            "00:00:01,000 --> 00:00:02,000\n1984\n\n00:00:03,000 --> 00:00:04,000\n2\n\n" +
+                "00:00:05,000 --> 00:00:06,000\n1\n",
+        )
+        assertEquals(
+            "1\n00:00:01,000 --> 00:00:02,000\n1984\n\n2\n00:00:03,000 --> 00:00:04,000\n2\n\n" +
+                "3\n00:00:05,000 --> 00:00:06,000\n1\n",
+            out,
+        )
+    }
+
+    @Test fun fractionsOfAnyLengthAreDecimalSeconds() {
+        val out = SubtitleText.canonicalSrt("00:00:01,50 --> 00:00:02,2500\nA\n\n00:00:03.5 --> 00:00:04,123\nB\n")
+        assertEquals(
+            "1\n00:00:01,500 --> 00:00:02,250\nA\n\n2\n00:00:03,500 --> 00:00:04,123\nB\n",
+            out,
+        )
+        assertMedia3Shape(out)
     }
 
     @Test fun crlfAndLoneCrEndLines() {
@@ -241,6 +317,12 @@ class SubtitleTextTest {
         val text = normalized.bytes.toString(Charsets.UTF_8)
         assertTrue(text.startsWith("WEBVTT"))
         assertFalse(text.contains('\r'))
+    }
+
+    @Test fun indentedWebVttHeaderComesOutFirstOnItsLine() {
+        val normalized = required(SubtitleText.normalize("\n  WEBVTT\n\n00:01.000 --> 00:02.000\nHi\n".toByteArray(), "en", "vtt"))
+        assertEquals(Format.WebVtt, normalized.format)
+        assertTrue(normalized.bytes.toString(Charsets.UTF_8).startsWith("WEBVTT\n"))
     }
 
     @Test fun subRipContentIsNamedSrtEvenWhenTheServerSaidVtt() {
