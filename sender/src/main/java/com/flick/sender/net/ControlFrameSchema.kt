@@ -1,5 +1,8 @@
 package com.flick.sender.net
 
+import org.json.JSONArray
+import org.json.JSONObject
+
 /** Pure strict schema validator shared by the Ktor boundary and JVM tests. */
 object ControlFrameSchema {
     private val failureCodes = setOf(
@@ -32,6 +35,18 @@ object ControlFrameSchema {
         else -> false
     }
 
+    /**
+     * A parsed frame as the validators read it. An array becomes a list of its raw
+     * elements — strings, numbers, or the `JSONObject`s of an `audioTracks` listing, which
+     * [audioTracks] validates as they are.
+     */
+    fun fields(json: JSONObject): Map<String, Any?> = json.keys().asSequence().associateWith { key ->
+        when (val value = json.get(key)) {
+            is JSONArray -> List(value.length()) { index -> value.get(index) }
+            else -> value
+        }
+    }
+
     fun event(frame: Map<String, Any?>): Boolean {
         if (!version(frame)) return false
         return when (frame["t"]) {
@@ -44,6 +59,7 @@ object ControlFrameSchema {
             // The receiver names a format it could not decode, never a value it read out
             // of the file's own metadata, so the bound is a codec mime and not a label.
             "audio_silent" -> exact(frame, setOf("t", "v", "castId", "mime")) && id(frame["castId"]) && ascii(frame["mime"], 64)
+            "audioTracks" -> exact(frame, setOf("t", "v", "castId", "tracks")) && id(frame["castId"]) && audioTracks(frame["tracks"])
             "stopped" -> exact(frame, setOf("t", "v", "castId")) && id(frame["castId"])
             "commandRejected" -> exact(frame, setOf("t", "v", "castId", "command", "code")) && id(frame["castId"]) && ascii(frame["command"], 32) && ascii(frame["code"], 32)
             "pong" -> exact(frame, setOf("t", "v", "id")) && id(frame["id"])
@@ -51,6 +67,51 @@ object ControlFrameSchema {
             else -> false
         }
     }
+
+    /** Exactly the fields of one `audioTracks` entry; control-channel.md §7. */
+    val audioTrackFields = setOf("index", "lang", "name", "mime", "ch", "ok", "sel")
+
+    const val MAX_AUDIO_TRACKS = 16
+    const val MAX_AUDIO_TRACK_NAME = 60
+    const val MAX_AUDIO_CHANNELS = 32
+    private const val MAX_AUDIO_LANG = 35
+
+    /**
+     * The listing is the one frame that nests objects inside an array, and the receiver
+     * builds every entry from the film's own metadata — so each entry is held to the same
+     * exact-field, exact-type rule as a top-level frame. `index` equal to the position is
+     * what lets the phone name a track by one integer with no second key to disagree on.
+     *
+     * [ControlClient] hands an entry over as the platform `JSONObject` it was parsed into;
+     * the JVM tests hand over plain maps. Both are read through [entryFields].
+     */
+    private fun audioTracks(value: Any?): Boolean {
+        if (value !is List<*> || value.size !in 1..MAX_AUDIO_TRACKS) return false
+        var selected = 0
+        value.forEachIndexed { position, element ->
+            val entry = entryFields(element) ?: return false
+            if (entry.keys != audioTrackFields) return false
+            if (!integer(entry["index"], position.toLong(), position.toLong())) return false
+            if (!audioLang(entry["lang"])) return false
+            val name = entry["name"] as? String ?: return false
+            if (name.isNotEmpty() && !label(name, MAX_AUDIO_TRACK_NAME)) return false
+            if (!ascii(entry["mime"], 64)) return false
+            if (!integer(entry["ch"], 0, MAX_AUDIO_CHANNELS.toLong())) return false
+            if (entry["ok"] !is Boolean) return false
+            val sel = entry["sel"] as? Boolean ?: return false
+            if (sel && ++selected > 1) return false
+        }
+        return true
+    }
+
+    private fun entryFields(value: Any?): Map<String, Any?>? = when (value) {
+        is JSONObject -> value.keys().asSequence().associateWith { value.get(it) }
+        is Map<*, *> -> if (value.keys.all { it is String }) value.mapKeys { it.key as String } else null
+        else -> null
+    }
+
+    private fun audioLang(value: Any?) = value is String && value.length in 1..MAX_AUDIO_LANG &&
+        value.all { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '-' }
 
     private fun failure(frame: Map<String, Any?>): Boolean {
         val withHttp = setOf("t", "v", "castId", "code", "retryable", "httpStatus")

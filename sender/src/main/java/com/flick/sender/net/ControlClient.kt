@@ -760,12 +760,7 @@ class ControlClient(private val scope: CoroutineScope) {
     private fun schema(json: JSONObject, fields: Set<String>): Boolean = json.keys().asSequence().toSet() == fields
     private fun frame(type: String, vararg fields: Pair<String, Any>): String = JSONObject().put("t", type).apply { fields.forEach { put(it.first, it.second) } }.toString()
 
-    private fun asMap(json: JSONObject): Map<String, Any?> = json.keys().asSequence().associateWith { key ->
-        when (val value = json.get(key)) {
-            is JSONArray -> List(value.length()) { index -> value.get(index) }
-            else -> value
-        }
-    }
+    private fun asMap(json: JSONObject): Map<String, Any?> = ControlFrameSchema.fields(json)
 
     private fun closeInternal() {
         // Detached before it is ended: end() can resume a waiting liveness check inline, and
