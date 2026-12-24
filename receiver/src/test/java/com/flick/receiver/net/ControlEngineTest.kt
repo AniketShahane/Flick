@@ -176,12 +176,13 @@ class ControlEngineTest {
 
     @Test fun aPingTightenedOnALiveSessionClosesAPhoneThatNeverAnswers() {
         val ended = CountDownLatch(1)
+        val verdict = AtomicReference<Boolean?>()
         val port = serve {
             webSocket("/library") {
                 // As LibraryServer arms a proven phone: nothing would be sent for a minute.
                 timeoutMillis = 20_000
                 pingIntervalMillis = 60_000
-                launch { verifyByPing(300, 400, 60_000, 20_000) }
+                launch { verdict.set(verifyByPing(300, 400, 60_000, 20_000)) }
                 try {
                     for (frame in incoming) Unit
                 } finally {
@@ -202,6 +203,34 @@ class ControlEngineTest {
             if (frame.opcode == OP_CLOSE) close = frame
         }
         assertEquals(CloseReason.Codes.INTERNAL_ERROR.code.toInt(), close?.closeCode())
+        // Past the probe's own end: it never calls the closed session alive.
+        Thread.sleep(1_000)
+        assertTrue(verdict.get() != true)
+    }
+
+    @Test fun aSessionThePhoneClosesInsideTheProbeIsNotReportedAlive() {
+        val verdict = AtomicReference<Boolean?>()
+        val done = CountDownLatch(1)
+        val port = serve {
+            webSocket("/library") {
+                timeoutMillis = 20_000
+                pingIntervalMillis = 60_000
+                launch {
+                    try {
+                        verdict.set(verifyByPing(300, 400, 60_000, 20_000))
+                    } finally {
+                        done.countDown()
+                    }
+                }
+                for (frame in incoming) Unit
+            }
+        }
+        val phone = open(port, "/library")
+        assertEquals(OP_PING, readFrame(phone.getInputStream())?.opcode)
+        // A normal close (1000) instead of the pong.
+        phone.getOutputStream().write(maskedFrame(OP_CLOSE, byteArrayOf(0x03, 0xE8.toByte())))
+        assertTrue("the probe outlived its session", done.await(WAIT_S, TimeUnit.SECONDS))
+        assertTrue(verdict.get() != true)
     }
 
     @Test fun aPhoneThatAnswersOutlivesTheProbeAndThePingerGoesBackToItsMinute() {
@@ -213,7 +242,7 @@ class ControlEngineTest {
                 timeoutMillis = 20_000
                 pingIntervalMillis = 60_000
                 launch {
-                    verifyByPing(300, 400, 60_000, 20_000)
+                    assertTrue(verifyByPing(300, 400, 60_000, 20_000))
                     probed.countDown()
                 }
                 for (frame in incoming) Unit
@@ -239,9 +268,10 @@ class ControlEngineTest {
         assertTrue("the probe sent no ping", pings.get() >= 1)
         assertTrue("an answering phone was closed", live.get()!!.isActive)
         val afterProbe = pings.get()
-        // At the probe's 300 ms several more would come; restored, the next is a minute away.
+        // At the probe's 300 ms four more would come; restored, the next is a minute away. One
+        // sent as the values were put back may still be read after the count was taken.
         Thread.sleep(1_500)
-        assertEquals(afterProbe, pings.get())
+        assertTrue("pings went on after the probe", pings.get() - afterProbe <= 1)
         assertTrue(live.get()!!.isActive)
         assertEquals(60_000L, live.get()!!.pingIntervalMillis)
         assertEquals(20_000L, live.get()!!.timeoutMillis)

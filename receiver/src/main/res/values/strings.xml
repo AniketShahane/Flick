@@ -98,11 +98,12 @@
     <string name="idle_asking">Check your phone to connect</string>
     <string name="idle_wake_hint">Couldn\'t wake your phone. Check it\'s on this Wi-Fi and Flick\'s battery is set to Unrestricted.</string>
     <!-- The same hint when the TV can tell why. Each names the one thing that fixes it, on the
-         phone, since the TV can do nothing more itself. not_running: the phone's address answered
-         and nothing of Flick listens there. not_found: nothing answered at all on this network.
+         phone, since the TV can do nothing more itself. not_running: the phone's last address
+         answered and nothing of Flick listens there, which is also what a phone gone from this
+         Wi-Fi looks like once another device has its address, so it names both. not_found: nothing answered at all on this network.
          refused: the phone read this TV's proof and turned it away twice. no_link: the phone
          heard the TV and never connected. -->
-    <string name="idle_wake_hint_not_running">Flick isn\'t running on your phone. Open Flick on it once, and set Flick\'s battery to Unrestricted.</string>
+    <string name="idle_wake_hint_not_running">Flick isn\'t answering on your phone. Open Flick on it once, and check it\'s on this Wi-Fi.</string>
     <string name="idle_wake_hint_not_found">Couldn\'t find your phone on this Wi-Fi. Check it\'s on the same Wi-Fi as this TV.</string>
     <string name="idle_wake_hint_refused">Your phone no longer recognises this TV. Pair them again from Flick on your phone.</string>
     <string name="idle_wake_hint_no_link">Your phone heard this TV but didn\'t connect. Open Flick on your phone.</string>

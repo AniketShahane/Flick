@@ -403,7 +403,7 @@ class TvDoorbellTest {
         outcomes: List<KnockOutcome>,
         val paired: Set<String>,
         var linked: Set<String> = emptySet(),
-        val times: KnockTimes = KnockTimes(),
+        val times: KnockTimes = KnockTimes { test.testScheduler.currentTime },
         hosts: List<String> = paired.indices.map { "192.168.1.${20 + it}" },
         /** Empty: a round is never knocked again by itself, as the tests of one round expect. */
         val againGapsMs: List<Long> = emptyList(),
@@ -1468,11 +1468,13 @@ class TvDoorbellTest {
         h.start()
         advanceTimeBy(200)
         runCurrent()
+        // As LibraryServer reports a link: heard at its auth, then nothing for 100 s on an idle
+        // link whose pings the phone's Ktor answered, then its end.
         h.linked = setOf(keyId)
+        h.times.onHeard(keyId, testScheduler.currentTime)
         h.doorbell.onLinkChanged(true, lost = false)
         advanceTimeBy(100_000)
-        // The phone was heard to the end of its link.
-        h.times.onHeard(keyId, testScheduler.currentTime)
+        h.times.onLinkEnded(keyId, testScheduler.currentTime, peerClosed = false)
         h.linked = emptySet()
         h.doorbell.onLinkChanged(false, lost = true)
         // The knock for the lost link goes nowhere 5 s after it: both ends may still hold the link.
@@ -1483,6 +1485,31 @@ class TvDoorbellTest {
         // The next of the series is past the 45 s, and asks.
         advanceUntilIdle()
         assertEquals(5, h.calls.size)
+        assertEquals(listOf("192.168.1.20"), h.repairs)
+    }
+
+    @Test
+    fun aLinkFoundGoneAfterTheTvSleptIsRepairedAtItsFirstKnock() = runTest {
+        var sleptMs = 0L
+        val h = Harness(
+            this, listOf(KnockOutcome.ANSWERED), setOf(keyId), againGapsMs = listOf(45_000L), lostBudget = 1,
+            times = KnockTimes { testScheduler.currentTime - sleptMs },
+        )
+        h.start()
+        advanceTimeBy(200)
+        runCurrent()
+        h.linked = setOf(keyId)
+        h.times.onHeard(keyId, testScheduler.currentTime)
+        h.doorbell.onLinkChanged(true, lost = false)
+        // 100 s pass, 90 of them in deep sleep; the ping timeout ends the link on waking.
+        advanceTimeBy(100_000)
+        sleptMs = 90_000
+        h.times.onLinkEnded(keyId, testScheduler.currentTime, peerClosed = false)
+        h.linked = emptySet()
+        h.doorbell.onLinkChanged(false, lost = true)
+        advanceTimeBy(KnockPolicy.LOST_GAP_MS + 2_000)
+        runCurrent()
+        // Nothing crossed the link for 100 s: the direct link is long past its 32 s, so the repair runs now.
         assertEquals(listOf("192.168.1.20"), h.repairs)
     }
 

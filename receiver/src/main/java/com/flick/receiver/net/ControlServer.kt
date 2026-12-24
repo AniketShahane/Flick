@@ -699,6 +699,7 @@ class ControlServer(
                 // there. That is what makes DROPPED provable rather than assumed.
                 if (released) notifyControlLost(connection.generation, ControlLossReason.DROPPED, connection.keyId)
                 releaseDirectLink(peer, "control_close")
+                library?.onControlEnded(connection.keyId, SystemClock.elapsedRealtime())
             }
         } finally {
             resume.getAndSet(null)?.let(outstandingResumes::remove)
