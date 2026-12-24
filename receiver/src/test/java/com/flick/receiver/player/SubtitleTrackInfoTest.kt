@@ -251,6 +251,63 @@ class SubtitleTrackInfoTest {
         assertNull(subtitleTrackOverride(tracks, "nonsense"))
     }
 
+    // --- The attached subtitle -------------------------------------------------
+
+    @Test fun theAttachedSubtitleIsFoundUnderItsMergedId() {
+        val embedded = group(textFormat(language = "en").buildUpon().setId("0:3").build(), selected = true)
+        val attached = group(textFormat(language = "en").buildUpon().setId("1:$EXTERNAL_SUBTITLE_TRACK_ID").build())
+
+        val found = externalSubtitleTrack(Tracks(listOf(group(videoFormat()), embedded, attached)))
+
+        assertNotNull(found)
+        assertSame(attached.mediaTrackGroup, found!!.override.mediaTrackGroup)
+        assertEquals(listOf(0), found.override.trackIndices)
+        // The film's own default track won Media3's ranking: the case that needs an override.
+        assertFalse(found.selected)
+        assertTrue(found.supported)
+    }
+
+    @Test fun anAttachedSubtitleAlreadyChosenIsReportedSelected() {
+        val attached = group(
+            textFormat(language = "fr").buildUpon().setId("1:$EXTERNAL_SUBTITLE_TRACK_ID").build(),
+            selected = true,
+        )
+
+        assertTrue(externalSubtitleTrack(Tracks(listOf(attached)))!!.selected)
+    }
+
+    @Test fun anAttachedSubtitleTheRendererCannotDrawIsReportedUnsupported() {
+        val attached = group(
+            textFormat(language = "fr").buildUpon().setId("1:$EXTERNAL_SUBTITLE_TRACK_ID").build(),
+            supported = false,
+        )
+
+        assertFalse(externalSubtitleTrack(Tracks(listOf(attached)))!!.supported)
+    }
+
+    @Test fun noAttachedSubtitleIsFoundBeforeMedia3ListsIt() {
+        assertNull(externalSubtitleTrack(Tracks.EMPTY))
+        val embeddedOnly = group(textFormat(language = "en").buildUpon().setId("0:2").build(), selected = true)
+        assertNull(externalSubtitleTrack(Tracks(listOf(embeddedOnly))))
+    }
+
+    @Test fun onlyTheExactIdOrItsMergedFormCounts() {
+        assertTrue(isExternalSubtitleFormatId(EXTERNAL_SUBTITLE_TRACK_ID))
+        assertTrue(isExternalSubtitleFormatId("1:$EXTERNAL_SUBTITLE_TRACK_ID"))
+        assertTrue(isExternalSubtitleFormatId("12:$EXTERNAL_SUBTITLE_TRACK_ID"))
+        assertFalse(isExternalSubtitleFormatId(null))
+        assertFalse(isExternalSubtitleFormatId(""))
+        assertFalse(isExternalSubtitleFormatId("1:${EXTERNAL_SUBTITLE_TRACK_ID}-2"))
+        assertFalse(isExternalSubtitleFormatId("1:x$EXTERNAL_SUBTITLE_TRACK_ID"))
+        assertFalse(isExternalSubtitleFormatId("0:3"))
+    }
+
+    @Test fun aNonTextGroupCarryingTheIdIsIgnored() {
+        val video = group(videoFormat().buildUpon().setId("1:$EXTERNAL_SUBTITLE_TRACK_ID").build())
+
+        assertNull(externalSubtitleTrack(Tracks(listOf(video))))
+    }
+
     // --- Fixtures -------------------------------------------------------------
 
     /** Mirrors what Media3 publishes after parsing subtitles during extraction. */

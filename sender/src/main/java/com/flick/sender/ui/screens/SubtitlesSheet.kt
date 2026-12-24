@@ -530,6 +530,7 @@ private fun ColumnScope.OnlinePane(
     val linkRejected = stringResource(R.string.subs_error_link)
     val unavailable = stringResource(R.string.subs_error_unavailable)
     val notSaved = stringResource(R.string.subs_error_not_saved)
+    val unreadable = stringResource(R.string.subs_error_unreadable)
     val tooLarge = stringResource(R.string.subs_too_large)
 
     // No key at all — the state of this build until OpenSubtitles approves Flick's own
@@ -797,6 +798,7 @@ private fun ColumnScope.OnlinePane(
                                 SubtitleFetchOutcome.LinkRejected -> error = linkRejected
                                 SubtitleFetchOutcome.TooLarge -> error = tooLarge
                                 SubtitleFetchOutcome.NotSaved -> error = notSaved
+                                SubtitleFetchOutcome.Unreadable -> error = unreadable
                                 SubtitleFetchOutcome.Unavailable -> error = unavailable
                             }
                         }

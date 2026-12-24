@@ -39,6 +39,24 @@ class SubtitleReloadWatchdogTest {
         assertFalse(watchdog.consumeDeadline(token, MEDIA_A))
     }
 
+    @Test fun aLoadedSubtitleIsReportedSoASlowFilmCannotBlameIt() {
+        val watchdog = SubtitleReloadWatchdog()
+        val token = 1L
+        watchdog.arm(token, MEDIA_A, alreadyReloading = true)
+
+        assertFalse(watchdog.subtitleLoaded(token, MEDIA_A))
+        // The text arrives while the film is still refilling: not healthy, but the file is.
+        assertFalse(watchdog.onSubtitleLoaded(token, MEDIA_A))
+        assertFalse(watchdog.onPlaybackState(token, MEDIA_A, ready = false))
+        assertTrue(watchdog.subtitleLoaded(token, MEDIA_A))
+        assertFalse(watchdog.filmHealthyWithoutSubtitle(token, MEDIA_A))
+        // Only the attempt that loaded it answers.
+        assertFalse(watchdog.subtitleLoaded(token, MEDIA_B))
+        assertFalse(watchdog.subtitleLoaded(token + 1, MEDIA_A))
+        assertTrue(watchdog.consumeDeadline(token, MEDIA_A))
+        assertFalse(watchdog.subtitleLoaded(token, MEDIA_A))
+    }
+
     @Test fun aStaleReadyAndFrameCannotCompleteBeforeTheReloadActuallyStarts() {
         val watchdog = SubtitleReloadWatchdog()
         val token = 1L

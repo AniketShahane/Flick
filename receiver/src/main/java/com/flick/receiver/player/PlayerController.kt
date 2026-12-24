@@ -290,6 +290,15 @@ class PlayerController(context: Context) : SessionPlayer {
     /** Media id of the current session, so a rebuilt item keeps its first-frame identity. */
     private var currentMediaId: String? = null
 
+    /**
+     * The attached subtitle still has to be selected over the film's own text tracks.
+     * Cleared the first time Media3 lists it, and by any choice made on the TV's panel.
+     */
+    private var externalSubtitleSelectionPending = false
+
+    /** Whether the drawn text track is the attached one; every parsed track shares one MIME. */
+    private var subtitleSelectedExternal = false
+
     private val subtitleFailureState = ExternalSubtitleFailureState()
 
     /** One-shot deadline for an Active cast's in-place external-subtitle attach/swap. */
@@ -718,20 +727,26 @@ class PlayerController(context: Context) : SessionPlayer {
             reportSilentAudio(tracks)
             reconcileAudioTracks(tracks)
             readAutoVideoRotation(tracks)
+            selectExternalSubtitleIfPending(tracks)
             var selected = false
             var selectedMimeType: String? = null
+            var selectedExternal = false
             for (group in tracks.groups) {
                 if (group.type != C.TRACK_TYPE_TEXT) continue
                 for (index in 0 until group.length) {
                     if (!group.isTrackSelected(index)) continue
                     selected = true
-                    selectedMimeType = group.getTrackFormat(index).sampleMimeType
+                    val format = group.getTrackFormat(index)
+                    selectedMimeType = format.sampleMimeType
+                    selectedExternal = isExternalSubtitleFormatId(format.id)
                     break
                 }
                 if (selected) break
             }
             val selectionChanged = selected != instrumentation.subtitleTrackSelected ||
-                selectedMimeType != instrumentation.subtitleTrackMimeType
+                selectedMimeType != instrumentation.subtitleTrackMimeType ||
+                selectedExternal != subtitleSelectedExternal
+            subtitleSelectedExternal = selectedExternal
             instrumentation.subtitleTrackSelected = selected
             instrumentation.subtitleTrackMimeType = selectedMimeType
             if (selectionChanged) instrumentation.subtitleCueKind = SubtitleCueKind.NONE
@@ -739,7 +754,8 @@ class PlayerController(context: Context) : SessionPlayer {
             if (selectionChanged) {
                 FlickLog.i(
                     "subtitle",
-                    "selected=$selected mime=${selectedMimeType ?: if (selected) "unknown" else "none"}",
+                    "selected=$selected mime=${selectedMimeType ?: if (selected) "unknown" else "none"} " +
+                        "external=$selectedExternal",
                 )
             }
         }
@@ -808,6 +824,31 @@ class PlayerController(context: Context) : SessionPlayer {
     }
 
     /**
+     * Media3 does not know the attached subtitle is the one the viewer asked for. It ranks
+     * it against the film's own text tracks like any other DEFAULT track, and loses on a
+     * tie by container order: Matroska's FlagDefault is 1 unless written otherwise, and a
+     * FORCED or captioning-language track outranks it outright. A text source that is not
+     * selected is never loaded, so the reload deadline then dropped a perfectly good file
+     * as one that "wouldn't load". Selecting it explicitly, once per attach, removes that.
+     */
+    private fun selectExternalSubtitleIfPending(tracks: Tracks) {
+        if (!externalSubtitleSelectionPending || currentSubtitle == null) return
+        val exo = player ?: return
+        val external = externalSubtitleTrack(tracks) ?: return
+        externalSubtitleSelectionPending = false
+        if (!external.supported) {
+            FlickLog.w("subtitle", "external track unsupported by the text renderer")
+            return
+        }
+        if (external.selected) return
+        FlickLog.i("subtitle", "external track selected over the film's own")
+        exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            .setOverrideForType(external.override)
+            .build()
+    }
+
+    /**
      * Once playback is running Media3 already disables a text renderer whose
      * stream errored and keeps the video going. It does not do that while the
      * video period is still preparing: there the merged subtitle source's fatal
@@ -834,6 +875,7 @@ class PlayerController(context: Context) : SessionPlayer {
         subtitleFailureState.recordRollback()
         subtitleDropped = true
         currentSubtitle = null
+        externalSubtitleSelectionPending = false
         val resumePositionMs = (dragMs ?: exo.currentPosition).coerceAtLeast(0L).takeIf { it > 0L }
             ?: savedPositionMs.coerceAtLeast(0L)
         val resumePlayWhenReady = exo.playWhenReady
@@ -898,8 +940,20 @@ class PlayerController(context: Context) : SessionPlayer {
             }
             pendingSubtitleReloadDeadline = null
             pendingSubtitleReloadAttemptToken = null
+            val subtitleLoaded = subtitleReloadWatchdog.subtitleLoaded(attemptToken, currentMediaId)
             if (!subtitleReloadWatchdog.consumeDeadline(attemptToken, currentMediaId)) return@Runnable
-            dropExternalSubtitle("external reload did not resume within ${waitedMs}ms")
+            // A loaded subtitle is a good file. What is late is the film, and a rollback would
+            // only re-prepare it again under a notice blaming the subtitle; the film keeps the
+            // ordinary recovery it has without one.
+            if (subtitleLoaded) {
+                FlickLog.w("subtitle", "external reload not resumed within ${waitedMs}ms; subtitle loaded, kept")
+                return@Runnable
+            }
+            val external = externalSubtitleTrack(exo.currentTracks)
+            dropExternalSubtitle(
+                "external reload did not resume within ${waitedMs}ms " +
+                    "listed=${external != null} selected=${external?.selected == true}",
+            )
         }
         pendingSubtitleReloadDeadline = deadline
         recoveryHandler.postDelayed(deadline, SUBTITLE_RELOAD_DEADLINE_MS)
@@ -1758,6 +1812,9 @@ class PlayerController(context: Context) : SessionPlayer {
         previous.removeAnalyticsListener(analyticsListener)
         previous.release()
 
+        // A fresh player starts from default track parameters, which is where the attached
+        // subtitle loses to the film's own tracks.
+        externalSubtitleSelectionPending = currentSubtitle != null
         fresh.setMediaItem(mediaItemFor(url, currentMediaId, currentSubtitle))
         if (resumeMs > 0L) fresh.seekTo(resumeMs)
         fresh.prepare()
@@ -2233,6 +2290,7 @@ class PlayerController(context: Context) : SessionPlayer {
             builder.setSubtitleConfigurations(
                 listOf(
                     MediaItem.SubtitleConfiguration.Builder(Uri.parse(subtitle.url))
+                        .setId(EXTERNAL_SUBTITLE_TRACK_ID)
                         .setMimeType(sideloadedSubtitleMimeType(subtitle.label))
                         .setLanguage(subtitle.language)
                         .setLabel(subtitle.label)
@@ -2247,6 +2305,7 @@ class PlayerController(context: Context) : SessionPlayer {
     private fun resetSubtitleState(subtitle: ExternalSubtitle?, mediaId: String?) {
         currentSubtitle = subtitle
         currentMediaId = mediaId
+        externalSubtitleSelectionPending = subtitle != null
         subtitleFailureState.reset()
         // A reload is the viewer asking again, so the drop this is about is no longer
         // the current state of the film — the rollback is one-shot per attempt.
@@ -2295,6 +2354,7 @@ class PlayerController(context: Context) : SessionPlayer {
         val exo = createPlayer()
         player = exo
         bindMediaSession(exo)
+        externalSubtitleSelectionPending = currentSubtitle != null
         exo.setMediaItem(mediaItemFor(url, mediaId = null, subtitle = currentSubtitle))
         exo.prepare()
         if (savedPositionMs > 0L) exo.seekTo(savedPositionMs)
@@ -2920,17 +2980,38 @@ class PlayerController(context: Context) : SessionPlayer {
         val exo = player ?: return
         val builder = exo.trackSelectionParameters.buildUpon()
         if (id == null) {
+            viewerChoseSubtitle(choseAttached = false)
             exo.trackSelectionParameters = builder
                 .clearOverridesOfType(C.TRACK_TYPE_TEXT)
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                 .build()
             return
         }
+        // A tap resolved against a listing that has since moved on is no choice at all, so
+        // it must not cancel the attached subtitle's own selection either.
         val selection: TrackSelectionOverride = subtitleTrackOverride(exo.currentTracks, id) ?: return
+        viewerChoseSubtitle(
+            choseAttached = isExternalSubtitleFormatId(
+                selection.mediaTrackGroup.getFormat(selection.trackIndices.first()).id,
+            ),
+        )
         exo.trackSelectionParameters = builder
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
             .setOverrideForType(selection)
             .build()
+    }
+
+    /**
+     * The viewer's own pick on the panel outranks the automatic one. Picking Off or another
+     * track also means the attached subtitle will never load, so a reload deadline still
+     * waiting on it would drop it under a notice that blames a file nobody is showing.
+     */
+    private fun viewerChoseSubtitle(choseAttached: Boolean) {
+        externalSubtitleSelectionPending = false
+        if (!choseAttached && pendingSubtitleReloadDeadline != null) {
+            FlickLog.i("subtitle", "viewer chose another text track; reload deadline stood down")
+            cancelSubtitleReloadDeadline()
+        }
     }
 
     /** Whether a media session is currently loaded (drives idle-vs-playing UI). */

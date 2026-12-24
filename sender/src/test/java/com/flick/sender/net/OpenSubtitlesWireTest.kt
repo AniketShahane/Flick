@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.json.JSONObject
 import org.junit.Test
 
 /**
@@ -546,5 +547,12 @@ class OpenSubtitlesWireTest {
             listOf("episode_number" to "12", "season_number" to "3"),
             OpenSubtitlesWire.canonicalQuery(listOf("season_number" to 3, "episode_number" to 12)),
         )
+    }
+
+    @Test fun aDownloadAsksForSubRipSoTheTvGetsAFormatItParses() {
+        val body = JSONObject(OpenSubtitlesWire.downloadBody(12345L))
+        assertEquals(12345L, body.getLong("file_id"))
+        assertEquals("srt", body.getString("sub_format"))
+        assertEquals(2, body.length())
     }
 }

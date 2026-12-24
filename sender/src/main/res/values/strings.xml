@@ -763,6 +763,9 @@
     <!-- Split from the line above, which names OpenSubtitles for a failure that happened
          on this phone AFTER the download had already come out of the shared allowance. -->
     <string name="subs_error_not_saved">It downloaded, but this phone had nowhere to put it — storage may be full. That download still came out of today\'s shared allowance.</string>
+    <!-- The file arrived and is not a format the TV parses; like the line above, that
+         download still came out of today's shared allowance. -->
+    <string name="subs_error_unreadable">That download isn\'t a subtitle your TV can show. Try another result.</string>
 
     <!-- Subtitles sheet · accessibility. -->
     <string name="a11y_subs_attach">Attach %1$s</string>
