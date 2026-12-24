@@ -337,6 +337,15 @@
     <string name="settings_tv_library_summary">Browse and play this phone\'s videos from the TV.</string>
     <!-- Shown only on Samsung phones: "Never sleeping apps" is Samsung's own list, apart from
          Android's battery optimisation, and Android cannot report whether Flick is on it. -->
+    <!-- Settings › Your TV: whether the TV can wake this phone, or the one thing stopping it. -->
+    <string name="settings_tv_wake_title">TV wake-up</string>
+    <string name="settings_tv_wake_ready">Your TV can wake this phone.</string>
+    <string name="settings_tv_wake_library_off">Your TV can\'t wake this phone while Library on TV is off. Tap to turn it on.</string>
+    <string name="settings_tv_wake_no_tv">Pair a TV first, then it can wake this phone.</string>
+    <string name="settings_tv_wake_media">Your TV can\'t wake this phone until Flick can see your videos. Tap to allow it.</string>
+    <string name="settings_tv_wake_battery">Android can stop Flick to save battery. Tap, find Flick and choose Don\'t optimise.</string>
+    <string name="settings_tv_wake_restricted">Android is restricting Flick in the background. Tap, open Battery and choose Unrestricted.</string>
+    <string name="settings_tv_wake_stopped">You pressed Stop on the TV notification. Tap to turn TV wake-up back on.</string>
     <string name="settings_tv_library_samsung">On Samsung, also add Flick to Never sleeping apps so your TV can wake it.</string>
     <string name="settings_tv_connect_title">When your TV opens Flick</string>
     <string name="settings_tv_connect_ask">Ask me first</string>
