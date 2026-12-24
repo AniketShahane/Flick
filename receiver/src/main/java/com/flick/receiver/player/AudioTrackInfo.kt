@@ -94,7 +94,11 @@ internal fun audioTrackOverride(tracks: Tracks, index: Int): TrackSelectionOverr
  * [current] with the audio track at [override] forced on, and [language]
  * preferred, so a player rebuilt from these parameters — or a reload whose
  * groups no longer equal the override's — still opens on the right language
- * before the override is re-applied. `und` and blanks prefer nothing.
+ * before the override is re-applied.
+ *
+ * A track with no usable language (`und`, blank) clears the preference rather than
+ * leaving the previous pick's: a stale `hi` would open a rebuilt player on Hindi and
+ * the re-application would then switch it back — an audible blip.
  */
 internal fun audioTrackParameters(
     current: TrackSelectionParameters,
@@ -103,7 +107,10 @@ internal fun audioTrackParameters(
 ): TrackSelectionParameters = current.buildUpon()
     .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
     .setOverrideForType(override)
-    .apply { preferredAudioLanguage(language)?.let { setPreferredAudioLanguages(it) } }
+    .apply {
+        val preferred = preferredAudioLanguage(language)
+        if (preferred != null) setPreferredAudioLanguages(preferred) else setPreferredAudioLanguages()
+    }
     .build()
 
 /** [current] with no trace of a viewer's audio choice: Media3 picks the film's own default. */

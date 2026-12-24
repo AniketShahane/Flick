@@ -407,10 +407,13 @@ class PlayerController(context: Context) : SessionPlayer {
         private set
 
     /**
-     * The viewer's audio pick for the running cast. Outlives every player this class
-     * builds — a background/foreground rebuild, the decoded-audio rebuild, a reload —
-     * because it is the cast's, not the instance's; the session clears it when the cast
-     * ends or a new one is adopted. See [reconcileAudioTracks].
+     * The viewer's audio pick for the running cast. Outlives the players this class
+     * builds WITHIN a cast — the decoded-audio rebuild, a recovery re-prepare, an
+     * in-place reload — because it is the cast's, not the instance's; the session clears
+     * it when the cast ends or a new one is adopted. Backgrounding the TV is a cast end
+     * (`forceLocalTeardown` stops this controller, which clears it): the phone's reattach
+     * restarts the film and re-sends its `setAudioTrack` (`reassertAudioTrack`), which is
+     * what puts the choice back. See [reconcileAudioTracks].
      */
     private var audioChoice: AudioTrackChoice? = null
     private var audioTracksListener: ((String, List<AudioTrackInfo>) -> Unit)? = null

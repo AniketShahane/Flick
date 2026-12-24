@@ -141,6 +141,26 @@ class AudioTrackInfoTest {
         assertEquals(emptyList<String>(), audioTrackParameters(base, TrackSelectionOverride(group, 0), " ").preferredAudioLanguages)
     }
 
+    /**
+     * Hindi first, then a track with no language: the Hindi preference must go with the
+     * Hindi pick, or a rebuilt player opens on Hindi and the re-application blips back.
+     */
+    @Test fun aPickWithNoLanguageClearsThePreviousPicksPreference() {
+        val hindi = TrackGroup("1", audio("hi", MimeTypes.AUDIO_AAC, 2))
+        val unnamed = TrackGroup("2", audio(null, MimeTypes.AUDIO_AAC, 2))
+        val first = audioTrackParameters(TrackSelectionParameters.DEFAULT, TrackSelectionOverride(hindi, 0), "hi")
+        assertEquals(listOf("hi"), first.preferredAudioLanguages)
+
+        for (language in listOf(null, "und", "")) {
+            val second = audioTrackParameters(first, TrackSelectionOverride(unnamed, 0), language)
+            assertEquals("language=$language", emptyList<String>(), second.preferredAudioLanguages)
+            assertEquals(TrackSelectionOverride(unnamed, 0), second.overrides[unnamed])
+        }
+        // A pick with a language still replaces the previous one outright.
+        val english = audioTrackParameters(first, TrackSelectionOverride(unnamed, 0), "en")
+        assertEquals(listOf("en"), english.preferredAudioLanguages)
+    }
+
     /** The end of a cast takes the override AND the language with it, and nothing else. */
     @Test fun clearingRemovesTheAudioOverrideAndLanguageButNotATextOverride() {
         val audio = TrackGroup("1", audio("hi", MimeTypes.AUDIO_AAC, 2))
