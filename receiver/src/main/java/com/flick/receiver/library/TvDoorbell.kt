@@ -489,9 +489,10 @@ object KnockPolicy {
 
     /**
      * How long after `knockOk` the screen keeps saying it is waking the phone. The phone's dial
-     * can take a liveness ping, one 6-s connect timeout, a second's pause, a second dial and
-     * then the `/library` handshake (library-channel §13.3); a phone woken from deep sleep
-     * adds its own seconds to each.
+     * can take a liveness ping, a dial (3 s to connect, then up to 6 s with the TV answering), a
+     * short pause after a direct-link release, a second dial and then the `/library` handshake
+     * (library-channel §13.3); a phone woken from deep sleep adds its own seconds to each. An
+     * older phone dials with 6-s connect timeouts and a 1-s pause, which this also covers.
      */
     const val CONNECTING_GRACE_MS = 30_000L
 
