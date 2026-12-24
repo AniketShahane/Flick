@@ -48,6 +48,9 @@ class LibraryServer(
 
         /** The check [verifyQuiet] runs: cancelled when the socket ends, so it never holds the handler. */
         @Volatile var probe: Job? = null
+
+        /** A check is out and has not seen the phone answer: a socket lost now was not heard to its end. */
+        @Volatile var unverified = false
     }
 
     private val live: MutableSet<Live> = ConcurrentHashMap.newKeySet()
@@ -114,11 +117,13 @@ class LibraryServer(
             val quietFor = now - link.heardAtMs
             if (quietFor < quietMs || !link.probing.compareAndSet(false, true)) return@forEach
             checked++
+            link.unverified = true
             link.probe = link.session.launch {
                 var alive = false
                 try {
                     alive = link.session.verifyByPing(VERIFY_PING_INTERVAL_MS, VERIFY_PING_TIMEOUT_MS, PING_INTERVAL_MS, PING_TIMEOUT_MS) &&
                         link in live
+                    if (alive) link.unverified = false
                 } finally {
                     link.probing.set(false)
                     journal("library_verify", listOf("quiet_s" to quietFor / 1_000, "alive" to alive))
@@ -309,7 +314,9 @@ class LibraryServer(
             live.remove(self)
             self.probe?.cancel()
             // An end that is not lost was a close over a working socket, so the phone was heard; CONTROL_LOST is the phone's own close.
-            knockTimes?.onLinkEnded(proven.keyId, clock(), peerClosed = !end.lost || end == LibraryClose.CONTROL_LOST)
+            knockTimes?.onLinkEnded(
+                proven.keyId, clock(), peerClosed = !end.lost || end == LibraryClose.CONTROL_LOST, unanswered = self.unverified,
+            )
             hub.onClosed(link, end.lost)
             link.markClosing()
             writer.cancel()

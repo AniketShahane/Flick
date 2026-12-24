@@ -116,9 +116,14 @@ class TvDoorbellSearchTest {
     }
 
     @Test
-    fun onlyAConnectingAnswerCountsFromAnUnprovenHost() {
-        assertTrue(KnockPolicy.unprovenCounts(KnockOutcome.ANSWERED))
-        KnockOutcome.entries.filter { it != KnockOutcome.ANSWERED }.forEach { assertFalse(it.name, KnockPolicy.unprovenCounts(it)) }
+    fun anyReplyEndsASearchButOnlyConnectingOrAskingIsRemembered() {
+        val replies = setOf(KnockOutcome.ANSWERED, KnockOutcome.ASKED, KnockOutcome.DECLINED)
+        KnockOutcome.entries.forEach { assertEquals(it.name, it in replies, KnockPolicy.unprovenCounts(it)) }
+        KnockOutcome.entries.forEach {
+            assertEquals(it.name, it == KnockOutcome.ANSWERED || it == KnockOutcome.ASKED, KnockPolicy.unprovenFinds(it))
+        }
+        val greets = replies + KnockOutcome.SILENT + KnockOutcome.NOT_STARTED
+        KnockOutcome.entries.forEach { assertEquals(it.name, it in greets, KnockPolicy.greeted(it)) }
     }
 
     @Test
@@ -159,6 +164,10 @@ class TvDoorbellSearchTest {
     fun theScreenIsPatientOnlyWhileKnocksAreToComeAndForThirtyFiveSeconds() {
         assertTrue(KnockPolicy.patient(true, 0, KnockPolicy.PATIENCE_MS - 1))
         assertFalse(KnockPolicy.patient(true, 0, KnockPolicy.PATIENCE_MS))
+        // Past it, still patient until a second round of the series has ended.
+        assertTrue(KnockPolicy.patient(true, 0, KnockPolicy.PATIENCE_MS, roundsDone = 1))
+        assertFalse(KnockPolicy.patient(true, 0, KnockPolicy.PATIENCE_MS, roundsDone = 2))
+        assertFalse(KnockPolicy.patient(false, 0, KnockPolicy.PATIENCE_MS, roundsDone = 0))
         assertFalse(KnockPolicy.patient(false, 0, 1))
         assertFalse(KnockPolicy.patient(true, null, 1))
         assertEquals(DoorbellFace.WAKING, KnockPolicy.face(0, false, false, false, true, hinted = true, patient = true))
@@ -191,6 +200,32 @@ class TvDoorbellSearchTest {
         assertEquals(KnockReason.GENERIC, KnockPolicy.reason(listOf(KnockDetail.PROOF_CLOSED), true, 1))
         assertEquals(KnockReason.REFUSED, KnockPolicy.reason(listOf(KnockDetail.PROOF_CLOSED), true, 2))
         assertEquals(KnockReason.GENERIC, KnockPolicy.reason(listOf(KnockDetail.PROOF_CLOSED_LATE), true, 0))
+    }
+
+    @Test
+    fun aCloseIsAProofTurnedAwayOnlyIfItCameSoonAfterBothTheProofAndTheConnect() {
+        assertTrue(KnockPolicy.proofTurnedAway(0, 0))
+        assertTrue(KnockPolicy.proofTurnedAway(999, 1_799))
+        assertFalse(KnockPolicy.proofTurnedAway(1_000, 1_000))
+        // An older phone's own 2-s drop, with a slow hello, lands soon after the proof.
+        assertFalse(KnockPolicy.proofTurnedAway(400, 1_800))
+        assertFalse(KnockPolicy.proofTurnedAway(400, 2_000))
+    }
+
+    @Test
+    fun aLinkAPingCheckFoundDeadKeepsWhenThePhoneWasLastHeard() {
+        // A TV that stayed awake through standby: its clocks agree, and only the check tells.
+        val awake = KnockTimes { 90_000L }
+        awake.onHeard(keyId, 0)
+        awake.onLinkEnded(keyId, 90_000, peerClosed = false, unanswered = true)
+        assertEquals(0L, awake.heardAt(keyId))
+        // A close from the phone during the check is the phone heard.
+        awake.onLinkEnded(keyId, 95_000, peerClosed = true, unanswered = true)
+        assertEquals(95_000L, awake.heardAt(keyId))
+        // With nothing known before, the end is all there is.
+        val fresh = KnockTimes()
+        fresh.onLinkEnded(keyId, 7, peerClosed = false, unanswered = true)
+        assertEquals(7L, fresh.heardAt(keyId))
     }
 
     @Test
@@ -359,11 +394,15 @@ class TvDoorbellSearchTest {
         val loopback = InetAddress.getLoopbackAddress()
         // A close at once turns the proof away; one a second and more later is a deadline or a fault.
         listOf(
-            0L to KnockDetail.PROOF_CLOSED, 1_500L to KnockDetail.PROOF_CLOSED_LATE, 3_800L to KnockDetail.PROOF_TIMEOUT,
-        ).forEach { (holdMs, expected) ->
+            Triple(0L, 0L, KnockDetail.PROOF_CLOSED), Triple(0L, 1_500L, KnockDetail.PROOF_CLOSED_LATE),
+            Triple(0L, 3_800L, KnockDetail.PROOF_TIMEOUT),
+            // An older phone dropping the knock 2 s after accepting it, its hello slow.
+            Triple(1_900L, 0L, KnockDetail.PROOF_CLOSED_LATE),
+        ).forEach { (helloAfterMs, holdMs, expected) ->
             ServerSocket(0, 1, loopback).use { server ->
                 val phone = kotlin.concurrent.thread {
                     server.accept().use { s ->
+                        Thread.sleep(helloAfterMs)
                         s.getOutputStream().write("{\"t\":\"knockHello\",\"v\":1,\"phoneNonce\":\"$phoneNonce\"}\n".toByteArray())
                         BufferedReader(InputStreamReader(s.getInputStream())).readLine()
                         Thread.sleep(holdMs)
@@ -540,28 +579,150 @@ class TvDoorbellSearchTest {
     }
 
     @Test
-    fun aSearchedHostThatAsksOrDeclinesIsNotAFindAndHoldsNothingOff() = runTest {
-        listOf(KnockOutcome.ASKED, KnockOutcome.DECLINED).forEach { reply ->
-            val lan = Lan(this, setOf(keyId), mapOf(keyId to KnockAddress("10.0.0.20", 47_670)), prefix = 24) { host, _ ->
-                if (host == "10.0.0.21") KnockResult(reply) else refused
-            }
-            lan.start()
-            advanceTimeBy(30_000)
-            runCurrent()
-            val search = lan.lines("knock_search").single()
-            assertTrue(search, search.contains("found=false"))
-            // Every pair was still knocked: the reply stopped nothing.
-            assertTrue(search, search.contains("tried=${2 * 252}"))
-            val round = lan.lines("knock_round").single()
-            assertTrue(round, round.contains("outcome=unreachable"))
-            assertNull(lan.times.foundAt(keyId, lan.book.snapshot()[keyId]!!.proven))
-            // Not held off: a key round runs and knocks again.
-            lan.attempts.clear()
-            lan.doorbell.onIdleKey()
-            runCurrent()
-            assertEquals("10.0.0.20", lan.attempts.firstOrNull()?.second)
-            lan.doorbell.onStopped()
+    fun aSearchedHostThatAsksIsAFindAndHoldsRoundsOffOnlyForTheAskWindow() = runTest {
+        val lan = Lan(this, setOf(keyId), mapOf(keyId to KnockAddress("10.0.0.20", 47_670)), prefix = 24) { host, _ ->
+            if (host == "10.0.0.21") KnockResult(KnockOutcome.ASKED) else refused
         }
+        lan.start()
+        advanceTimeBy(20_000)
+        runCurrent()
+        val search = lan.lines("knock_search").single()
+        assertTrue(search, search.contains("found=true host_changed=true"))
+        // The search stopped at the reply.
+        val askedAt = lan.attempts.first { it.second == "10.0.0.21" }.first
+        assertTrue(lan.attempts.all { it.first <= askedAt + 100 })
+        assertTrue(lan.lines("knock_round").single().contains("outcome=asked"))
+        assertEquals(DoorbellFace.ASKING, lan.doorbell.face.value)
+        assertEquals(KnockAddress("10.0.0.21", 47_670), lan.times.foundAt(keyId, lan.book.snapshot()[keyId]!!.proven))
+        // The phone shows its prompt: no hint at 35 s, and nothing knocked again meanwhile.
+        advanceTimeBy(KnockPolicy.PATIENCE_MS)
+        runCurrent()
+        assertEquals(DoorbellFace.ASKING, lan.doorbell.face.value)
+        assertTrue(lan.lines("knock_face").isEmpty())
+        // A rebind waits out the window, and no longer.
+        lan.doorbell.onServer(bound = true, rebound = true)
+        runCurrent()
+        assertEquals(1, lan.lines("knock_round").size)
+        advanceTimeBy(KnockPolicy.ASK_WINDOW_MS - KnockPolicy.PATIENCE_MS)
+        runCurrent()
+        assertEquals(2, lan.lines("knock_round").size)
+        assertTrue(lan.lines("knock_round").last().contains("trigger=rebind"))
+        lan.doorbell.onStopped()
+    }
+
+    @Test
+    fun aSearchedHostThatDeclinesEndsTheSearchQuietlyButNeverSwitchesTheStartsOff() = runTest {
+        val lan = Lan(
+            this, setOf(keyId), mapOf(keyId to KnockAddress("10.0.0.20", 47_670)), prefix = 24,
+            againGapsMs = listOf(10_000L), tailGapMs = KnockPolicy.TAIL_GAP_MS,
+        ) { host, _ -> if (host == "10.0.0.21") KnockResult(KnockOutcome.DECLINED) else refused }
+        lan.start()
+        advanceTimeBy(5 * 60_000L)
+        runCurrent()
+        val search = lan.lines("knock_search").single()
+        assertTrue(search, search.contains("found=true"))
+        // Heard: no hint, no knock made again, no tail, and the host is not remembered.
+        assertEquals(1, lan.lines("knock_round").size)
+        assertTrue(lan.lines("knock_round").single().contains("outcome=declined"))
+        assertEquals(DoorbellFace.QUIET, lan.doorbell.face.value)
+        assertTrue(lan.lines("knock_face").isEmpty())
+        assertNull(lan.times.foundAt(keyId, lan.book.snapshot()[keyId]!!.proven))
+        // Not the period's answer: a rebind still knocks.
+        lan.doorbell.onServer(bound = true, rebound = true)
+        advanceTimeBy(20_000)
+        runCurrent()
+        assertEquals(2, lan.lines("knock_round").size)
+        assertTrue(lan.lines("knock_round").last().contains("trigger=rebind"))
+        lan.doorbell.onStopped()
+    }
+
+    @Test
+    fun aPhoneThatWakesDuringTheSearchIsStillFoundAtItsStoredAddress() = runTest {
+        val lan = Lan(this, setOf(keyId), mapOf(keyId to KnockAddress("10.0.0.20", 47_670)), prefix = 24) { host, port ->
+            if (host == "10.0.0.20" && port == 47_670 && testScheduler.currentTime >= 12_000) answered else null
+        }
+        lan.start()
+        advanceTimeBy(25_000)
+        runCurrent()
+        val search = lan.lines("knock_search").single()
+        assertTrue(search, search.contains("found=true host_changed=false"))
+        assertTrue(lan.lines("knock_round").single().contains("outcome=answered"))
+        // Knocked last, once nothing had connected to it this round.
+        val storedInSearch = lan.attempts.filter { it.second == "10.0.0.20" && it.third == 47_670 }
+        assertEquals(3, storedInSearch.size)
+        assertTrue(storedInSearch.last().first >= 12_000)
+        // Its own, proven address: nothing to remember as found.
+        assertNull(lan.times.foundAt(keyId, lan.book.snapshot()[keyId]!!.proven))
+        lan.doorbell.onStopped()
+    }
+
+    @Test
+    fun aLaterPhoneOfTheRoundKnocksOnlyTheHostsThatGreetedItsFirstSearch() = runTest {
+        val other = "VVVVVVVVVVVVVVVVVVVVVQ"
+        val lan = Lan(
+            this, setOf(keyId, other),
+            linkedMapOf(other to KnockAddress("10.0.0.21", 47_670), keyId to KnockAddress("10.0.0.20", 47_670)), prefix = 24,
+        ) { host, port ->
+            when {
+                host == "10.0.0.40" && port != 47_670 -> refused
+                // A listener that greets and turns the proof away.
+                host == "10.0.0.40" -> KnockResult(KnockOutcome.SILENT, KnockDetail.PROOF_CLOSED)
+                host == "10.0.0.20" || host == "10.0.0.21" -> refused
+                else -> null
+            }
+        }
+        lan.start()
+        advanceUntilIdle()
+        val searches = lan.lines("knock_search")
+        assertEquals(2, searches.size)
+        assertTrue(searches[0], searches[0].contains("greeted_only=false"))
+        assertTrue(searches[1], searches[1].contains("hosts=1 tried=1 open=1"))
+        assertTrue(searches[1], searches[1].contains("greeted_only=true"))
+        // The greeted host was knocked again only past the phone's gate.
+        val atForty = lan.attempts.filter { it.second == "10.0.0.40" }.map { it.first }
+        assertTrue(atForty.toString(), atForty.size >= 2 && atForty.last() - atForty.first() >= KnockPolicy.ADMISSION_GAP_MS)
+        assertEquals(1, lan.lines("knock_round").size)
+    }
+
+    @Test
+    fun aSearchLeftUnfinishedIsNotCountedAsMade() = runTest {
+        val lan = Lan(this, setOf(keyId), mapOf(keyId to KnockAddress("10.0.0.20", 47_670)), prefix = 24) { host, _ ->
+            if (host == "10.0.0.20") refused else null
+        }
+        lan.start()
+        advanceTimeBy(4_000)
+        runCurrent()
+        assertTrue(lan.attempts.any { it.second != "10.0.0.20" })
+        assertNull(lan.times.searchedAt(keyId))
+        lan.doorbell.onStopped()
+        assertNull(lan.times.searchedAt(keyId))
+        assertTrue(lan.lines("knock_search").isEmpty())
+        // The next start searches again.
+        advanceTimeBy(1_000)
+        lan.start()
+        advanceUntilIdle()
+        assertEquals(1, lan.lines("knock_search").size)
+        assertTrue(lan.times.searchedAt(keyId)!! > 5_000)
+    }
+
+    @Test
+    fun aSlowFirstRoundStaysWakingUntilTheKnockMadeAgainHasEnded() = runTest {
+        val lan = Lan(
+            this, setOf(keyId), mapOf(keyId to KnockAddress("10.0.0.20", 47_670)), againGapsMs = listOf(20_000L, 20_000L),
+        ) { _, _ -> null }
+        lan.start()
+        advanceTimeBy(KnockPolicy.PATIENCE_MS + 1_000)
+        runCurrent()
+        // Past 35 s, the first round over, and the retry after it not yet back.
+        assertEquals(1, lan.lines("knock_round").size)
+        assertEquals(DoorbellFace.WAKING, lan.doorbell.face.value)
+        assertTrue(lan.lines("knock_face").isEmpty())
+        advanceTimeBy(25_000)
+        runCurrent()
+        assertEquals(2, lan.lines("knock_round").size)
+        assertEquals(DoorbellFace.UNANSWERED, lan.doorbell.face.value)
+        assertEquals(KnockReason.NOT_FOUND, lan.doorbell.unansweredReason.value)
+        lan.doorbell.onStopped()
     }
 
     @Test
