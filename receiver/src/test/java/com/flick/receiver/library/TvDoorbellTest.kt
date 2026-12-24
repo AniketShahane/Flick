@@ -403,11 +403,13 @@ class TvDoorbellTest {
         outcomes: List<KnockOutcome>,
         val paired: Set<String>,
         var linked: Set<String> = emptySet(),
-        val times: KnockTimes = KnockTimes(),
+        val times: KnockTimes = KnockTimes { test.testScheduler.currentTime },
         hosts: List<String> = paired.indices.map { "192.168.1.${20 + it}" },
         /** Empty: a round is never knocked again by itself, as the tests of one round expect. */
         val againGapsMs: List<Long> = emptyList(),
         val lostBudget: Int = 0,
+        /** Null: no slow tail after the gaps, as the tests of the series expect. */
+        val tailGapMs: Long? = null,
     ) {
         val calls = mutableListOf<Long>()
         val knocked = mutableListOf<String>()
@@ -418,6 +420,9 @@ class TvDoorbellTest {
         /** What a listener at a swept port replies; a port missing here refuses at once. */
         val listening = mutableMapOf<Int, KnockOutcome>()
         val journal = mutableListOf<String>()
+
+        /** Every journal line, whole. */
+        val all = mutableListOf<String>()
         val sweepTimeouts = mutableListOf<Int>()
 
         /** How long a swept port's connect takes to fail: 0 is a refusal, more a host that drops it. */
@@ -476,9 +481,17 @@ class TvDoorbellTest {
             scope = test,
             work = StandardTestDispatcher(test.testScheduler),
             times = times,
-            journal = { event, fields -> journal += (listOf(event) + fields.map { (k, v) -> "$k=$v" }).joinToString(" ") },
+            journal = { event, fields ->
+                all += (listOf(event) + fields.map { (k, v) -> "$k=$v" }).joinToString(" ")
+                // [journal] keeps the lines and fields the tests of one round pinned before the search and reasons.
+                if (event !in LATER_EVENTS) {
+                    val kept = if (event == "knock_round") fields.filter { it.first in ROUND_FIELDS } else fields
+                    journal += (listOf(event) + kept.map { (k, v) -> "$k=$v" }).joinToString(" ")
+                }
+            },
             againGapsMs = againGapsMs,
             lostBudget = lostBudget,
+            tailGapMs = tailGapMs,
             repair = { host -> repairs += host; repairClears },
             controllerKeyId = { controller },
             castActive = { casting },
@@ -1120,11 +1133,12 @@ class TvDoorbellTest {
         h.start()
         advanceTimeBy(1_800)
         runCurrent()
-        assertEquals(DoorbellFace.UNANSWERED, h.doorbell.face.value)
+        // Patient: the knock made again is still to come.
+        assertEquals(DoorbellFace.WAKING, h.doorbell.face.value)
         advanceTimeBy(9_950)
         runCurrent()
         assertEquals(3, h.calls.size)
-        assertEquals(DoorbellFace.UNANSWERED, h.doorbell.face.value)
+        assertEquals(DoorbellFace.WAKING, h.doorbell.face.value)
         advanceTimeBy(100)
         runCurrent()
         assertEquals(DoorbellFace.WAKING, h.doorbell.face.value)
@@ -1454,9 +1468,13 @@ class TvDoorbellTest {
         h.start()
         advanceTimeBy(200)
         runCurrent()
+        // As LibraryServer reports a link: heard at its auth, then nothing for 100 s on an idle
+        // link whose pings the phone's Ktor answered, then its end.
         h.linked = setOf(keyId)
+        h.times.onHeard(keyId, testScheduler.currentTime)
         h.doorbell.onLinkChanged(true, lost = false)
         advanceTimeBy(100_000)
+        h.times.onLinkEnded(keyId, testScheduler.currentTime, peerClosed = false)
         h.linked = emptySet()
         h.doorbell.onLinkChanged(false, lost = true)
         // The knock for the lost link goes nowhere 5 s after it: both ends may still hold the link.
@@ -1467,6 +1485,31 @@ class TvDoorbellTest {
         // The next of the series is past the 45 s, and asks.
         advanceUntilIdle()
         assertEquals(5, h.calls.size)
+        assertEquals(listOf("192.168.1.20"), h.repairs)
+    }
+
+    @Test
+    fun aLinkFoundGoneAfterTheTvSleptIsRepairedAtItsFirstKnock() = runTest {
+        var sleptMs = 0L
+        val h = Harness(
+            this, listOf(KnockOutcome.ANSWERED), setOf(keyId), againGapsMs = listOf(45_000L), lostBudget = 1,
+            times = KnockTimes { testScheduler.currentTime - sleptMs },
+        )
+        h.start()
+        advanceTimeBy(200)
+        runCurrent()
+        h.linked = setOf(keyId)
+        h.times.onHeard(keyId, testScheduler.currentTime)
+        h.doorbell.onLinkChanged(true, lost = false)
+        // 100 s pass, 90 of them in deep sleep; the ping timeout ends the link on waking.
+        advanceTimeBy(100_000)
+        sleptMs = 90_000
+        h.times.onLinkEnded(keyId, testScheduler.currentTime, peerClosed = false)
+        h.linked = emptySet()
+        h.doorbell.onLinkChanged(false, lost = true)
+        advanceTimeBy(KnockPolicy.LOST_GAP_MS + 2_000)
+        runCurrent()
+        // Nothing crossed the link for 100 s: the direct link is long past its 32 s, so the repair runs now.
         assertEquals(listOf("192.168.1.20"), h.repairs)
     }
 
@@ -1882,6 +1925,11 @@ class TvDoorbellTest {
             assertEquals(KnockOutcome.NO_HELLO, outcome)
             assertEquals(0L, connected.count)
         }
+    }
+
+    private companion object {
+        val LATER_EVENTS = setOf("knock_face", "knock_grace_over", "knock_search", "knock_repair", "knock_control_link")
+        val ROUND_FIELDS = setOf("trigger", "phones", "outcome", "sweep")
     }
 
     private class MemoryStorage(val values: MutableMap<String, String> = mutableMapOf()) : KnockAddressStorage {

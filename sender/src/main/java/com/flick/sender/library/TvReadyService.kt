@@ -25,8 +25,10 @@ import androidx.core.app.ServiceCompat
 import com.flick.sender.FlickApplication
 import com.flick.sender.MainActivity
 import com.flick.sender.R
+import com.flick.sender.ServerStateHolder
 import com.flick.sender.net.PairingStore
 import com.flick.sender.util.FlickLog
+import com.flick.sender.util.IncidentJournal
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -40,12 +42,18 @@ import java.net.InetAddress
  *
  * In ready mode (§8, §13) it also runs the doorbell: a listener on the Wi-Fi address only,
  * bound while a Wi-Fi network is up. Idle, it holds no wake lock, no Wi-Fi lock, no
- * multicast lock and no timer. A partial wake lock is only ever taken for seconds: around a
- * valid knock, while a TV request is answered, and while a listener that failed is put back.
+ * multicast lock and no timer. A partial wake lock is only ever taken for seconds: for an
+ * admitted connection until it is handled, after a valid knock, while a TV request is answered,
+ * and while a listener that failed is put back.
+ *
+ * Ready mode stays up through a cast, beside the cast's own service: that one is not sticky,
+ * so after a process death mid-film only this one brings the doorbell back. Its notification
+ * has no Stop while a cast is served ([ReadyNotificationPolicy]).
  */
 class TvReadyService : Service() {
 
     private var ready = false
+    private var device: String? = null
     private var doorbell: TvDoorbell? = null
     private var networkCallback: DoorbellNetworks? = null
     private val main by lazy { Handler(Looper.getMainLooper()) }
@@ -69,8 +77,20 @@ class TvReadyService : Service() {
                 promote(device, intent.getBooleanExtra(EXTRA_READY, false), startId)
             }
             ACTION_USER_STOP -> {
-                events.tryEmit(End.USER)
-                endService(startId)
+                if (!ReadyNotificationPolicy.honoursStop(castServing())) {
+                    FlickLog.i("library", "ready window stop ignored reason=cast")
+                    IncidentJournal.record("ready_window", "state" to "stop_ignored", "reason" to "cast")
+                    refreshNotification()
+                } else {
+                    events.tryEmit(End.USER)
+                    endService(startId)
+                }
+            }
+            // Asked of a running service only; one this command itself created holds nothing.
+            ACTION_REFRESH -> if (device == null) stopSelfResult(startId) else refreshNotification()
+            ACTION_REEVALUATE -> when {
+                device == null -> stopSelfResult(startId)
+                ready -> startDoorbell()
             }
             else -> endService(startId)
         }
@@ -90,22 +110,37 @@ class TvReadyService : Service() {
             // A start the platform let through and then refused at promotion: the window
             // simply does not open.
             FlickLog.w("library", "ready window refused err=${e.javaClass.simpleName}")
+            IncidentJournal.record("ready_window", "state" to "promote_refused", "error" to e.javaClass.simpleName)
             events.tryEmit(End.REFUSED)
             endService(startId)
             return
         }
+        this.device = device
         ready = readyMode
+        running = readyMode
         if (readyMode) startDoorbell() else stopDoorbell()
     }
 
+    /** The notification again, for the cast state now: no Stop while a cast is served. */
+    private fun refreshNotification() {
+        val name = device ?: return
+        runCatching { getSystemService(NotificationManager::class.java)?.notify(NOTIF_ID, notification(name, ready)) }
+            .onFailure { FlickLog.w("library", "ready notification refresh failed err=${it.javaClass.simpleName}") }
+    }
+
+    private fun castServing() = ReadyNotificationPolicy.castServing(ServerStateHolder.state.value.status)
+
     private fun endService(startId: Int) {
+        device = null
         ready = false
+        running = false
         stopDoorbell()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelfResult(startId)
     }
 
     override fun onDestroy() {
+        running = false
         stopDoorbell()
         releaseKnockWake()
         super.onDestroy()
@@ -129,6 +164,7 @@ class TvReadyService : Service() {
                 main.post { coordinator()?.onDoorbellKnock(tvId, keyId, peerHost, reply) ?: releaseKnockWake() }
             },
             nowMs = { SystemClock.elapsedRealtime() },
+            onAdmitted = { holdConnectionWake(this@TvReadyService) },
             replyFor = { tvId, _ -> coordinator()?.knockReply(tvId) ?: KnockReply.CONNECT },
             onAcceptFailed = { broken ->
                 // The listener's own pauses do not count down while the phone sleeps.
@@ -234,6 +270,7 @@ class TvReadyService : Service() {
                 DoorbellBinding.listenAddress(addresses, paired)
             }
             val next = DoorbellBinding.choose(bound, candidates)
+            if (!released) onTvNetwork = next != null
             if (next != attempted) {
                 attempted = next
                 backoff.reset()
@@ -257,6 +294,7 @@ class TvReadyService : Service() {
     private fun stopDoorbell() {
         val callback = networkCallback ?: return
         networkCallback = null
+        onTvNetwork = false
         runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(callback) }
         callback.release()
         doorbell?.shutdown()
@@ -286,7 +324,7 @@ class TvReadyService : Service() {
             Intent(this, TvReadyService::class.java).setAction(ACTION_USER_STOP),
             pendingFlags(),
         )
-        return NotificationCompat.Builder(this, if (readyMode) QUIET_CHANNEL_ID else CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, if (readyMode) QUIET_CHANNEL_ID else CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentTitle(getString(R.string.tv_ready_title, device))
             .setContentText(getString(if (readyMode) R.string.tv_ready_wake_text else R.string.tv_ready_text))
@@ -295,12 +333,14 @@ class TvReadyService : Service() {
             .setShowWhen(false)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setPriority(NotificationCompat.PRIORITY_LOW)
-            .addAction(
+        if (ReadyNotificationPolicy.showsStop(castServing())) {
+            builder.addAction(
                 androidx.media3.session.R.drawable.media3_icon_stop,
                 getString(R.string.notif_action_stop),
                 stop,
             )
-            .build()
+        }
+        return builder.build()
     }
 
     private fun createChannels() {
@@ -342,14 +382,26 @@ class TvReadyService : Service() {
         private const val ACTION_START = "com.flick.sender.action.TV_READY_START"
         private const val ACTION_STOP = "com.flick.sender.action.TV_READY_STOP"
         private const val ACTION_USER_STOP = "com.flick.sender.action.TV_READY_USER_STOP"
+        private const val ACTION_REFRESH = "com.flick.sender.action.TV_READY_REFRESH"
+        private const val ACTION_REEVALUATE = "com.flick.sender.action.TV_READY_REEVALUATE"
         private const val EXTRA_TV = "com.flick.sender.extra.TV_NAME"
         private const val EXTRA_READY = "com.flick.sender.extra.TV_READY_MODE"
         private const val WAKE_TAG = "Flick:knock"
         private const val BRIEF_WAKE_TAG = "Flick:tv"
+        private const val CONNECTION_WAKE_TAG = "Flick:knockConn"
+        internal const val CONNECTION_WAKE_MS = KnockProtocol.DEADLINE_MS + 500L
         internal const val KNOCK_WAKE_MS = 20_000L
         internal const val BRIEF_WAKE_MS = 10_000L
 
         private val events = MutableSharedFlow<End>(extraBufferCapacity = 4)
+
+        /** This process holds the service promoted in ready mode, doorbell and all. */
+        @Volatile internal var running = false
+            private set
+
+        /** The doorbell has a Wi-Fi network shared with a paired TV to listen on. */
+        @Volatile internal var onTvNetwork = false
+            private set
 
         /** The window ended from inside the service: the person pressed Stop, or promotion was refused. */
         internal val ended: SharedFlow<End> = events.asSharedFlow()
@@ -410,6 +462,21 @@ class TvReadyService : Service() {
             }
         }
 
+        /**
+         * Processor for one admitted doorbell connection, at most [KnockProtocol.DEADLINE_MS] and a
+         * little over, let go by the returned call when that connection is done. Its own lock
+         * per connection, so a LAN scanner or another phone's knock costs only its own seconds;
+         * a valid knock has taken [acquireKnockWake] before this is let go.
+         */
+        internal fun holdConnectionWake(context: Context): () -> Unit {
+            val lock = context.applicationContext.getSystemService(PowerManager::class.java)
+                ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, CONNECTION_WAKE_TAG)
+                ?.apply { setReferenceCounted(false) }
+                ?: return {}
+            if (runCatching { lock.acquire(CONNECTION_WAKE_MS) }.isFailure) return {}
+            return { if (lock.isHeld) runCatching { lock.release() } }
+        }
+
         /** False when the platform refused the start; the window then does not open. */
         internal fun start(context: Context, tvName: String?, readyMode: Boolean = false): Boolean = try {
             context.startForegroundService(
@@ -422,7 +489,35 @@ class TvReadyService : Service() {
         } catch (e: IllegalStateException) {
             // ForegroundServiceStartNotAllowedException on API 31+, an IllegalStateException.
             FlickLog.w("library", "ready window start refused err=${e.javaClass.simpleName}")
+            IncidentJournal.record("ready_window", "state" to "start_refused", "error" to e.javaClass.simpleName)
             false
+        }
+
+        /**
+         * The running service redraws its notification for the cast state now. A plain start: it
+         * is sent only while the service is promoted, so the app holds a foreground service.
+         */
+        internal fun refresh(context: Context) {
+            if (!running) return
+            try {
+                context.startService(Intent(context, TvReadyService::class.java).setAction(ACTION_REFRESH))
+            } catch (e: IllegalStateException) {
+                FlickLog.d("library", "ready notification refresh refused err=${e.javaClass.simpleName}")
+            }
+        }
+
+        /**
+         * The running ready-mode service looks at its networks again and binds the doorbell if it
+         * can. A plain start, sent only while the service is promoted: no new promotion, and no
+         * notification posted again.
+         */
+        internal fun reevaluate(context: Context) {
+            if (!running) return
+            try {
+                context.startService(Intent(context, TvReadyService::class.java).setAction(ACTION_REEVALUATE))
+            } catch (e: IllegalStateException) {
+                FlickLog.d("library", "ready reevaluate refused err=${e.javaClass.simpleName}")
+            }
         }
 
         /**

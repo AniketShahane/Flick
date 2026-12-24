@@ -1,5 +1,6 @@
 package com.flick.sender.library
 
+import com.flick.sender.ServerStatus
 import com.flick.sender.net.PairLaunch
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
@@ -19,7 +20,14 @@ import java.util.Base64
 internal object KnockProtocol {
     const val VERSION = 1
     const val MAX_FRAME_BYTES = 512
-    const val DEADLINE_MS = 2_000L
+
+    /**
+     * From accept to `knockOk`. A phone woken from deep sleep by the TV's SYN can take a second
+     * or more to schedule the listener thread and build the hello. A current TV waits up to 2.5 s
+     * for the hello and then 3.5 s for the reply, so a reply sent inside this deadline is still
+     * heard; an older TV that gives up sooner simply knocks again.
+     */
+    const val DEADLINE_MS = 3_500L
 
     /** Tried in order; the platform's ephemeral choice when all ten are taken. */
     val PORTS: List<Int> = (47670..47679).toList()
@@ -159,9 +167,11 @@ internal class ThrottledLog(private val windowMs: Long = KnockPolicy.MINUTE_MS) 
 
 /** §13's admission rules for the listener, kept apart from the socket so they are testable. */
 internal object KnockPolicy {
-    const val MIN_INTERVAL_MS = 5_000L
-    const val PER_MINUTE = 6
-    const val GLOBAL_PER_MINUTE = 30
+    // Loose enough for the TV's own follow-up rounds and its LAN search to land: a refusal here
+    // reads on the TV as a phone that never answered.
+    const val MIN_INTERVAL_MS = 3_000L
+    const val PER_MINUTE = 12
+    const val GLOBAL_PER_MINUTE = 60
     const val MINUTE_MS = 60_000L
     const val ACCEPT_BACKOFF_FIRST_MS = 100L
     const val ACCEPT_BACKOFF_MAX_MS = 1_000L
@@ -385,4 +395,54 @@ internal object TvReadyMode {
         batteryExempt: Boolean,
         stoppedSinceOpened: Boolean,
     ): Boolean = enabled && verifiedPairing && mediaAccess && batteryExempt && !stoppedSinceOpened
+}
+
+/**
+ * §8.1: what the periodic self-check does. [windowOpen] and [windowReady] are what this
+ * process believes; [serviceRunning] is whether the service really is promoted in ready mode
+ * here; [listenerBound] whether its doorbell holds a port. A listener with no port is normal
+ * away from the TV's network, so that case only asks the service to look at its networks again.
+ */
+internal object ReadySelfCheck {
+    /**
+     * [restores]: the action puts back something that was lost, so it is journaled. The others
+     * are the normal state, or a look at the networks that runs every check while away.
+     */
+    enum class Action(val journal: String, val restores: Boolean) {
+        NONE("ok", restores = false),
+        OFF("off", restores = false),
+        OPEN("open", restores = true),
+        MODE("mode", restores = true),
+        RESTART("restart", restores = true),
+        REBIND("rebind", restores = false),
+    }
+
+    fun action(
+        readyModeHolds: Boolean,
+        windowOpen: Boolean,
+        windowReady: Boolean,
+        serviceRunning: Boolean,
+        listenerBound: Boolean,
+    ): Action = when {
+        !readyModeHolds -> Action.OFF
+        !windowOpen -> Action.OPEN
+        !windowReady -> Action.MODE
+        !serviceRunning -> Action.RESTART
+        !listenerBound -> Action.REBIND
+        else -> Action.NONE
+    }
+}
+
+/**
+ * The ready notification during a cast. Ready mode runs beside the cast's own service, and
+ * Stop there would turn the doorbell off until Flick is next opened, which nobody pressing
+ * Stop beside a playing film means. So a cast shows no Stop, and a Stop that still arrives
+ * (a notification posted just before the cast began) is not acted on.
+ */
+internal object ReadyNotificationPolicy {
+    fun castServing(status: ServerStatus): Boolean = status == ServerStatus.STARTING || status == ServerStatus.RUNNING
+
+    fun showsStop(castServing: Boolean): Boolean = !castServing
+
+    fun honoursStop(castServing: Boolean): Boolean = !castServing
 }

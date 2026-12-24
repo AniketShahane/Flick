@@ -1,5 +1,7 @@
 package com.flick.sender.net
 
+import com.flick.sender.library.SilentResumeKind
+
 /**
  * Whether a resume the person is waiting on gets a second sweep before the face.
  *
@@ -37,4 +39,35 @@ internal object SilentResumeRetry {
 
     fun sweepsAgain(sweep: Int, knocked: Boolean, transportOnly: Boolean, onWifi: Boolean): Boolean =
         sweep == 1 && knocked && transportOnly && onWifi
+
+    /**
+     * A knock's own resume races the TV's grace (30 s on a current TV, 15 s on an older one)
+     * with a /library dial still to come after it, and the TV answered across this LAN a moment
+     * ago: three seconds of silence is many round trips there. Only the connect and upgrade are
+     * held to it; a TV that answered keeps control's whole window for the handshake. Every other
+     * resume keeps control's window for the connect too.
+     */
+    const val KNOCK_CONNECT_TIMEOUT_MS = 3_000L
+
+    /**
+     * The pause before a knock's second sweep when the first one dropped a one-sided direct
+     * link: the link needs a moment to come down before a dial can take the router path.
+     */
+    const val KNOCK_RELEASE_SETTLE_MS = 750L
+
+    fun connectTimeoutMs(kind: SilentResumeKind): Long =
+        if (kind == SilentResumeKind.KNOCK) KNOCK_CONNECT_TIMEOUT_MS else ControlClient.OPEN_TIMEOUT_MS
+
+    /**
+     * The pause before the second sweep. A knock's resume has no second to spare, so it waits only
+     * for a direct link it has just [released] to settle.
+     */
+    fun pauseMs(kind: SilentResumeKind, released: Boolean): Long = when {
+        kind != SilentResumeKind.KNOCK -> ResumeRetryPolicy.RETRY_DELAY_MS
+        released -> KNOCK_RELEASE_SETTLE_MS
+        else -> 0L
+    }
+
+    /** Whether the knock's own address is dialed ahead of the stored endpoint (see [ResumeCandidates.forKnock]). */
+    fun knockFirst(kind: SilentResumeKind): Boolean = kind == SilentResumeKind.KNOCK
 }

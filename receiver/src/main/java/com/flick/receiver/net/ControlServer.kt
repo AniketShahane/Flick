@@ -656,6 +656,7 @@ class ControlServer(
                     // otherwise report a negative or an invented delay.
                     val rxAtMs = SystemClock.elapsedRealtime()
                     lastRxMs.set(rxAtMs)
+                    library?.onControlHeard(connection.keyId, rxAtMs)
                     if (frame !is Frame.Text || !frame.fin) { closeUnsupported(); return }
                     val text = frame.readText()
                     if (text.toByteArray(Charsets.UTF_8).size > CONTROL_MAX_FRAME_BYTES) { closeTooBig(); return }
@@ -698,6 +699,7 @@ class ControlServer(
                 // there. That is what makes DROPPED provable rather than assumed.
                 if (released) notifyControlLost(connection.generation, ControlLossReason.DROPPED, connection.keyId)
                 releaseDirectLink(peer, "control_close")
+                library?.onControlEnded(connection.keyId, SystemClock.elapsedRealtime())
             }
         } finally {
             resume.getAndSet(null)?.let(outstandingResumes::remove)

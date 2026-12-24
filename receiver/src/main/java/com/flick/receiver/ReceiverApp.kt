@@ -83,6 +83,7 @@ import androidx.tv.material3.Text
 import com.flick.receiver.library.CreditsLeadPrefs
 import com.flick.receiver.library.KnockAddressBook
 import com.flick.receiver.library.KnockAddressPrefs
+import com.flick.receiver.library.KnockPolicy
 import com.flick.receiver.library.KnockTimes
 import com.flick.receiver.library.LibraryLink
 import com.flick.receiver.library.LibraryPrefs
@@ -505,6 +506,9 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
             findKey = { tvId, keyId -> pairing.findKey(tvId, keyId)?.key },
             hub = library,
             knockBook = knockBook,
+            knockTimes = KnockTimes.process,
+            clock = { android.os.SystemClock.elapsedRealtime() },
+            journal = { event, fields -> IncidentJournal.record(event, *fields.toTypedArray()) },
         )
     }
     // Filled right after the control server is built, which needs the update server first.
@@ -574,22 +578,25 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
             tvId = { pairing.tvId },
             // The address the control server binds: the knock leaves from the same LAN.
             localHost = LanAddress::current,
-            transport = SocketKnockTransport(),
+            // Its own pool: a LAN search parks up to SEARCH_CONCURRENCY threads in connects.
+            transport = SocketKnockTransport(io = Dispatchers.IO.limitedParallelism(KnockPolicy.SEARCH_CONCURRENCY + 2)),
             clock = { android.os.SystemClock.elapsedRealtime() },
             scope = scope,
             times = KnockTimes.process,
             journal = { event, fields -> IncidentJournal.record(event, *fields.toTypedArray()) },
             repair = { host ->
                 KnockLinkRepair.run(context, host) {
-                    KnockLinkRepair.allowed(
+                    KnockLinkRepair.blocker(
                         server.castActive(), controller.lastMediaByteAtMs(), android.os.SystemClock.elapsedRealtime(),
                     )
                 }
             },
             controllerKeyId = server::controllerKeyId,
             castActive = server::castActive,
-        )
+            lanPrefix = { host -> LanAddress.prefixLength(context, host) },
+        ).also { doorbell -> libraryServer.onControlLinked = doorbell::onControlLinked }
     }
+    val doorbellReason by doorbell.unansweredReason.collectAsState()
     val doorbellFace by doorbell.face.collectAsState()
     val libraryState = library.state.collectAsState()
     LaunchedEffect(doorbell) {
@@ -599,6 +606,8 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
     LaunchedEffect(doorbell, lifecycleOwner) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             doorbell.onStarted()
+            // A socket that went quiet while the TV slept must not hold the start's knock off.
+            libraryServer.verifyQuiet()
             try {
                 awaitCancellation()
             } finally {
@@ -2120,6 +2129,7 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
                                                         onPairAnother = { pairing.requestOpen() },
                                                         onOpenSettings = { showSettings = true },
                                                         doorbell = doorbellFace,
+                                                        doorbellReason = doorbellReason,
                                                     )
                                                 }
                                             }

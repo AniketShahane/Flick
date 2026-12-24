@@ -39,7 +39,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -247,11 +250,22 @@ internal class TvLibrary(
         }
         scope.launch { phone.filmPosters.collect { if (it) startPrefetch() else stopPrefetch() } }
         scope.launch { TvReadyService.ended.collect { readyWindowEnded(it) } }
-        // The cast's own foreground service takes over once it is up.
+        // The cast's own foreground service takes over the 30-minute window once it is up.
+        // Ready mode stays: its doorbell must outlive a process that dies mid-film.
         scope.launch {
             ServerStateHolder.state.collect { state ->
-                if (state.status == ServerStatus.RUNNING && readyWindow.open) closeReadyWindow("cast")
+                if (state.status == ServerStatus.RUNNING && readyWindow.open && !readyWindow.readyMode) {
+                    closeReadyWindow("cast")
+                }
             }
+        }
+        // Ready mode's notification loses its Stop while a cast is served, and gets it back after.
+        scope.launch {
+            ServerStateHolder.state
+                .map { ReadyNotificationPolicy.castServing(it.status) }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect { if (readyWindow.open && readyWindow.readyMode) TvReadyService.refresh(context) }
         }
     }
 
@@ -295,6 +309,7 @@ internal class TvLibrary(
             return
         }
         if (endpoint.tvId in unsupported) {
+            FlickLog.i("library", "dial skipped reason=unsupported")
             closeLink("unsupported")
             TvReadyService.releaseKnockWake()
             return
@@ -310,6 +325,7 @@ internal class TvLibrary(
         dialFor = endpoint
         dialJob = scope.launch {
             if (afterMs > 0L) delay(afterMs)
+            var failures = 0
             while (true) {
                 if (!stillWanted(endpoint)) return@launch
                 val pairing = phone.pairing(endpoint.tvId)?.takeIf { it.keyId == endpoint.keyId }
@@ -329,6 +345,7 @@ internal class TvLibrary(
                 } finally {
                     opening.end(attempt)
                 }
+                journalDial(outcome, failures)
                 when (outcome) {
                     LibraryLink.Outcome.Ready -> {
                         // The TV may have ended it already, and onLinkClosed has then planned the next dial.
@@ -347,8 +364,30 @@ internal class TvLibrary(
                         TvReadyService.releaseKnockWake()
                         return@launch
                     }
-                    is LibraryLink.Outcome.Failed -> delay(backoff.next())
+                    is LibraryLink.Outcome.Failed -> {
+                        failures++
+                        delay(backoff.next())
+                    }
                 }
+            }
+        }
+    }
+
+    /**
+     * The first few failures of a dial run, every success, and the TV marked as having no
+     * library route: what decides whether a knock that linked control also linked the library.
+     */
+    private fun journalDial(outcome: LibraryLink.Outcome, failuresBefore: Int) {
+        when (outcome) {
+            LibraryLink.Outcome.Ready ->
+                IncidentJournal.record("library_dial", "ok" to true, "failures" to failuresBefore)
+            LibraryLink.Outcome.Unsupported ->
+                IncidentJournal.record("library_dial", "ok" to false, "reason" to "unsupported", "unsupported" to true)
+            is LibraryLink.Outcome.Failed -> if (failuresBefore < DIAL_FAILURES_JOURNALED) {
+                IncidentJournal.record(
+                    "library_dial", "ok" to false, "reason" to outcome.reason,
+                    "attempt" to failuresBefore + 1,
+                )
             }
         }
     }
@@ -768,7 +807,11 @@ internal class TvLibrary(
      * for here. Asked a dispatch later, once a cast that did start is live.
      */
     fun onCastQueueCleared() {
-        scope.launch(Dispatchers.Main) { schedulePush() }
+        scope.launch(Dispatchers.Main) {
+            // A cast that never started has no cleanup to open the window behind it.
+            openReadyWindow(justLeftForeground = false)
+            schedulePush()
+        }
     }
 
     // --- Ready window and ready mode (contract §8) ---------------------------
@@ -783,9 +826,59 @@ internal class TvLibrary(
         if (preferenceStore.stoppedSinceOpened()) preferenceStore.saveStopped(false)
     }
 
+    /** The doorbell holds a port now. */
+    fun doorbellBound(): Boolean = doorbellPort != null
+
     /** The phone booted or Flick was updated (§8): only ready mode starts from here. */
     fun onSystemStart() {
-        if (readyModeHolds()) openReadyWindow(justLeftForeground = false)
+        if (!readyModeHolds()) return
+        ReadyCheckReceiver.arm(context)
+        openReadyWindow(justLeftForeground = false)
+    }
+
+    /**
+     * The process started for any reason: the self-check is armed again while ready mode holds.
+     * Off the main thread: the battery check and the alarm are binder calls on a cold start's path
+     * to the first frame. Everything [readyModeHolds] reads is safe from any thread.
+     */
+    fun onProcessStart() {
+        scope.launch(Dispatchers.IO) {
+            if (readyModeHolds()) ReadyCheckReceiver.arm(context)
+        }
+    }
+
+    /**
+     * The self-check alarm (§8.1). Puts the ready service and its doorbell back when ready mode
+     * holds and this process does not have them; cancels the alarm once ready mode no longer holds.
+     */
+    fun onReadySelfCheck() {
+        val action = ReadySelfCheck.action(
+            readyModeHolds = readyModeHolds(),
+            windowOpen = readyWindow.open,
+            windowReady = readyWindow.readyMode,
+            serviceRunning = TvReadyService.running,
+            listenerBound = doorbellPort != null,
+        )
+        FlickLog.i("library", "ready check action=${action.journal}")
+        when (action) {
+            ReadySelfCheck.Action.NONE -> Unit
+            ReadySelfCheck.Action.OFF -> ReadyCheckReceiver.cancel(context)
+            // The service is promoted already: a plain start asks it to look at its networks.
+            ReadySelfCheck.Action.REBIND -> TvReadyService.reevaluate(context)
+            ReadySelfCheck.Action.OPEN -> openReadyWindow(justLeftForeground = false)
+            ReadySelfCheck.Action.MODE -> reconcileReadyMode()
+            ReadySelfCheck.Action.RESTART -> {
+                // This process thought the service up; it is not, so the window starts over.
+                readyWindow.closed()
+                readyDeadlineJob?.cancel()
+                readyDeadlineJob = null
+                openReadyWindow(justLeftForeground = false)
+            }
+        }
+        if (!action.restores) return
+        IncidentJournal.record(
+            "ready_check", "action" to action.journal, "restored" to (readyWindow.open && readyWindow.readyMode),
+        )
     }
 
     /**
@@ -793,12 +886,21 @@ internal class TvLibrary(
      * its notification when ready mode still holds; null and the service stops.
      */
     fun readyServiceRestarted(): String? {
-        if (!readyModeHolds() || phone.castLive()) return null
+        // A cast does not hold this back: the cast's own service is not sticky, so after a
+        // process death this is the only thing that brings the doorbell back.
+        if (!readyModeHolds()) {
+            FlickLog.i("library", "ready window restart refused reason=not_ready")
+            IncidentJournal.record("ready_window", "state" to "restart_refused", "reason" to "not_ready")
+            ReadyCheckReceiver.cancel(context)
+            return null
+        }
         if (!readyWindow.open) {
             readyWindow.opened(now(), ready = true)
             FlickLog.i("library", "ready window opened mode=ready restart=true")
+            IncidentJournal.record("ready_window", "state" to "open", "mode" to "ready", "trigger" to "restart")
             scheduleReadyDeadline()
         }
+        ReadyCheckReceiver.arm(context)
         return readyName()
     }
 
@@ -825,12 +927,20 @@ internal class TvLibrary(
             mayStartForeground = justLeftForeground || mayStartForegroundService(),
             readyMode = ready,
         )
-        if (!allowed) return
+        if (!allowed) {
+            // Only ready mode's misses matter to a TV knocking later; a window not opened is routine.
+            if (ready) IncidentJournal.record("ready_window", "state" to "not_opened", "enabled" to preference.enabled.value)
+            return
+        }
         if (!TvReadyService.start(context, readyName(), ready)) return
         readyWindow.opened(now(), ready)
-        FlickLog.i("library", "ready window opened mode=${if (ready) "ready" else "window"}")
+        FlickLog.i("library", "ready window opened mode=${modeName(ready)}")
+        IncidentJournal.record("ready_window", "state" to "open", "mode" to modeName(ready))
+        if (ready) ReadyCheckReceiver.arm(context)
         scheduleReadyDeadline()
     }
+
+    private fun modeName(ready: Boolean) = if (ready) "ready" else "window"
 
     /** Ready mode's conditions moved while the window is open: the service follows. */
     private fun reconcileReadyMode() {
@@ -840,6 +950,11 @@ internal class TvLibrary(
     }
 
     private fun switchReadyMode(ready: Boolean) {
+        // Ready mode lost mid-film: the cast's own service holds the process, as for any cast.
+        if (!ready && phone.castLive()) {
+            closeReadyWindow("cast")
+            return
+        }
         // A promoted service takes a new start command whatever this process's state is.
         if (!TvReadyService.start(context, readyName(), ready)) {
             // Still in ready mode with what it needs withdrawn, and nothing would ever end it.
@@ -847,7 +962,9 @@ internal class TvLibrary(
             return
         }
         readyWindow.modeChanged(ready)
-        FlickLog.i("library", "ready window mode=${if (ready) "ready" else "window"}")
+        FlickLog.i("library", "ready window mode=${modeName(ready)}")
+        IncidentJournal.record("ready_window", "state" to "mode", "mode" to modeName(ready))
+        if (ready) ReadyCheckReceiver.arm(context)
         scheduleReadyDeadline()
     }
 
@@ -917,15 +1034,21 @@ internal class TvLibrary(
         readyDeadlineJob = null
         TvReadyService.stop(context)
         FlickLog.i("library", "ready window closed reason=$reason")
+        IncidentJournal.record("ready_window", "state" to "closed", "reason" to reason)
     }
 
     private fun readyWindowEnded(end: TvReadyService.End) {
-        if (end == TvReadyService.End.USER) preferenceStore.saveStopped(true)
+        val castServing = phone.castLive() || ReadyNotificationPolicy.castServing(ServerStateHolder.state.value.status)
+        if (end == TvReadyService.End.USER && ReadyNotificationPolicy.honoursStop(castServing)) {
+            preferenceStore.saveStopped(true)
+        }
         if (!readyWindow.open) return
         readyWindow.closed()
         readyDeadlineJob?.cancel()
         readyDeadlineJob = null
-        FlickLog.i("library", "ready window closed reason=${if (end == TvReadyService.End.USER) "stop" else "refused"}")
+        val reason = if (end == TvReadyService.End.USER) "stop" else "refused"
+        FlickLog.i("library", "ready window closed reason=$reason")
+        IncidentJournal.record("ready_window", "state" to "closed", "reason" to reason)
     }
 
     // --- Doorbell (contract §13) ---------------------------------------------
@@ -1029,14 +1152,15 @@ internal class TvLibrary(
                 reconcile()
             }
             KnockAction.RESUME -> {
-                if (resumeForKnock(pairing, knockHost, reply)) return
+                resumeForKnock(pairing, knockHost, reply)
+                return
             }
         }
         journalKnock(action.journal)
     }
 
-    /** True when it journaled the knock itself. */
-    private fun resumeForKnock(pairing: PairingStore.Pairing, knockHost: String?, reply: KnockReply): Boolean {
+    /** Journals the knock itself, by what actually happened rather than what was meant to. */
+    private fun resumeForKnock(pairing: PairingStore.Pairing, knockHost: String?, reply: KnockReply) {
         val mode = connectMode.value
         val visibleNow = phone.visible()
         var step = KnockReplyPolicy.resumeStep(
@@ -1051,7 +1175,7 @@ internal class TvLibrary(
                 promptHints[pairing.tvId] = knockHost
                 TvReadyService.releaseKnockWake()
                 journalKnock("asked")
-                return true
+                return
             }
             step = KnockReplyPolicy.ResumeStep.CONNECT_UNPROMPTED
         }
@@ -1061,15 +1185,22 @@ internal class TvLibrary(
         }
         if (step == KnockReplyPolicy.ResumeStep.NOTHING) {
             TvReadyService.releaseKnockWake()
-            return false
+            journalKnock("nothing")
+            return
         }
-        if (!phone.silentResume(pairing, knockHost, SilentResumeKind.KNOCK)) TvReadyService.releaseKnockWake()
-        return false
+        if (!phone.silentResume(pairing, knockHost, SilentResumeKind.KNOCK)) {
+            // The TV was told knockOk, yet no dial-back runs: another dial owns control v2.
+            TvReadyService.releaseKnockWake()
+            journalKnock("resume", notStarted = "dialing")
+            return
+        }
+        journalKnock("resume")
     }
 
-    private fun journalKnock(outcome: String) {
-        FlickLog.i("library", "knock outcome=$outcome")
-        IncidentJournal.record("knock", "outcome" to outcome)
+    private fun journalKnock(outcome: String, notStarted: String? = null) {
+        FlickLog.i("library", "knock outcome=$outcome${notStarted?.let { " not_started=$it" } ?: ""}")
+        if (notStarted == null) IncidentJournal.record("knock", "outcome" to outcome)
+        else IncidentJournal.record("knock", "outcome" to outcome, "started" to false, "reason" to notStarted)
     }
 
     // --- The "Connect?" prompt (contract §13.5) --------------------------------
@@ -1181,5 +1312,6 @@ internal class TvLibrary(
         const val ANSWERS_IN_FLIGHT = 4
         const val ANSWERS_PER_WINDOW = 20
         const val ANSWER_WINDOW_MS = 10_000L
+        const val DIAL_FAILURES_JOURNALED = 3
     }
 }

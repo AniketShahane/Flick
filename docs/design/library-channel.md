@@ -367,10 +367,11 @@ stops while it is in a pocket — the moment the library is most needed.
   30 minutes after the last of: the cast
   ending, the app leaving the foreground, a `browsing` or any request frame from the TV. It
   also ends when control v2 is lost and not regained within 2 minutes, on Stop, or at once when
-  the setting is turned off (whatever the state of control v2). A cast starting supersedes it
-  (the cast service takes over). When a cast stops, the phone decides on the cast itself being
-  over, not on the media server's status, and starts the window while the cast service is still
-  in the foreground.
+  the setting is turned off (whatever the state of control v2). A cast starting supersedes this
+  30-minute window (the cast service takes over); it does not supersede ready mode (§8.1). When
+  a cast stops, the phone decides on the cast itself being over, not on the media server's
+  status, and starts the window while the cast service is still in the foreground. A cast that
+  was queued and cleared without ever starting opens the window the same way.
 - Android lets an app start a foreground service from the background only under listed
   exemptions (developer.android.com, "Restrictions on starting a foreground service from the
   background"). The documented one that applies is "the user turns off battery optimizations
@@ -407,10 +408,19 @@ would be refused anyway. In ready mode:
   (AOSP `NotificationManagerService`). So it shows as a silent notification, and because the
   channel has its own id the person can long-press it to minimise or hide just this one in
   system settings without touching the 30-minute window's channel. It is `START_STICKY`; a restart with no
-  intent starts it again when ready mode still holds and stops it otherwise. It opens without a
+  intent starts it again when ready mode still holds, whether or not a cast is live, and stops
+  it otherwise. It opens without a
   control or library socket, on the same triggers as the window (the app leaving the foreground,
-  a cast ending), and also on `BOOT_COMPLETED` and `MY_PACKAGE_REPLACED`; each only when ready
-  mode holds. A cast still supersedes it while the cast's own service runs.
+  a cast ending, a queued cast cleared before it started), and also on `BOOT_COMPLETED` and
+  `MY_PACKAGE_REPLACED`; each only when ready mode holds, and a live cast does not prevent it.
+- **Through a cast.** Ready mode keeps running beside the cast's own foreground service: that
+  service is not sticky, so a process that dies mid-film would otherwise come back with no
+  doorbell. While a cast is being served (the media server starting or running) the
+  notification has no Stop action, and a Stop that still arrives (from a notification posted
+  just before the cast began) is ignored and only redraws the notification (journal
+  `ready_window state=stop_ignored reason=cast`); Stop returns when the cast ends. If ready mode
+  stops holding while a cast is live, the window closes (`reason=cast`) and the cast's service
+  keeps the process, as for any cast.
 - Losing control v2 does not end it.
 - **Idle hang-up.** With no cast, the activity not visible, and no TV request, `browsing`, knock
   or cast end for 30 minutes (the window's own clock), the phone closes the library socket and
@@ -424,11 +434,34 @@ would be refused anyway. In ready mode:
   or the exemption withdrawn drops it back to the 30-minute window rules. The exemption has no
   callback, so it is re-read at each trigger (the start triggers above) and whenever a pending
   window deadline falls due. After an idle hang-up no deadline is pending, so the next re-read
-  waits for the next trigger, or for the deadline a later knock or TV request schedules.
+  waits for the next trigger, or for the deadline a later knock or TV request schedules (or for
+  the self-check below).
+- **Self-check.** While ready mode holds, the phone keeps one repeating alarm armed
+  (`AlarmManager.setInexactRepeating`, `ELAPSED_REALTIME`, every **15 minutes**): inexact and
+  never a wakeup alarm, so it never wakes the phone and runs the next time something else has.
+  An alarm outlives the process, so it also restarts a process that died with nothing
+  bringing the sticky service back. It is armed at every process start, on `BOOT_COMPLETED`
+  and `MY_PACKAGE_REPLACED`, when the window opens or switches into ready mode, and on a sticky
+  restart, each only while ready mode holds. Each check, in order: ready mode no longer holds →
+  the alarm is cancelled; the window is not open → it is opened; it is open but not in ready
+  mode → ready mode is reconciled; this process believes it open but the service is not
+  promoted in ready mode → the window starts over; the doorbell holds no port → the running
+  service looks at its networks again (normal away from the TV's network, so not journaled);
+  otherwise nothing. The three that put something back journal
+  `ready_check action=<open|mode|restart> restored=<bool>`. A sticky restart refused because
+  ready mode no longer holds also cancels the alarm.
 - The service holds no wake lock, Wi-Fi lock or multicast lock while idle, and no timer runs
-  beyond the window's own deadline. A wake lock is only ever held for seconds: the knock's
-  (§13.3), the 10 s a TV request takes (§8), and the same 10 s while a doorbell listener that
-  failed is put back (§13.1).
+  beyond the window's own deadline and the self-check alarm. A wake lock is only ever held for
+  seconds: one per admitted doorbell connection (§13.1), the knock's (§13.3), the 10 s a TV
+  request takes (§8), and the same 10 s while a doorbell listener that failed is put back
+  (§13.1).
+- **Journal.** The window's life is journaled so a TV's "Couldn't wake your phone" can be
+  traced on the phone: `ready_window state=open mode=<ready|window>` (with `trigger=restart`
+  for a sticky restart), `state=mode mode=<ready|window>`, `state=closed reason=<…>`
+  (`stop`, `refused`, `cast` and the window's other close reasons), `state=not_opened` (ready
+  mode held but the window could not open), `state=start_refused` and `state=promote_refused`
+  (Android refused the foreground start, with the exception's class name),
+  `state=restart_refused reason=not_ready`, and `state=stop_ignored reason=cast`.
 
 ## 9. Watched ledger (phone)
 
@@ -522,9 +555,15 @@ The TV's learned credits lengths (§10) are stored in `flick_credits` keyed by a
 `showKey`, never the key or a title, and that file is excluded from backup and device transfer.
 
 The doorbell (§13) logs and journals outcomes only. The phone writes exactly one journal line per
-valid knock, `knock outcome=<resume|resuming|linked|library|busy|cast_live|no_pairing|superseded|asked|declined>`
+valid knock, `knock outcome=<resume|resuming|linked|library|busy|cast_live|no_pairing|superseded|asked|declined|nothing>`
 (`superseded`: a later knock arrived while this one's liveness check was still out; `asked`: the
-prompt was posted; `declined`: the TV was told `declined`, §13.5), and one per silent resume
+prompt was posted; `declined`: the TV was told `declined`, §13.5). The line says what happened,
+not what was meant: a resume that could not start because another dial owns control v2 journals
+`knock outcome=resume started=false reason=dialing`, and `resume` alone means a dial-back really
+began. A knock's own resume also journals each dial,
+`knock_resume_dial dial=<n> sweep=<1|2> ms=<n> outcome=<result> upgraded=<bool> knock_host=<bool>`
+(`upgraded`: the TV answered the upgrade and the window ran out after it; `knock_host`: the dial
+went to the knock's source address). One line per silent resume
 however it ends: `knock_resume`, `open_resume` (connect on open, §3) or `prompt_resume` (the
 prompt's Connect), each `ok=<bool> reason=<ok|failed|superseded|commit> dials=<n> sweeps=<1|2>`
 (`superseded`: a dial the person started, or another attempt, took over; `failed`: every
@@ -535,12 +574,32 @@ dial of its own (`resuming`: a silent resume to that TV was already dialing and 
 remembered host instead), and `prompt_unavailable` when a resume knock that would have asked
 connected instead because the prompt could not be shown: the reply was `ask` and the post failed
 or notifications went away, or the reply was plain in ask mode, with the activity hidden, because
-notifications were unavailable already. The TV
-journals one `knock_round trigger=<start|key|rebind|again> phones=<n> outcome=<answered|asked|declined|unreachable|no_hello|silent|no_key|no_lan|not_started> sweep=<none|missed|found>`
-per round (`again`: one the TV made by itself, §13.4), with the best outcome across its phones (`sweep`: `none` when no port sweep ran,
+notifications were unavailable already. The phone's listener journals its own life and what
+it turned away, never an address: `doorbell_listener state=<bound|closed|broken|bind_failed>`
+(`port=` on `bound`, the exception's class on `broken`), `doorbell_refused reason=<rate|proof>`,
+and `doorbell_drop reason=<peer|hangup|io|late> ms=<n>` (a non-private peer or local address, a
+connection closed before its knock line, a read failure with `error=` its class, a valid knock past the 3.5-s deadline,
+§13.1); each kind at most once a minute, the next line carrying `unlogged=<n>`. Library dials
+journal `library_dial ok=<bool>`: every success (with `failures=<n>` before it), the first three
+failures of a dial run (`reason=`, `attempt=`), and `reason=unsupported unsupported=true` for a
+TV without the library. The ready window's lines are in §8.1. The TV
+journals one `knock_round trigger=<start|key|rebind|again|tail> phones=<n> outcome=<answered|asked|declined|unreachable|no_hello|silent|no_key|no_lan|not_started> sweep=<none|missed|found> ms=<n> attempts=<n> stored=<bool> host_changed=<bool> search=<none|missed|found> detail=<d[+d…]>`
+per round (`again`: one the TV made by itself, `tail`: one of the slow tail, §13.4), with the best
+outcome across its phones (`sweep`: `none` when no port sweep ran,
 `found` when the outcome came from a swept port, `missed` when a sweep ran and found nothing
-better), and `knock_skip reason=<linked|no_target|no_lan|not_ready|gap>`
-when a start round was owed but did not run, at most once per reason per STARTED period. The
+better; `stored`: a stored address was knocked; `host_changed`: a reply came from a host other
+than the stored one; `search` likewise for the LAN search; `detail`: every transport detail the
+round met, from `none`, `tv_network`, `refused`, `timeout`, `no_route`, `connect_failed`,
+`hello_timeout`, `hello_closed`, `hello_bad`, `proof_closed`, `proof_closed_late`, `proof_reset`,
+`proof_timeout`, `reply_bad`), and `knock_skip reason=<linked|no_target|no_lan|not_ready|gap>`
+when a start round was owed but did not run, at most once per reason per STARTED period. It also
+journals `knock_search hosts=<n> tried=<n> open=<n> found=<bool> host_changed=<bool> kind=<start|key|again|tail> greeted_only=<bool> ms=<n>`
+per LAN search, `knock_repair skip=<too_soon|cast|media_recent|no_wifi|unsupported|no_address|probe_answered>`
+when a direct-link repair does not run (`heard_s=` with `too_soon`), `knock_control_link round_out=<bool>`
+when a control link ends what the screen said, `knock_grace_over grace_ms=<n>`,
+`knock_face face=unanswered reason=<generic|not_running|not_found|refused|no_link>` when the
+face turns to the hint, and `library_verify quiet_s=<n> alive=<bool>` per quiet-socket check
+(§13.4). The
 TV's log line for the end of an authenticated `/library` session is
 `close reason=<peer_closed|control_lost|ping_timeout|dropped|cancelled|violation|superseded|forgotten|outbox_full|tv_closed>`
 (receiver `LibraryClose.of`): `peer_closed` only for a Close frame from the phone, `control_lost`
@@ -567,6 +626,8 @@ What each side stores for it:
 - **TV:** per paired phone, the private IPv4 its last authenticated control-v2 or library
   connection came from and the port of its last `knockAt` (§13.4), in `flick_doorbell`, excluded from backup and
   device transfer, deleted when that phone is forgotten and pruned for phones no longer paired.
+  A host a LAN search found (§13.4) is never stored: it is held in memory only, for this
+  process's next knocks, and the TV's last-heard and last-searched times per phone likewise.
 
 ## 13. The doorbell (TV wakes the phone)
 
@@ -603,8 +664,9 @@ the library handshake changes; the knock only decides *when* the phone dials.
   or network starts from 1 s again. The waits are on the uptime clock, so the first two run
   under the 10-s wake lock of §8 and the later ones whenever the phone is next awake. It
   reports the bound port in `knockAt`
-  (§6.7). No discovery, no mDNS, no multicast lock: with the screen off the phone's APF drops
-  multicast, so the TV wakes it by unicast to the address it last saw.
+  (§6.7). The phone advertises nothing: no mDNS, no multicast lock. With the screen off its APF
+  drops multicast, so the TV wakes it by unicast: at the address it last saw, and when that
+  reaches no listener, at the hosts of the TV's own LAN (the search of §13.4).
 - A failed `accept` (descriptor exhaustion, an aborted connection) does not stop the listener:
   it waits 100 ms, doubling to at most 1 s, and accepts again. **Five failures in a row** with
   no accept working between them mean the socket has stopped listening (the platform can end a
@@ -615,16 +677,30 @@ the library handshake changes; the knock only decides *when* the phone dials.
   the 10-s wake lock, so the check and the rebind are not left for the phone's next wake.
 - Accepted only from a private IPv4 peer (10/8, 172.16/12, 192.168/16) on a private local
   address; anything else is closed at once.
-- One handshake at a time; a **2-second** total deadline from accept, however the bytes dribble.
+- One handshake at a time; a **3.5-second** total deadline from accept to `knockOk`, however the
+  bytes dribble. A phone woken from deep sleep by the TV's SYN can take a second or more to
+  schedule the listener and build the hello. A valid knock whose reply would be past the deadline
+  is dropped with nothing sent and journaled (`doorbell_drop reason=late`, §12).
+- **Wake lock per connection.** Every admitted connection takes its own partial wake lock before
+  the hello is written, for at most **4 s** (the deadline and 0.5 s), released when that
+  connection's handling ends, whatever the outcome; a valid knock has taken the knock's own lock
+  (§13.3) by then. The TV's SYN wakes the phone only long enough to be received, and the
+  handshake must not wait for the next wake. One lock per connection, so a LAN scanner or another
+  phone's knock costs only its own seconds. Refused connections take none.
 - Frames are one strict JSON object per line (the §2 reader: no duplicate keys, exact types),
   UTF-8, at most **512 bytes** before the terminating LF. Anything longer, not UTF-8, or not a
   valid frame closes the connection with nothing sent.
-- **Admission:** per peer address, at most one handshake per 5 s and 6 per minute; across all
-  peers, at most 30 per minute, all in real time (`SystemClock.elapsedRealtime`, which keeps
-  counting through deep sleep). Counted when the phone greets a connection; connections over
-  any limit are closed unanswered and count against nothing, so one busy device on the LAN
-  cannot keep a paired TV out. A TV retry is therefore useful after a failed connect (never
-  admitted), not after a refused proof.
+- **Admission:** per peer address, at most one handshake per **3 s** and **12 per minute**; across
+  all peers, at most **60 per minute**, all in real time (`SystemClock.elapsedRealtime`, which keeps
+  counting through deep sleep). Loose enough for a TV's own follow-up rounds and its LAN search
+  (§13.4) to land, since a refusal reads on the TV as a phone that never answered. Counted when
+  the phone greets a connection; connections over any limit are closed unanswered and count
+  against nothing, so one busy device on the LAN cannot keep a paired TV out. A TV retry is
+  therefore useful after a failed connect (never admitted), not after a refused proof.
+- **Compatibility.** None of this is on the wire. A phone from before these values allows one
+  handshake per 5 s and 6 per minute (30 per minute across peers) and drops a knock 2 s after
+  accepting it; a current TV keeps its gaps above those limits (§13.4), and its longer waits
+  only mean it hears such a phone's reply in time.
 
 ### 13.2 Exchange
 
@@ -712,33 +788,49 @@ stored endpoint (step 3), never written to the pairing store by the knock:
      another TV whatever the ping said → that session is in use and is not taken over (`busy`;
      one lost pong must not switch the person's TV under them, so no ping is sent then);
    - otherwise, including a control line that did not answer, the non-user resume (`resume`):
-     a control-v2 resume to the **stored, verified endpoint**, then, if that fails, to the
-     knocking peer's address at the stored port (`ResumeCandidates`: a different host never
-     goes ahead of the verified endpoint). A valid proof shows the knocker holds the pairing
-     key, and control v2 authenticates the TV again, so this finds a TV whose DHCP address
-     changed without trusting the knock. Failures are silent, never mark the pairing for repair
-     and never move the screen; a resume that succeeds updates the stored endpoint as any
-     resume does. On success the library opens through §3 as after any authentication. When the
-     phone replied `ask`, this step asks its owner first instead (§13.5).
+     a control-v2 resume to the TV, its candidates being the **stored, verified endpoint** and
+     the knocking peer's address at the stored port (`ResumeCandidates`). A knock's own resume
+     dials moments after the knock arrived, so its source is where the TV is now and the stored
+     endpoint may be a DHCP lease ago: it dials the **knock's address first**, then the stored
+     endpoint (once only when the two are the same). Every other resume holding a knock's
+     address (the prompt's Connect, perhaps minutes later, §13.5; connect on open joined by a
+     knock) keeps it behind the verified endpoint. A valid proof shows the knocker holds the
+     pairing key, and control v2 authenticates whatever answers there, so this finds a TV whose
+     DHCP address changed without trusting the knock: a resume writes an endpoint only once that
+     proof holds. Failures are silent, never mark the pairing for repair and never move the
+     screen; a resume that succeeds updates the stored endpoint as any resume does. On success
+     the library opens through §3 as after any authentication. When the phone replied `ask`,
+     this step asks its owner first instead (§13.5).
+     **Connect cut-off.** A knock's own resume races the TV's grace (§13.4) with a `/library`
+     dial still to come, and the TV answered across this LAN a moment ago, so each of its dials
+     gives up on a silent TCP connect and WebSocket upgrade after **3 s**. That bound covers only
+     the connect and upgrade: once the TV has answered, upgrade and handshake together keep
+     control's ordinary 6-s window. Every other resume keeps the 6-s window for the connect too.
      **Second sweep.** The TV reached this phone a moment ago, so a dial it did not answer is a
      fault a second long, not a TV that is off. When every failed dial of the sweep was the
      network's (no answer, a refusal, the TV closing after the upgrade, or a `surface`,
-     `locked`, `busy` or `storage` denial) and the phone is still on Wi-Fi, the resume waits
-     1 s and dials the same endpoints once more, in the same order. If the last dial got no
-     answer at all and no stream was being served in the last 3 s, the phone first drops its
+     `locked`, `busy` or `storage` denial) and the phone is still on Wi-Fi, the resume dials the
+     same endpoints once more, in the same order. If the last dial got no answer at all (no
+     SYN-ACK or no route; a window that ran out after the TV answered the upgrade is not that)
+     and no stream was being served in the last 3 s, the phone first drops its
      Wi-Fi direct link to that address (journal `link_release reason=knock_unanswered`, under the 5-s release
      dedupe every path shares): a knock that crossed the LAN and a dial that then went unheard
-     is the one-sided link. Once only; a denial that questions the pairing or the protocol is
-     never asked for twice. This holds for a knock's resume, the prompt's (§13.5), and connect
-     on open (§3) once a knock has joined it; connect on open alone has no knock behind it
-     and stays one sweep.
+     is the one-sided link. A knock's own resume starts the second sweep at once, or **750 ms**
+     later only when that release actually happened (the link needs a moment to come down
+     before a dial can take the router path); every other resume waits 1 s. Once only; a
+     denial that questions the pairing or the protocol is never asked for twice. The second
+     sweep holds for a knock's resume, the prompt's (§13.5), and connect on open (§3) once a
+     knock has joined it; connect on open alone has no knock behind it and stays one sweep.
+     So a knock's dial-back, both sweeps of two silent candidates, costs at most about 12 s
+     before the `/library` dial, inside the TV's 30-s grace.
 4. The visible screen never changes because of a knock.
 
 Every valid knock also restarts the ready window's clock (§8.1).
 
 Known limitation: `cast_live` and `busy` are decided after the phone has sent `knockOk`, so a TV
 knocking a phone that is merely busy with another TV (or casting) sees no link within its grace
-and may show its "couldn't wake" hint, though the phone is awake and well.
+and may show its `no_link` hint (§13.4), though the phone is awake and well. The phone's
+journal says which (`knock outcome=busy`, `cast_live`, or `resume started=false`, §12).
 
 ### 13.4 The TV's side
 
@@ -754,9 +846,13 @@ authenticating from a host deletes every other entry at that host. Excluded from
 device transfer; entries for phones no longer paired are pruned at start-up, and Forget / Forget
 all delete them. Addresses, keyIds and titles are never logged.
 
+In memory only, for the life of the TV process: per phone, the host a LAN search last found
+(below), when the TV last heard the phone (below, **Direct-link repair**) and when it last
+searched for it.
+
 **When it knocks.** Only while the TV app is STARTED, its control server is listening on the LAN,
 no phone's `/library` socket is authenticated (the TV holds one controller at a time, so waking a
-second phone would displace the first), and a phone has both halves of a stored address. A start
+second phone would displace the first), and some phone is a target (below). A start
 owed while a phone is linked is dropped (`knock_skip reason=linked`), unless the last link is
 **lost** in the same STARTED period with no round run since: then that start is owed again, still
 within the gaps. Lost means the 60-s `/library` ping went unanswered for 20 s (§3; a close code
@@ -770,17 +866,33 @@ Close frame: the setting turned off, media access revoked, the ready-mode idle h
 owes nothing, since knocking then would show a false "Couldn't wake your phone"
 or undo the hang-up; nor does a link the TV closes itself (superseded by a newer one from the same
 phone, or its phone forgotten). A phone gone without a close counts as linked until that ping
-timeout.
+timeout, or until the quiet-socket check below finds it dead.
 
 **Which phone.** Targets are paired, unlinked phones with a full stored address, one keyId per
-host (the most recently proven at that host). A round knocks them one at a time, most recently
-proven first (ties and 3-field entries by keyId), and moves to the next only when a phone never
-answered `knockOk` (unreachable, no hello, silent after the proof, or no key), after that phone's
-retries, or answered `declined` (its owner said "Not now"; another phone may still answer). It
-ends at the first plain or `ask` `knockOk`, at no LAN address (a start stays owed), at a stop, or
-when a link comes up; a phone that answered but did not link within the grace never hands the
-round to another phone. The round's outcome ranks `answered` over `asked` over `declined` over
-the failures.
+host (the most recently proven at that host; a host a linked phone holds is skipped); after them,
+paired, unlinked phones with **no stored host**, which only a search can reach (a phone with a
+host and no port never had a `/library` link, so it has no doorbell to knock). Such a phone may be
+a pairing long gone, so it is a target only while a host found for it earlier in this process is
+remembered, or in a start or key round when it has not been searched for in this STARTED period
+and its search is due (below): at most one search per STARTED period. A round knocks targets one
+at a time, most recently proven first (ties and 3-field entries by keyId), and moves to the next
+only when a phone never answered `knockOk` (unreachable, no hello, silent after the proof, or no
+key), after that phone's retries, or answered `declined` (its owner said "Not now"; another phone
+may still answer). It ends at the first plain or `ask` `knockOk`, at no LAN address (a start stays
+owed), at a stop, or when a link comes up; a phone that answered but did not link within the grace
+never hands the round to another phone. The round's outcome ranks `answered` over `asked` over
+`declined` over the failures.
+
+**One phone's part of a round**, in order:
+
+1. Its **stored address**, when it has one: the client's attempts below, then, if it still
+   reached nothing, the direct-link repair and the port sweep below.
+2. Only when that never got a connection through (unreachable after all of the above) or there
+   is no stored address: the host a LAN search **found** for it earlier in this process, if one is
+   remembered and differs from the stored address, knocked once.
+3. Then a **LAN search**, when one is due. A listener that took the connection at the stored
+   address and said nothing, or went silent after the proof, is almost certainly the phone (slow,
+   or holding its admission), so it is never searched past.
 
 - **Start knock:** once per STARTED period, when the app is STARTED and the control server is
   listening (in either order). A new control-server bind or relisten while still STARTED makes a
@@ -794,23 +906,32 @@ the failures.
 - **Knocking again by itself:** a round no phone heard (unreachable, no hello, or silent after
   the proof), and a phone that answered plainly but did not link within the grace, are knocked
   again without a key after **10 s, 20 s, 45 s and 90 s** (each counted from the end of the
-  round or grace before it), then no more until a start, a rebind or a key begins a new series.
-  The faults behind them are short and clear by themselves: a phone whose Wi-Fi was asleep, a
-  process the platform is restarting, a direct link one side still holds. Each wait is past
-  the phone's 5-s gate and the series stays under its six a minute (§13.1). Such a round goes
-  through every check a start does (a link, an ask window or a decline meanwhile drops it), is
-  journaled `trigger=again`, and leaves the idle screen as it was until a phone answers it: its
-  own failures add no "Couldn't wake" hint to a screen that showed none.
+  round or grace before it). The faults behind them are short and clear by themselves: a phone
+  whose Wi-Fi was asleep, a process the platform is restarting, a direct link one side still
+  holds. Each wait is past an older phone's 5-s gate and the series stays under its six a minute
+  (§13.1). Such a round goes through every check a start does (a link, an ask window or a
+  decline meanwhile drops it), is journaled `trigger=again`, and is quiet: it shows nothing new
+  until a phone answers it, and its own failures add no hint to a screen that showed none.
   `asked` and `declined` are never knocked again (the phone has answered), nor are no LAN
   address and no key (not the phone's to fix). A start that is itself still owed (it found no
   LAN address) is made as that start, never as a knock again.
+- **Slow tail:** once those four are spent, a round whose best outcome was **unreachable** (it
+  reached no listener at all, stored, swept, found or searched) is followed by one more quiet
+  round every **2 minutes**, for as long as the next one would begin within **30 minutes** of the
+  start of the series, so a phone that comes back to the Wi-Fi is still found. Only after
+  unreachable: a phone that took the connection is there and is knocked again only by the four
+  gaps, and a phone that answered and never linked is never tailed (each knock would have it dial
+  again every two minutes for half an hour). Tail rounds are journaled `trigger=tail`, follow
+  every rule of a knock made again, and end with the series (a link, a new start, rebind or key
+  series, or a stop).
 - **Whom a knock made again wakes:** nobody asked for it, so it must not take the TV from a
   phone in use. While a cast is loading or playing it knocks nobody and its series ends (the
   cast's control session is the link). While a phone holds the TV's control socket it knocks
   that phone alone, and nobody when that phone cannot be knocked (linked, or no stored
   address); the holder itself is still knocked because the TV never times a control socket
   out, so the one it holds may be what a sleeping phone left behind. With no control socket
-  it knocks every phone a start would. Start, rebind and key rounds are unchanged.
+  it knocks every phone a start would. Start, rebind and key rounds are unchanged. This holds
+  for tail rounds too.
 - **Lost link:** when the last link is **lost** (above) while STARTED, the TV knocks 5 s later
   (the phone re-dials its library socket by itself 2 s after losing it while control lives, and
   that must win when it can). That knock is ahead of the series, not part of it: when it fails,
@@ -823,23 +944,45 @@ the failures.
   as a failure.
 
 **Client.** Connect within 2.5 s (bound to the TV's LAN address, as the control server is),
-`knockHello` within 1.5 s, `knockOk` within 2 s; lines of at most 512 bytes, strict UTF-8 (a
-malformed one is a protocol failure). Up to 2 attempts per phone, 1.5 s apart, only when the
-connect failed or timed out, or there was no LAN address. Once a connection is made nothing is
-retried: the phone counts its admission budget when it greets and closes over-limit connections
-before greeting (§13.1), so a second try 1.5 s later would be refused. Any failure after the
-connect and before the proof is sent counts as "no hello"; "silent" is no reply after the proof.
-A missing or undecodable key, or a phone forgotten mid-round, ends that phone's knock with no
-hint.
+`knockHello` within **2.5 s** of the connect, `knockOk` within **3.5 s** of the proof; lines of at
+most 512 bytes, strict UTF-8 (a malformed one is a protocol failure). The phone may take up to
+its own 3.5-s deadline (2 s on an older phone) and acts on a knock it answers late, so reading a
+slow reply as silence would move a round on to another phone, or knock again a phone that is
+already dialling. Up to 2 attempts per phone, 1.5 s apart, only when the connect failed or timed
+out, or there was no LAN address. Once a connection is made nothing is retried: the phone counts
+its admission budget when it greets and closes over-limit connections before greeting (§13.1).
+Any failure after the connect and before the proof is sent counts as "no hello"; "silent" is no
+reply after the proof. A missing or undecodable key, or a phone forgotten mid-round, ends that
+phone's knock with no hint.
+
+**The TV's own network.** After standby the TV's Wi-Fi often comes back after the app does. A
+knock whose socket cannot bind the TV's LAN address, or whose connect fails with the TV's own
+network unusable (`EADDRNOTAVAIL`, `ENETUNREACH`, `ENETDOWN`, `ENONET`; Android reports these in
+the exception text), ends in **no LAN**, never unreachable: it is retried with the attempts
+above, adds no hint, and is never knocked again as a failure. A round that made the start and
+met no LAN has not made it: the start is owed again at once (still within the start gap), at
+most **10** times per STARTED period, with the screen saying "Waking your phone…" meanwhile;
+after that it is dropped (`knock_skip reason=no_lan`) until the next control-server bind or
+relisten owes a start again and restores the count. A round made again that met no LAN is owed
+as one made again.
 
 **Direct-link repair.** A Wi-Fi direct (TDLS) link the phone has dropped and the TV still holds
 swallows everything the TV sends that phone, knocks included, for up to about 50 s. So when a
-phone's connect attempts all failed, the TV checks the path once per phone and series of rounds:
-if TDLS is supported, no cast is loading or playing, no media byte arrived in the last 45 s, the
-last library link ended at least 45 s ago (the phone drops its own end up to 32 s after traffic
-stops, and a teardown before that is the blackout this cures) and the phone does not answer a
-1.5-s probe, it tears its own end of the link down (journal `tdls_teardown site=KNOCK`), waits
-0.5 s and knocks once more before the port sweep. A phone that answers the probe is left alone.
+phone's connect attempts at its stored address all failed, the TV checks the path once per phone
+host and series of rounds: if TDLS is supported, no cast is loading or playing, no media byte
+arrived in the last 45 s, the TV last **heard** the phone at least **45 s** ago (the phone drops its
+own end up to 32 s after traffic stops, and a teardown before that is the blackout this cures)
+and the phone does not answer a 1.5-s probe, it tears its own end of the link down (journal
+`tdls_teardown site=KNOCK`), waits 0.5 s and knocks once more before the port sweep. A phone that
+answers the probe is left alone. Heard is on the elapsed-realtime clock, which counts deep sleep:
+the last frame the TV read from that phone's control or `/library` socket, the socket's
+authentication, or the socket's end. The phone answers pings without the app, so a healthy idle
+link reads no frame for minutes and its end is when the two last talked; but a link that ended
+while the TV slept (its elapsed time ran 5 s or more past its uptime since the last mark), or one
+the quiet-socket check found dead, keeps its earlier mark, because nothing crossed it meanwhile.
+A Close frame the phone sent is heard outright. A check refused for being too soon is journaled
+(`knock_repair skip=too_soon`) and does not use up the series' one repair; every other reason a
+repair did not run is journaled too (§12).
 
 **Port sweep.** The phone's listener may re-bind to another of 47670..47679 when its process
 restarts, and the TV learns the port only from a `knockAt` over a live link. So when a phone's
@@ -849,36 +992,122 @@ sends no hello (another app's listener, or a phone process still starting) and s
 port that sends a hello and then answers any `knockOk` or goes silent after the proof, or when the
 4 s run out. A port whose knock the phone accepts (any `knockOk`) becomes the stored port.
 
+**LAN search.** A phone whose stored address reached no listener, or that has none, may be on a
+new DHCP address the TV has never seen. The TV then looks for its listener across its own network:
+
+- **Hosts.** The prefix length comes from the `LinkProperties` of the network that carries the
+  TV's LAN address (else from the interface holding it; unknown is read as /24; longer than /30
+  searches nothing). A **/22 or narrower** prefix is searched whole; a wider one only in the /24
+  holding the TV and the /24 holding the stored phone host (when that is inside the TV's
+  network). Never the TV itself, the network or broadcast address, anything that is not private
+  IPv4, the stored host, or a host a knock connected to in the last 6 s (the phone there would
+  refuse another). Nearest the TV or the stored phone host first.
+- **Ports.** The phone's first two bind choices: every host at **47670**, then every host at
+  **47671**. The stored address, when no knock connected to it in the last 6 s, goes last, so a
+  phone that wakes during the search is still reached there.
+- **How.** Up to **128** connects at once, each with a **2-s** connect timeout, the whole search
+  within **12 s**, cancelled on a stop. A connect that succeeds runs the ordinary knock exchange at
+  once (a bare probe would spend the phone's admission); the HMAC proof is the identity check,
+  so another device or another phone simply fails it. With every host silent this reaches 768
+  (host, port) pairs: a /24 at both ports, and of a /22 only the nearest. A host that refuses at
+  once costs milliseconds, so a real LAN gets further.
+- **When it ends.** At the first host that replies `knockOk` in any form. A later phone of the
+  same round does not search again: it knocks only the (host, port) pairs that greeted the
+  round's first search, one at a time, each after the 6-s admission gap.
+- **How often.** Per phone, at most one search per **2 minutes** in a start or a knock made again,
+  one per **30 s** in a key round, and one per **6 minutes** in the slow tail (each search
+  ARP-resolves a few hundred absent addresses, a broadcast that wakes every power-saving Wi-Fi
+  device in the home). A phone with no stored host is searched for only by a start or a key
+  round, once per STARTED period. A search counts as made only once it has run to its end.
+- **What a found host is worth.** `knockOk` is unauthenticated: anything on the LAN can send one.
+  So a found host is **never stored**; the `/library` authentication that follows records the
+  host as any does. A plain or `ask` reply from a host other than the stored one is remembered
+  in memory for this process's next knocks (step 2 above), tied to the stored entry as it was
+  then: a newer proven host from an authenticated socket wins, and an authenticated control or
+  `/library` socket from that phone forgets it. A found host is also forgotten when its phone
+  answered and did not link within the grace, and when a knock there gets anything but a
+  `knockOk`. A reply from an unproven host ends the search and that phone's part of the round,
+  but may hold rounds off no longer than a proven one would: its `ask` holds automatic rounds off
+  only for the ask window, and its `declined` never switches off the period's start rounds (only
+  a decline at a proven address does). Every search is journaled `knock_search` (§12).
+
 **Gaps and grace.** Start rounds are at least 6 s apart; a start inside the gap is postponed to
-the gap's end. Because the phone's per-peer gate counts 5 s from accepting a connection, each
-phone's first knock in a round also waits until 6 s after the last successful connect to that
-phone. Key rounds are 10 s apart. After `knockOk` the TV allows **15 s** for the phone's link
-(one 6-s connect timeout, the 1-s pause and a second dial, §13.3);
-returning to the app inside those 15 s shows "Waking your phone…" for the rest of that window
-instead of knocking again, unless the control server re-bound while the app was STARTED (the
-TV's address may have changed, so it knocks, still within the gaps). A link coming up ends the round. These timings are held for the life
-of the TV process (leaving and reopening the app keeps them) and are not persisted.
+the gap's end. The phone's per-peer gate counts from accepting a connection (3 s on a current
+phone, 5 s on an older one), so each phone's first knock in a round also waits until 6 s after
+the last successful connect to that phone's host. Key rounds are 10 s apart. After `knockOk` the
+TV allows **30 s** for the phone's link: the phone's liveness ping, its dial-back (up to two sweeps,
+§13.3) and the `/library` handshake, each slower on a phone woken from deep sleep. Returning to the
+app inside those 30 s shows "Waking your phone…" for the rest of that window instead of knocking
+again, unless the control server re-bound while the app was STARTED (the TV's address may have
+changed, so it knocks, still within the gaps). When the grace runs out with no link, the reason
+becomes "no link" and the phone is knocked again by the series' gaps (never the tail). A link
+coming up ends the round, and so does an authenticated **control** socket from any phone: it is
+awake and talking to this TV whether or not its `/library` socket follows, so the round and its
+series end, the face goes quiet (journal `knock_control_link`), and a start owed then is dropped
+unless a rebind is owed. These timings are held for the life of the TV process (leaving and
+reopening the app keeps them) and are not persisted.
+
+**A quiet socket after standby.** Each time the app becomes STARTED, every authenticated
+`/library` socket from which the TV has read no frame for **30 s** or more is checked before it may
+hold the start's knock off: its ping interval is set to **1 s** and its pong timeout to **4 s** for
+one round trip, then put back to 60 s / 20 s (the phone's Ktor client answers pings itself, so
+nothing changes on the wire). A dead one closes as a ping timeout, which is **lost**, so the start
+it held off is owed again. Without this, a socket a phone left while the TV slept would count as
+linked for up to the 60-s ping and its 20-s timeout. Journal `library_verify` (§12).
+
+**Patience.** One unanswered round is usually a phone whose Wi-Fi was asleep, and the 10-s knock
+after it links. So while knocks made again are still to come (one waiting, owed, or out now), the
+screen keeps saying "Waking your phone…" instead of the hint until both **35 s** have passed since
+the series began and at least two rounds of the series have ended (a first round that searched
+can run past 25 s, so the knock after it may still be out at 35 s). A phone that answered keeps
+its own 30-s grace above.
 
 **Idle screen.** "Linked" means any phone's library socket is authenticated, even one sharing an
 empty library.
 
-- "Waking your phone…": while a knock is out, or for 15 s after an answer. A round the TV
-  made again by itself shows nothing new until a phone answers it.
-- Today's text plus "Couldn't wake your phone. Check it's on this Wi-Fi and Flick's battery is
-  set to Unrestricted.": a phone was unreachable, sent no hello, went silent after the proof, or
-  answered but no link came within 15 s. (A phone that is away or has stopped Flick reads the
-  same; a phone busy with another TV can too, §13.3.)
+- "Waking your phone…": while a knock is out; for 30 s after an answer; while a start waits for
+  the TV's own network; and in place of the hint while the TV is still patient (above). A round
+  the TV made again by itself shows nothing new until a phone answers it.
+- Today's text plus a hint once the TV gives up on waking a phone: a phone was unreachable, sent
+  no hello, went silent after the proof, or answered but no link came within 30 s. The hint says
+  why when the TV can tell, from the knocks of the round's first phone at a stored address (else
+  the first it searched for), and journals `knock_face face=unanswered reason=<…>` as it appears:
+  - `refused` — that phone's listener closed on the proof (within 1 s of the proof and 1.8 s of
+    the connect, so not an older phone's 2-s deadline) in two rounds of the series: "Your phone
+    no longer recognises this TV. Pair them again from Flick on your phone.";
+  - `not_running` — the stored address failed only at the connect, at least once refused (the
+    host answered and nothing listens there) and no search found it: "Flick isn't answering on
+    your phone. Open Flick on it once, and check it's on this Wi-Fi." (a phone gone from this
+    Wi-Fi whose address another device now holds reads the same);
+  - `not_found` — only connect timeouts or no route at the stored address, or no stored address
+    and a search that found nothing: "Couldn't find your phone on this Wi-Fi. Check it's on the
+    same Wi-Fi as this TV.";
+  - `no_link` — a phone answered and no link came within the grace: "Your phone heard this TV but
+    didn't connect. Open Flick on your phone.";
+  - otherwise (a hello missing, silence after the proof, or a mix) today's generic hint:
+    "Couldn't wake your phone. Check it's on this Wi-Fi and Flick's battery is set to
+    Unrestricted." A phone busy with another TV can read as `no_link` or generic too (§13.3).
 - "Check your phone to connect": a round ended with a phone answering `ask` and none answering
-  plainly, until a phone links or 60 s pass; then today's quiet text, never the "Couldn't wake"
-  hint (the phone did hear the TV). While it shows, no automatic round starts; a key on the idle
-  screen still may under the key rules (the phone's prompt does not alert twice), and a rebind
-  round owed meanwhile runs when the window ends.
+  plainly, until a phone links or 60 s pass; then today's quiet text, never the hint (the phone
+  did hear the TV). While it shows, no automatic round starts; a key on the idle screen still may
+  under the key rules (the phone's prompt does not alert twice), and a rebind round owed
+  meanwhile runs when the window ends.
 - A round that ended `declined` (some phone declined and none answered plainly or `ask`): today's
-  quiet text, and no more automatic rounds for the rest of that STARTED period, or until a
-  phone links: its owner connected after all, so a link lost after that is knocked back.
-- Today's quiet text otherwise: no round yet, no LAN, no stored address or key, after a link
-  comes up, and after that link is later closed by the phone. When the last link is lost instead,
-  a start dropped for "linked" may be owed again (above), and the face then follows that round.
+  quiet text; when the decline came from a proven address, no more automatic rounds for the rest
+  of that STARTED period, or until a phone links: its owner connected after all, so a link lost
+  after that is knocked back.
+- Today's quiet text otherwise: no round yet, no stored address or key, after a link or a control
+  socket comes up, and after that link is later closed by the phone. When the last link is lost
+  instead, a start dropped for "linked" may be owed again (above), and the face then follows that
+  round.
+
+**Compatibility.** Nothing here changes the wire. A current TV knocking an older phone keeps its
+gaps above that phone's 5-s, six-a-minute gate (§13.1) and simply hears its 2-s replies in time.
+An older TV knocking a current phone waits 1.5 s for the hello and 2 s for `knockOk` (a phone
+slower than that reads to it as not answering, and is knocked again) and allows only 15 s of
+grace; a current phone's knock resume, with its 3-s connect cut-off (§13.3), aims to land inside
+that too. Such a TV does no LAN search, no tail and no quiet-socket check, and shows only the
+generic hint.
 
 ### 13.5 The phone's reply and the "Connect?" prompt
 

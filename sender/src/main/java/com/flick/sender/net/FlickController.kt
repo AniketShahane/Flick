@@ -28,6 +28,8 @@ import com.flick.sender.library.SilentResumeKind
 import com.flick.sender.library.TvConnectMode
 import com.flick.sender.library.TvLibrary
 import com.flick.sender.library.TvReadyService
+import com.flick.sender.library.TvWakeStatus
+import com.flick.sender.library.TvWakeStatusPolicy
 import com.flick.sender.WifiAssociationMonitor
 import com.flick.sender.currentProcessImportance
 import com.flick.sender.currentVideoAccess
@@ -1038,16 +1040,40 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
 
     internal fun readyServiceRestarted(): String? = tvLibrary.readyServiceRestarted()
 
+    /** The ready-mode self-check alarm fired (library contract §8.1). */
+    internal fun onReadySelfCheck() = tvLibrary.onReadySelfCheck()
+
+    /** The process has just started, whatever started it. */
+    internal fun onProcessStart() = tvLibrary.onProcessStart()
+
+    /**
+     * Settings' answer to whether the TV can wake this phone. [batteryExempt] and [restricted]
+     * are read by the screen on each resume; the rest is read here.
+     */
+    internal fun tvWakeStatus(batteryExempt: Boolean, restricted: Boolean): TvWakeStatus =
+        TvWakeStatusPolicy.status(
+            libraryOn = tvLibrary.enabled.value,
+            paired = store.last()?.takeIf { !it.needsRepair } != null,
+            mediaAccess = currentVideoAccess(appContext) != MediaAccess.NONE,
+            batteryExempt = batteryExempt,
+            restricted = restricted,
+            serviceRunning = TvReadyService.running,
+            listenerBound = tvLibrary.doorbellBound(),
+            onTvNetwork = TvReadyService.onTvNetwork,
+        )
+
     /**
      * The silent resume for a knock, the app coming to the foreground, or the prompt's
      * Connect: [refreshTvName]'s shape. Nobody tapped Connect for it, so a failure is silent,
      * never marks the pairing for repair and never moves the route.
      *
      * [knockHost] proved the pairing key by knocking, and control v2 authenticates whatever
-     * answers there, so it is tried — at the stored port, after the stored endpoint has
-     * failed — for a TV whose address changed; [ResumeCandidates] never puts a different
-     * host ahead of the verified one. Only a resume that succeeds there writes it, as any
-     * resume does. Every way out journals once; every failure lets the knock's wake lock go,
+     * answers there, so it is tried at the stored port for a TV whose address changed: first
+     * for a knock's own resume, which dials moments after the knock, and behind the stored
+     * endpoint otherwise ([ResumeCandidates.forKnock]). Only a resume that succeeds there
+     * writes it, as any resume does. A knock's resume also gives up on a silent connect sooner
+     * ([SilentResumeRetry]) so it lands inside the TV's grace, and journals every dial. Every
+     * way out journals once; every failure lets the knock's wake lock go,
      * since a knock that arrived meanwhile from the same TV waits on this resume.
      *
      * A resume a knock stands behind sweeps its endpoints once more ([SilentResumeRetry]),
@@ -1055,7 +1081,10 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
      */
     private fun silentResume(pairing: PairingStore.Pairing, knockHost: String?, kind: SilentResumeKind): Boolean {
         if (pairingJob?.isActive == true) return false
-        val candidates = ArrayDeque(ResumeCandidates.forKnock(pairing.host, pairing.port, pairing.tvId, knockHost))
+        val candidates = ArrayDeque(
+            ResumeCandidates.forKnock(pairing.host, pairing.port, pairing.tvId, knockHost, SilentResumeRetry.knockFirst(kind)),
+        )
+        val connectTimeoutMs = SilentResumeRetry.connectTimeoutMs(kind)
         val attempt = beginPairingAttempt()
         _connectSilent.value = true
         val run = SilentResumeRun(pairing.tvId, kind)
@@ -1079,7 +1108,19 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
                         dialed += endpoint.address
                         swept += endpoint
                         dials += 1
-                        val result = control.resume(pairing, endpoint.host, endpoint.port)
+                        val dialStartedAtMs = SystemClock.elapsedRealtime()
+                        val result = control.resume(pairing, endpoint.host, endpoint.port, connectTimeoutMs)
+                        if (kind == SilentResumeKind.KNOCK) {
+                            IncidentJournal.record(
+                                "knock_resume_dial",
+                                "dial" to dials,
+                                "sweep" to sweep,
+                                "ms" to SystemClock.elapsedRealtime() - dialStartedAtMs,
+                                "outcome" to result.javaClass.simpleName,
+                                "upgraded" to ((result as? ControlClient.Result.TimedOut)?.upgraded == true),
+                                "knock_host" to (endpoint.host == knockHost),
+                            )
+                        }
                         if (!pairingGate.isCurrent(attempt)) {
                             outcome = "superseded"
                             return@launch
@@ -1121,13 +1162,12 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
                     if (!again) break@sweeps
                     // A knock that just crossed the LAN and a dial that then went unheard is the
                     // one-sided direct link; a stream still flowing proves the link instead.
-                    if (!servedWithin(PhoneDirectLink.SERVING_PROOF_MS)) {
-                        unheardHost?.let { releaseDirectLink(it, "knock_unanswered") }
-                    }
+                    val released = !servedWithin(PhoneDirectLink.SERVING_PROOF_MS) &&
+                        unheardHost?.let { releaseDirectLink(it, "knock_unanswered") } == true
                     // The first sweep may have used most of the knock's lock, and the wait below
                     // does not count down while the phone sleeps.
                     TvReadyService.extendKnockWake()
-                    delay(ResumeRetryPolicy.RETRY_DELAY_MS)
+                    delay(SilentResumeRetry.pauseMs(kind, released))
                     if (!pairingGate.isCurrent(attempt)) {
                         outcome = "superseded"
                         return@launch
