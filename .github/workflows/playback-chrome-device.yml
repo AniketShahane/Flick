@@ -33,10 +33,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Not the android-tv images: under this workload both (API 34 x86, API 36 x86_64)
-          # dropped off adb within two minutes, mid-test, on every run. google_apis with
-          # the TV profile is the image the cast check settled on for the same reason.
-          - { api: 36, image: google_apis, abi: x86_64, device: tv_1080p }
+          # Real TV images: a google_apis image boots in touch mode, where no D-pad focus
+          # lands and every focus assertion fails. No x86_64 android-tv image is published
+          # for API 34, the verified TV's level.
+          - { api: 34, image: android-tv, abi: x86, device: tv_1080p }
+          - { api: 36, image: android-tv, abi: x86_64, device: tv_1080p }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -80,9 +81,10 @@ jobs:
           # A user-build image trusts only the host key the emulator hands it at boot, and the
           # emulator hands none unless adb has already made ~/.android/adbkey.
           adb start-server
-          # swangle, not swiftshader: the cast check measured swiftshader freezing or killing a
-          # TV emulator in 5 of 6 runs and swangle in none, and this job's own lost emulators
-          # logged "Failed to find ColorBuffer" from the swiftshader renderer.
+          # swangle, not swiftshader: with swiftshader both android-tv images dropped off adb
+          # within two minutes of this job, logging "Failed to find ColorBuffer", and the cast
+          # check measured swiftshader freezing or killing a TV emulator in 5 of 6 runs and
+          # swangle in none.
           nohup "$SDK/emulator/emulator" -avd flick -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics \
             -gpu swangle_indirect -camera-back none -camera-front none > emulator.log 2>&1 &
           EMULATOR=$!
