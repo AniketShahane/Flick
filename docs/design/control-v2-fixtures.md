@@ -85,6 +85,7 @@ The twelfth field grew by `,audio-delay` (56 → 68 bytes, `0x38` → `0x44` in 
 {"t":"setAudioDelay","v":2,"castId":"MDEyMzQ1Njc4OWFiY2RlZg","delayMs":250}
 {"t":"setAudioDelay","v":2,"castId":"MDEyMzQ1Njc4OWFiY2RlZg","delayMs":-5000}
 {"t":"setAudioDelay","v":2,"castId":"MDEyMzQ1Njc4OWFiY2RlZg","delayMs":0}
+{"t":"setAudioTrack","v":2,"castId":"MDEyMzQ1Njc4OWFiY2RlZg","index":1}
 {"t":"cancelLoad","v":2,"castId":"MDEyMzQ1Njc4OWFiY2RlZg"}
 {"t":"stop","v":2,"castId":"MDEyMzQ1Njc4OWFiY2RlZg"}
 {"t":"ping","v":2,"id":"cGluZ19maXh0dXJlX2lkIQ"}
@@ -103,6 +104,7 @@ The twelfth field grew by `,audio-delay` (56 → 68 bytes, `0x38` → `0x44` in 
 {"t":"commandRejected","v":2,"castId":"MDEyMzQ1Njc4OWFiY2RlZg","command":"seek","code":"stale_cast"}
 {"t":"audio_silent","v":2,"castId":"MDEyMzQ1Njc4OWFiY2RlZg","mime":"audio/vnd.dts"}
 {"t":"audio_silent","v":2,"castId":"MDEyMzQ1Njc4OWFiY2RlZg","mime":"unknown"}
+{"t":"audioTracks","v":2,"castId":"MDEyMzQ1Njc4OWFiY2RlZg","tracks":[{"index":0,"lang":"hi","name":"","mime":"audio/eac3","ch":6,"ok":true,"sel":true},{"index":1,"lang":"en","name":"Director's commentary","mime":"audio/mp4a-latm","ch":2,"ok":true,"sel":false},{"index":2,"lang":"und","name":"","mime":"audio/vnd.dts","ch":6,"ok":false,"sel":false}]}
 {"t":"pong","v":2,"id":"cGluZ19maXh0dXJlX2lkIQ"}
 {"t":"busy","v":2,"reason":"active_cast"}
 ```
@@ -114,6 +116,12 @@ The twelfth field grew by `,audio-delay` (56 → 68 bytes, `0x38` → `0x44` in 
 The following categories must reject/close rather than silently coerce: top-level array/string/null; duplicate JSON key; unknown field; absent required field; `v:1`; `"v":"2"`; invalid base64url length; number outside specified bound; `NaN`/`Infinity`; URL with a query/fragment/user-info/redirect/noncanonical token path/wrong peer/wrong port; code that is not four ASCII digits; cap reordered/duplicated/unknown; stale cast command; binary or fragmented message; 16 KiB + 1 decoded bytes.
 
 `setAudioDelay` adds four of its own, each of which must be refused rather than corrected: `"delayMs":5025` and `"delayMs":-5025` (past the bound, and deliberately ON the 25 ms grid so it is the bound that refuses them), `"delayMs":10` (inside the bound, off the 25 ms step), and `"delayMs":25.0` / `"delayMs":2.5e1` / `"delayMs":"25"` (not a JSON integer). The field set is exactly `t,v,castId,delayMs`.
+
+`setAudioTrack` must refuse each of: `"index":16`, `"index":-1`, `"index":1.0`, `"index":1e0`, `"index":"1"`, a missing `index`, and an extra field. The field set is exactly `t,v,castId,index`.
+
+`audioTracks` must refuse each of: `"tracks":[]`; 17 entries; an entry whose `index` is not its position; two entries with `sel:true`; `lang` containing a space, of 36 characters, or empty; `name` with a leading space, of 61 code points, or containing a control character; `mime` empty, non-ASCII, or of 65 characters; `ch` of `33`, `-1` or `2.0`; `ok` given as `"true"` or `1`; an entry with an extra or a missing field; an entry that is not an object; `tracks` that is not an array; and a duplicate key inside an entry (`{"index":0,"index":0,…}`). Duplicate keys are refused at every depth, not only at the top level. Both levels have exactly the keys shown in the fixture.
+
+The platform `org.json` on Android escapes `/` as `\/` when it serialises, so the bytes a TV actually sends for the fixture above carry `audio\/eac3`; every JSON parser reads that back as `audio/eac3`, and the displayed fixture is the canonical text.
 
 For test construction, exactly 16 KiB decoded UTF-8 input is eligible for schema parsing; 16 KiB plus one decoded byte closes 1009 before partial parsing. Pre-auth accepts at most three malformed frames under its existing unauthenticated budget, then closes 1008 generic. Authenticated malformed input may emit one safe `commandRejected` with `code:"malformed"`, then closes 1008. A valid but stale command emits `commandRejected` and keeps the authenticated session open.
 

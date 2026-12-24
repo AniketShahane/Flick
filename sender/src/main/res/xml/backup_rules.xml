@@ -7,6 +7,11 @@
     <!-- Remembered A/V nudges are keyed by that same hash, so they name nothing elsewhere. -->
     <exclude domain="file" path="datastore/flick_audio_delay.preferences_pb" />
     <!--
+      Remembered audio tracks are keyed by that hash too, and per show by the show's name:
+      which shows this phone plays is viewing history, not a preference to carry.
+    -->
+    <exclude domain="file" path="datastore/flick_audio_track.preferences_pb" />
+    <!--
       The remembered subtitles, and the copies those records name. Two reasons, and the
       second is the one that would not be obvious: the records are keyed by the same hash
       of a MediaStore revision that exists only on this phone, so restored they can match
