@@ -519,8 +519,9 @@ the same row. It keeps its `Volume` `contentDescription`.
 - Paused chip: at 28 % height, `Glass` pill, **20 dp** `Spark` pause glyph + "Paused"
   Bricolage 800 **20 sp**.
 - Buffering: keep the existing calm treatment, restyled to the new tokens.
-- Quality flourish (`QualityInfo`): restyle to the new glass; keep the 4.5 s
-  auto-dismiss.
+- Quality flourish (`QualityInfo`): removed in December 2026. Nothing technical
+  goes over the film unless the viewer asks; its readings are in the Stream
+  metrics panel (`docs/implementation.md`, playback chrome).
 
 **Focus order.** The transport reads left-to-right, but focus traverses it **vertically**:
 `END SESSION ↕ subtitles ↕ transport cluster ↕ volume ↕ metrics`, wired with explicit

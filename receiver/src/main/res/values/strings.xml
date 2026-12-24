@@ -335,15 +335,6 @@
     <string name="buffering_stalled_title">The film has stopped arriving</string>
     <string name="buffering_stalled_detail">this TV is still asking %1$s for it</string>
 
-    <!-- T8 · Quality moment -->
-    <string name="quality_decoder">decoder</string>
-    <string name="quality_throughput">throughput</string>
-    <string name="quality_wifi">wi-fi health</string>
-    <!-- Quality-card labels (title-case; the badge uses its own all-caps variants). -->
-    <string name="quality_dolby_vision">Dolby Vision</string>
-    <string name="quality_hdr10">HDR10</string>
-    <string name="quality_direct_play">Direct-play</string>
-
     <!-- T9a · SENDER_NOT_SERVING (amber). The probe or the transport proved the phone was
          answering, so "battery saver paused it" was invented — and "your place is held"
          was a promise fail() cannot keep: it calls controller.stop(), which clears the
@@ -444,15 +435,6 @@
     <string name="playback_finished_chip">Finished</string>
     <!-- Primary transport key past the end of the film. Shown only when a real restart is wired. -->
     <string name="transport_watch_again">Watch again</string>
-
-    <!-- ===== TV — honest readouts & error actions ===== -->
-    <!-- T8 · Quality moment — the resolution half of the card's headline label. -->
-    <string name="quality_resolution_4k">4K</string>
-    <string name="quality_resolution_1440p">1440p</string>
-    <string name="quality_resolution_1080p">1080p</string>
-    <string name="quality_resolution_720p">720p</string>
-    <!-- Anything shorter than 720 lines is named by its own height. -->
-    <string name="quality_resolution_lines">%1$dp</string>
 
     <!-- ===== TV interaction — D-pad, panels, paused rest ===== -->
     <!--

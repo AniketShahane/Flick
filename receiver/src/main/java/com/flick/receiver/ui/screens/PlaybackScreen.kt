@@ -2,9 +2,7 @@ package com.flick.receiver.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.BoundsTransform
-import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -25,7 +23,6 @@ import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -136,14 +133,6 @@ import com.flick.receiver.ui.theme.topScrimBrush
 import kotlinx.coroutines.delay
 import java.util.Date
 import java.util.Locale
-
-/** Transient quality read (T8) — decoder / throughput / band, shown on start. */
-data class QualityInfo(
-    val qualityLabel: String,
-    val decoder: String,
-    val throughput: String,
-    val bars: Int,
-)
 
 /**
  * Which side panel the playback chrome is showing (receiver-expressive-spec.md
@@ -319,7 +308,6 @@ fun PlaybackScreen(
     deviceLabel: String?,
     hdr: HdrType,
     chromeVisible: Boolean,
-    quality: QualityInfo?,
     remoteSeekDeltaMs: Long? = null,
     remoteSeekSpeedLevel: Int = 1,
     remoteSeekHeld: Boolean = false,
@@ -579,45 +567,6 @@ fun PlaybackScreen(
             )
         }
 
-        // T8 quality flourish (glides in on start, holds, fades). It sits below
-        // the top-chrome pills so the two never stack on the same line.
-        //
-        // `transitionSpec` is NOT a composable lambda, so the scheme specs are
-        // resolved here and captured. Every AnimatedContent in this module does
-        // the same.
-        //
-        // No size transform: the default one grows the box from nothing, which
-        // wipe-clips the card in and drags the outgoing one toward the end edge.
-        val qualityTransform = if (reducedMotion) {
-            FlickMotion.cut()
-        } else {
-            ContentTransform(
-                targetContentEnter = fadeIn(FlickMotion.chromeFadeIn()) + scaleIn(
-                    initialScale = 0.96f,
-                    animationSpec = FlickMotion.flickSettleSpatial(),
-                ),
-                initialContentExit = fadeOut(FlickMotion.chromeFadeOut()) + scaleOut(
-                    targetScale = 1.02f,
-                    animationSpec = FlickMotion.flickSettleSpatial(),
-                ),
-                sizeTransform = null,
-            )
-        }
-        AnimatedContent(
-            targetState = quality,
-            transitionSpec = { qualityTransform },
-            contentAlignment = Alignment.TopEnd,
-            contentKey = { it?.qualityLabel ?: "none" },
-            label = "qualityFlourish",
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(safeArea)
-                // Clears the 32.2 dp top-chrome pill row plus a sibling gap.
-                .padding(top = 42.dp),
-        ) { info ->
-            if (info != null) QualityCard(info = info)
-        }
-
         // The picture-orientation hint. Its placement is decided by two rules it
         // has to live inside rather than by where it would be loudest.
         //
@@ -629,10 +578,7 @@ fun PlaybackScreen(
         // pill row, inside the top scrim, centred so that it clears END SESSION on
         // the left and the clock on the right in every chrome state — and it holds
         // that position whether the chrome is up or down, which is what says it is
-        // not chrome. The T8 quality flourish shares the band; it now hugs its own
-        // content at the END rather than spanning the frame, but `OrientationHintPolicy`
-        // still waits it out — two transient cards at once are two things talking,
-        // and that is a sequencing rule, not a clearance one.
+        // not chrome.
         //
         // The value is retained past its own dismissal so the exit has something
         // to draw, exactly as [retainedPanel] does for the side panel.
@@ -640,10 +586,9 @@ fun PlaybackScreen(
         LaunchedEffect(orientationHint) { if (orientationHint != null) retainedHint = orientationHint }
         AnimatedVisibility(
             visible = orientationHint != null,
-            // The quality flourish's vocabulary, and for the same reason: both are
-            // transient cards that resolve over a running decoder. Fade and scale
-            // are `graphicsLayer` properties, so nothing here is ever re-laid-out
-            // while it moves.
+            // A transient card resolving over a running decoder: fade and scale are
+            // `graphicsLayer` properties, so nothing here is ever re-laid-out while
+            // it moves.
             enter = if (reducedMotion) {
                 EnterTransition.None
             } else {
@@ -751,12 +696,11 @@ fun PlaybackScreen(
         }
 
         // Top end, out of the band's column, so it never queues behind or covers a band
-        // card while it waits out a reconnect. That corner is the quality flourish's
-        // too, and the flourish is the one the viewer just asked for, so this gives way.
+        // card while it waits out a reconnect.
         var retainedReconnecting by remember { mutableStateOf<String?>(null) }
         LaunchedEffect(reconnectingTo) { if (reconnectingTo != null) retainedReconnecting = reconnectingTo }
         AnimatedVisibility(
-            visible = reconnectingTo != null && quality == null,
+            visible = reconnectingTo != null,
             enter = if (reducedMotion) EnterTransition.None else fadeIn(FlickMotion.chromeFadeIn()),
             exit = if (reducedMotion) ExitTransition.None else fadeOut(FlickMotion.chromeFadeOut()),
             label = "reconnectingNotice",
@@ -1010,6 +954,15 @@ private fun AnimatedVisibilityScope.TopChrome(
 ) {
     val wifiBand by remember(diagnostics) { derivedStateOf { diagnostics().wifiBand } }
     val wifiRssiDbm by remember(diagnostics) { derivedStateOf { diagnostics().wifiRssiDbm } }
+    // The Wi-Fi pill is a warning, not a readout: a healthy link puts nothing over the
+    // film, and the full reading lives in the Stream metrics panel. Once raised it stays
+    // for the rest of this reveal, so a signal hovering at the threshold cannot make
+    // the pill blink in and out; its dot still turns green if the link recovers.
+    val linkStrained by remember(diagnostics) {
+        derivedStateOf { netLinkStrained(diagnostics().wifiBand, diagnostics().wifiRssiDbm) }
+    }
+    var netPillRaised by remember { mutableStateOf(false) }
+    LaunchedEffect(linkStrained) { if (linkStrained) netPillRaised = true }
     // The top chrome arrives from beyond the panel edge and leaves on a short
     // sink toward it. The travel is parent-owned so enter and exit are one
     // vocabulary, and it is a graphicsLayer transform so nothing over the decoder
@@ -1123,13 +1076,13 @@ private fun AnimatedVisibilityScope.TopChrome(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(9.dp),
         ) {
-            // No band read means no pill — the receiver never guesses a radio. The
-            // pill resolves in the frame the band is first read; the dBm number
-            // inside it then SNAPS between values, because a tweened measurement is
-            // a fabricated measurement. A band change dissolves inside the pill
-            // rather than disposing it.
+            // No band read means no pill — the receiver never guesses a radio — and
+            // neither does a healthy link. The pill resolves in the frame the link is
+            // first read as strained; the dBm number inside it then SNAPS between
+            // values, because a tweened measurement is a fabricated measurement. A
+            // band change dissolves inside the pill rather than disposing it.
             val band = wifiBand
-            if (band != null) {
+            if (band != null && (linkStrained || netPillRaised)) {
                 TelemetryReveal(initiallyVisible = remember { chromeEntering() }) {
                     FlickSwap(target = band, label = "netPill") { b ->
                         GlassPill(
@@ -1165,12 +1118,22 @@ private fun rememberWallClock(): String {
     return remember(formatter, nowMs) { formatter.format(Date(nowMs)) }
 }
 
-/** 2.4 GHz or a weak link is amber; anything else reads healthy. */
-private fun netHealthColor(band: String?, rssiDbm: Int): Color {
-    val congested = band != null && band.startsWith("2.4")
+/**
+ * Whether the TV's own Wi-Fi link is worth a word over the film: a 2.4 GHz radio,
+ * which cannot carry 4K VBR peaks on the verified hardware, or a weak signal. An RSSI
+ * of 0 is the value WifiTelemetry reports when it has none, so only a negative reading
+ * can be weak, and no band read (Ethernet, or a failed read) is never strained.
+ */
+internal fun netLinkStrained(band: String?, rssiDbm: Int): Boolean {
+    if (band == null) return false
+    val congested = band.startsWith("2.4")
     val weak = rssiDbm != 0 && rssiDbm <= WEAK_RSSI_DBM
-    return if (congested || weak) FlickColor.Caution else FlickColor.Live
+    return congested || weak
 }
+
+/** A strained link is amber; anything else reads healthy. */
+private fun netHealthColor(band: String?, rssiDbm: Int): Color =
+    if (netLinkStrained(band, rssiDbm)) FlickColor.Caution else FlickColor.Live
 
 // ── Bottom chrome: the transport panel (spec §5.3) ──────────────────────────
 
@@ -2645,114 +2608,6 @@ private fun BufferingWords(p: BufferingPlate, device: String, modifier: Modifier
     }
 }
 
-/**
- * The cap on [QualityCard]. Two fifths of the 960 dp Android TV band, which every
- * 1080p and 4K panel reports at its own density.
- *
- * The card is normally narrower than this — on the verified TV the widest row is
- * `decoder` at `c2.mtk.dvhe.sth.decoder`, 23 mono glyphs of 16 sp beside a 14 sp
- * label, which lands around 333 dp. Nothing bounds a vendor's decoder name
- * though, and this card sits at the TopEnd of the same band END SESSION occupies
- * on the left, so an unusually long one has to stop rather than walk back across
- * the frame. Past the cap the value ellipsises, which it is already set up to do.
- */
-private val QualityCardMaxWidth = 384.dp
-
-@Composable
-private fun QualityCard(info: QualityInfo, modifier: Modifier = Modifier) {
-    GlassPanel(
-        // Every row below is `fillMaxWidth` + `SpaceBetween`, which is how a label
-        // and its value reach the two edges — so the rows need a bounded width to
-        // distribute against, and dropping the fill is not available. The card had
-        // no width of its own, so what they bounded against was the whole frame the
-        // AnimatedContent hands down: the card spanned the band and underlapped END
-        // SESSION. `IntrinsicSize.Max` asks the widest row what it actually needs
-        // and fixes the card there, which is the one width that keeps both halves
-        // true. The second measure pass it costs is paid once per cast — the card's
-        // content is fixed for the 4.5 s it is up, and its arrival and dismissal are
-        // `graphicsLayer` transforms that never re-measure.
-        modifier = modifier
-            .widthIn(max = QualityCardMaxWidth)
-            .width(IntrinsicSize.Max),
-        shape = FlickShape.Xl,
-        tone = GlassPanelTone.Panel,
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(7.dp),
-        // The `qualityFlourish` AnimatedContent above owns both halves of this
-        // card's arrival and its 4.5 s dismissal. A second entrance latch here
-        // would double the fade and, being one-way, strand the card on the exit.
-        animateEntrance = false,
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text(
-                text = info.qualityLabel,
-                style = FlickType.body(sizeSp = 16, weight = FontWeight.Bold),
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Box(Modifier.size(6.dp).drawBehind { drawCircle(FlickColor.Live) })
-        }
-        QualityRow(stringResource(R.string.quality_decoder), info.decoder)
-        QualityRow(stringResource(R.string.quality_throughput), info.throughput)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = stringResource(R.string.quality_wifi),
-                style = FlickType.monoEyebrow(trackingEm = 0.12f),
-                color = FlickColor.OnPanelLabel,
-                maxLines = 1,
-            )
-            Spacer(Modifier.size(18.dp))
-            Row(
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                repeat(4) { i ->
-                    Box(
-                        modifier = Modifier
-                            .size(width = 4.dp, height = (5 + i * 3).dp)
-                            .background(
-                                if (i < info.bars) FlickColor.Live else FlickColor.TrackBase,
-                                FlickShape.Sm,
-                            ),
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun QualityRow(label: String, value: String) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = label,
-            style = FlickType.monoEyebrow(trackingEm = 0.12f),
-            color = FlickColor.OnPanelLabel,
-            maxLines = 1,
-        )
-        Spacer(Modifier.size(18.dp))
-        Text(
-            text = value,
-            style = FlickType.monoTabular(sizeSp = 16, weight = FontWeight.SemiBold),
-            color = FlickColor.OnSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
 // ── Real-telemetry labels (spec §7 — omit, never fabricate) ─────────────────
 
 /** One chip per telemetry slot, so a refined reading replaces its slot's text in place. */
@@ -2816,8 +2671,7 @@ internal enum class VideoResolutionClass { Uhd, Qhd, Fhd, Hd, Sd, Unknown }
 
 /**
  * The frame's resolution class — the ONE place the receiver decides what to call
- * a picture size, shared by the transport's spec chip and the start-of-cast
- * quality card.
+ * a picture size.
  *
  * **Classified on the long edge, not on height.** A 2.39:1 feature is encoded
  * 1920 × 804 with the letterbox baked out, and every scope film on the drive
@@ -2840,13 +2694,6 @@ internal fun videoResolutionClass(width: Int, height: Int): VideoResolutionClass
         else -> VideoResolutionClass.Sd
     }
 }
-
-/**
- * The line count an SD frame is named by — its short edge, which is what "480p"
- * has always meant. Only [VideoResolutionClass.Sd] needs it; every rung above has
- * a name of its own.
- */
-internal fun videoResolutionLines(width: Int, height: Int): Int = minOf(width, height)
 
 /**
  * `HdrType.NONE` means "SDR" only once the video format is actually known —

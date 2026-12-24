@@ -52,7 +52,6 @@ class PlaybackStagedTest {
                     deviceLabel = "Pixel",
                     hdr = HdrType.NONE,
                     chromeVisible = false,
-                    quality = null,
                     remoteSeekDeltaMs = 10_000L,
                     remoteSeekVisible = true,
                     onBack10 = {},

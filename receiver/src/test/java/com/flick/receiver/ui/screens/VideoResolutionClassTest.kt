@@ -57,12 +57,4 @@ class VideoResolutionClassTest {
         assertEquals(VideoResolutionClass.Sd, videoResolutionClass(720, 480))
         assertEquals(VideoResolutionClass.Sd, videoResolutionClass(640, 360))
     }
-
-    @Test fun standardDefinitionIsNamedByItsShortEdge() {
-        // The only rung with no name of its own falls back to "<lines>p", and the
-        // lines of a frame are its short edge — 480, not 720.
-        assertEquals(480, videoResolutionLines(720, 480))
-        assertEquals(360, videoResolutionLines(640, 360))
-        assertEquals(480, videoResolutionLines(480, 720))
-    }
 }
