@@ -27,7 +27,9 @@ on:
       - 'receiver/src/androidTest/java/com/flick/receiver/net/ControlWireSerializationTest.kt'
       - 'sender/src/main/java/com/flick/sender/ui/screens/AudioTrackList.kt'
       - 'sender/src/main/java/com/flick/sender/ui/screens/AudioTrackLabels.kt'
+      - 'sender/src/main/java/com/flick/sender/ui/screens/AudioDelaySheet.kt'
       - 'sender/src/androidTest/java/com/flick/sender/ui/AudioTrackListSemanticsTest.kt'
+      - 'sender/src/androidTest/java/com/flick/sender/ui/AudioDelayBladeGestureTest.kt'
       - '.github/workflows/audio-tracks-device.yml'
 
 permissions:
@@ -49,8 +51,8 @@ jobs:
           # No x86_64 Android TV image is published for API 34.
           - { module: receiver, api: 34, image: android-tv, abi: x86, device: tv_1080p, tests: 10, classes: 'com.flick.receiver.player.AudioTracksDeviceTest,com.flick.receiver.ui.AudioPanelFocusTest,com.flick.receiver.net.ControlWireSerializationTest' }
           - { module: receiver, api: 36, image: android-tv, abi: x86_64, device: tv_1080p, tests: 10, classes: 'com.flick.receiver.player.AudioTracksDeviceTest,com.flick.receiver.ui.AudioPanelFocusTest,com.flick.receiver.net.ControlWireSerializationTest' }
-          # The phone's Track rows: role, selection, disabled and pending state as TalkBack reads them.
-          - { module: sender, api: 34, image: google_apis, abi: x86_64, device: pixel_6, tests: 3, classes: 'com.flick.sender.ui.AudioTrackListSemanticsTest' }
+          # The phone's Track rows as TalkBack reads them, and the sync blade letting a vertical swipe scroll the sheet.
+          - { module: sender, api: 34, image: google_apis, abi: x86_64, device: pixel_6, tests: 7, classes: 'com.flick.sender.ui.AudioTrackListSemanticsTest,com.flick.sender.ui.AudioDelayBladeGestureTest' }
 
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
