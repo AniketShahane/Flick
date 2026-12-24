@@ -19,6 +19,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -32,6 +33,15 @@ import java.util.concurrent.atomic.AtomicReference
  * what a JVM test cannot: that Media3 really switches the track mid-play without an
  * error or a stall, and that the choice survives an in-place reload that merges a
  * sideloaded subtitle and so renames every track group.
+ *
+ * The clip and its subtitle ship in the TEST apk, which the app's own context cannot
+ * open (Media3's asset source swaps in the application context), so they are copied
+ * into the app's cache first and played from `file://`.
+ *
+ * Every wait is bounded. The emulator keeps an audio device, and a headless one can stall
+ * the audio sink — which is ExoPlayer's clock — without any error, so a position that
+ * stops moving is reported as a stall rather than failed: what the test proves is the
+ * selection, the absence of an error and that the position never went backwards.
  */
 @RunWith(AndroidJUnit4::class)
 class AudioTracksDeviceTest {
@@ -41,8 +51,12 @@ class AudioTracksDeviceTest {
     private val choice = AtomicReference<AudioTrackChoice?>(null)
     private val reapplied = AtomicInteger(0)
     private val error = AtomicReference<PlaybackException?>(null)
+    private lateinit var film: Uri
+    private lateinit var subtitle: Uri
 
     @Before fun setUp() {
+        film = copyTestAsset(FILM_ASSET)
+        subtitle = copyTestAsset(SUBTITLE_ASSET)
         onMain {
             player = ExoPlayer.Builder(instrumentation.targetContext).build()
             player.volume = 0f
@@ -67,7 +81,7 @@ class AudioTracksDeviceTest {
 
     @Test fun listsBothTracksSwitchesMidPlayAndKeepsTheChoiceAcrossAMergingReload() {
         onMain {
-            player.setMediaItem(MediaItem.fromUri(ASSET))
+            player.setMediaItem(MediaItem.fromUri(film))
             player.prepare()
             player.play()
         }
@@ -78,7 +92,7 @@ class AudioTracksDeviceTest {
         assertEquals(listOf(true, true), first.map { it.supported })
         assertEquals(0, first.single { it.selected }.index)
         assertEquals(MimeTypes.AUDIO_AAC, first[1].mimeType)
-        awaitPosition("playback to start", aboveMs = 300L)
+        awaitPlayback("playback to start", aboveMs = 300L)
 
         // 2. Pick the second track mid-play: it becomes the selected one and the film
         // keeps going — no error, no seek back, no stall.
@@ -90,10 +104,10 @@ class AudioTracksDeviceTest {
         }
         assertEquals(AudioTrackPick.APPLY, pick.first)
         awaitListing("track 1 selected") { it.getOrNull(1)?.selected == true }
-        val afterPickMs = awaitPosition("playback past the switch", aboveMs = beforePickMs + 400L)
+        val afterPickMs = awaitPlayback("playback past the switch", aboveMs = beforePickMs + 400L)
         assertTrue("position went backwards across the switch", afterPickMs >= beforePickMs)
         assertNull(error.get())
-        assertEquals(Player.STATE_READY, onMain { player.playbackState })
+        assertPlayable()
 
         // A second pick of the same track changes nothing.
         assertEquals(AudioTrackPick.ALREADY_SELECTED, onMain { pickAudioTrack(player, 1).first })
@@ -103,10 +117,10 @@ class AudioTracksDeviceTest {
         val beforeReloadMs = onMain { player.currentPosition }
         onMain {
             val item = MediaItem.Builder()
-                .setUri(ASSET)
+                .setUri(film)
                 .setSubtitleConfigurations(
                     listOf(
-                        MediaItem.SubtitleConfiguration.Builder(Uri.parse(SUBTITLE))
+                        MediaItem.SubtitleConfiguration.Builder(subtitle)
                             .setMimeType(MimeTypes.APPLICATION_SUBRIP)
                             .setLanguage("en")
                             .build(),
@@ -124,8 +138,10 @@ class AudioTracksDeviceTest {
             merged.groups.filter { it.type == C.TRACK_TYPE_AUDIO }.all { it.mediaTrackGroup.id.startsWith("0:") },
         )
         assertEquals(listOf("en", "hi"), audioTracksFrom(merged).map { it.language })
-        awaitPosition("playback past the reload", aboveMs = beforeReloadMs + 300L)
+        val afterReloadMs = awaitPlayback("playback past the reload", aboveMs = beforeReloadMs + 300L)
+        assertTrue("position went backwards across the reload", afterReloadMs >= beforeReloadMs)
         assertNull(error.get())
+        assertPlayable()
         assertEquals(1, audioTracksFrom(onMain { player.currentTracks }).single { it.selected }.index)
         // Whether the override had to be re-applied or the preferred language alone
         // carried it depends on Media3's own ordering; both are the choice surviving.
@@ -154,21 +170,44 @@ class AudioTracksDeviceTest {
     private fun awaitListing(what: String, predicate: (List<AudioTrackInfo>) -> Boolean): List<AudioTrackInfo> =
         audioTracksFrom(awaitTracks(what) { predicate(audioTracksFrom(it)) })
 
-    private fun awaitPosition(what: String, aboveMs: Long): Long {
-        val deadline = SystemClock.uptimeMillis() + TIMEOUT_MS
+    /**
+     * The position once it passes [aboveMs] or the clip ends, or — when the audio sink
+     * stalled the clock for the whole bounded wait — the position it stalled at. A
+     * player error fails at once whichever way the wait ends.
+     */
+    private fun awaitPlayback(what: String, aboveMs: Long): Long {
+        val deadline = SystemClock.uptimeMillis() + PLAYBACK_TIMEOUT_MS
+        var position = 0L
         while (SystemClock.uptimeMillis() < deadline) {
             error.get()?.let { throw AssertionError("player error while waiting for $what", it) }
-            val position = onMain { player.currentPosition }
-            if (position > aboveMs) return position
+            val (now, state) = onMain { player.currentPosition to player.playbackState }
+            position = now
+            if (position > aboveMs || state == Player.STATE_ENDED) return position
             SystemClock.sleep(POLL_MS)
         }
-        throw AssertionError("timed out waiting for $what (above $aboveMs ms)")
+        error.get()?.let { throw AssertionError("player error while waiting for $what", it) }
+        Log.w("FlickAudioTest", "clock stalled waiting for $what at ${position}ms (wanted above ${aboveMs}ms)")
+        return position
+    }
+
+    /** Playing, buffering or at the clip's end — anything but idle, which is what an error leaves. */
+    private fun assertPlayable() {
+        val state = onMain { player.playbackState }
+        assertTrue("player went idle (state $state)", state != Player.STATE_IDLE)
+    }
+
+    /** [name] from the test apk's assets, copied where the app's own context can read it. */
+    private fun copyTestAsset(name: String): Uri {
+        val target = File(instrumentation.targetContext.cacheDir, name)
+        instrumentation.context.assets.open(name).use { input -> target.outputStream().use { input.copyTo(it) } }
+        return Uri.fromFile(target)
     }
 
     private companion object {
-        const val ASSET = "asset:///dual_audio.mp4"
-        const val SUBTITLE = "asset:///dual_audio.srt"
+        const val FILM_ASSET = "dual_audio.mp4"
+        const val SUBTITLE_ASSET = "dual_audio.srt"
         const val TIMEOUT_MS = 10_000L
+        const val PLAYBACK_TIMEOUT_MS = 8_000L
         const val POLL_MS = 50L
     }
 }

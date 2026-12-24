@@ -15,6 +15,12 @@ on:
       - 'receiver/src/main/java/com/flick/receiver/ui/screens/PlaybackScreen.kt'
       - 'receiver/src/main/java/com/flick/receiver/net/ControlServer.kt'
       - 'receiver/src/main/java/com/flick/receiver/net/AudioTracksFeed.kt'
+      # The wire name's label normaliser.
+      - 'receiver/src/main/java/com/flick/receiver/net/PairingManager.kt'
+      - 'receiver/src/main/java/com/flick/receiver/session/SessionController.kt'
+      - 'receiver/src/main/res/values/strings.xml'
+      - 'receiver/build.gradle.kts'
+      - 'gradle/libs.versions.toml'
       - 'receiver/src/androidTest/assets/**'
       - 'receiver/src/androidTest/java/com/flick/receiver/player/AudioTracksDeviceTest.kt'
       - 'receiver/src/androidTest/java/com/flick/receiver/ui/AudioPanelFocusTest.kt'
