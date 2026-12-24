@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -41,6 +42,7 @@ import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
@@ -66,7 +68,13 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * The A/V nudge, behind the remote's middle segment. Forced cinematic, like every surface
+ * The remote's middle segment: which of the film's audio tracks the TV plays, and the A/V
+ * nudge under it.
+ *
+ * The Track section appears only for a listing of two or more tracks. An older TV sends
+ * none and a one-track film has nothing to choose, and both get the nudge on its own.
+ *
+ * The A/V nudge, Forced cinematic, like every surface
  * the remote raises.
  *
  * Nothing on the wire reports this value back — the TV applies what it is told and says
@@ -87,6 +95,11 @@ private fun AudioDelayContent(controller: FlickController, onDismiss: () -> Unit
     val colors = LocalFlickColors.current
     val haptics = rememberFlickTouchHaptics()
     val delayMs by controller.audioDelayMs.collectAsState()
+    val audio by controller.audioTracks.collectAsState()
+    val listing = audio?.takeIf { it.tracks.size >= 2 }
+    // "Didn't switch" answers the pick it follows; reopening the sheet later must not
+    // find it still standing.
+    DisposableEffect(controller) { onDispose { controller.dismissAudioTrackNotice() } }
 
     BottomSheet(
         onDismiss = onDismiss,
@@ -98,6 +111,28 @@ private fun AudioDelayContent(controller: FlickController, onDismiss: () -> Unit
             stringResource(R.string.audio_delay_title),
             style = FlickText.headlineMedium.copy(color = colors.onSurface),
         )
+        if (listing != null) {
+            Spacer(Modifier.height(14.dp))
+            SectionLabel(stringResource(R.string.audio_track_section))
+            Spacer(Modifier.height(8.dp))
+            AudioTrackList(
+                tracks = listing.tracks,
+                pendingIndex = listing.pendingIndex,
+                onPick = { index ->
+                    controller.setAudioTrack(index)
+                    haptics.toggle(true)
+                },
+            )
+            if (listing.notSwitched) {
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    stringResource(R.string.audio_track_not_switched),
+                    style = FlickText.bodySmall.copy(color = colors.trouble),
+                )
+            }
+            Spacer(Modifier.height(22.dp))
+            SectionLabel(stringResource(R.string.audio_sync_section))
+        }
         Spacer(Modifier.height(5.dp))
         // The one claim this sheet makes about cost, in the seat both sibling sheets put
         // their explanatory line in: the nudge is a decode-time offset on the TV, so it
@@ -167,6 +202,16 @@ private fun AudioDelayContent(controller: FlickController, onDismiss: () -> Unit
                 .padding(vertical = 17.dp),
         )
     }
+}
+
+/** A section's name, in the weight the Subtitles sheet gives its source tabs. */
+@Composable
+private fun SectionLabel(text: String) {
+    Text(
+        text,
+        style = FlickText.titleSmall.copy(color = LocalFlickColors.current.onSurface),
+        modifier = Modifier.semantics { heading() },
+    )
 }
 
 /**
