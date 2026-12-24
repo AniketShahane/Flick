@@ -18,6 +18,7 @@ import com.flick.receiver.player.PlaybackFailureClassifier
 import com.flick.receiver.player.PlaybackPhase
 import com.flick.receiver.player.SessionPlayer
 import com.flick.receiver.summon.SummonWaitPolicy
+import com.flick.receiver.subtitles.OnlineSubtitleCast
 import com.flick.receiver.util.FlickLog
 import com.flick.receiver.util.IncidentJournal
 import kotlinx.coroutines.CoroutineScope
@@ -298,6 +299,16 @@ class SessionController(
      */
     var lastStoppedCastId: String? = null
         private set
+
+    /**
+     * The playing cast's id and the media URL its player fetches, only while the stage
+     * is Active. Read at call time: a reload or reattach may replace the URL.
+     */
+    fun activeCastMedia(): OnlineSubtitleCast? {
+        val active = stage as? MediaStage.Active ?: return null
+        val url = castUrl ?: return null
+        return OnlineSubtitleCast(active.castId, url)
+    }
 
     init {
         controller.setPlaybackFailureListener(::onPlaybackError)

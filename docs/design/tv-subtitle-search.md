@@ -118,6 +118,10 @@ Status codes (`v` stays `1` while every change is additive):
 **Readers are tolerant of additions and strict about types.** The TV ignores unknown
 fields and treats an unknown `status` like `unavailable`; a known field with the wrong
 JSON type, a non-object body, a body over 64 KiB or invalid UTF-8 is `unavailable` too.
+An optional field sent as JSON `null` reads as omitted. The TV requires `v`, `status`,
+`lang` and `results` on an `ok`, and `id` (decimal digits) and a non-empty `name` on each
+result; a missing flag reads as `false`. It keeps at most 30 results, replaces control
+characters in names with spaces and cuts them at 200 code points.
 The phone may add fields within `v:1`; a change that would mislead an older TV bumps `v`,
 and a TV that sees a `v` it does not know treats the reply as `unavailable`.
 
@@ -130,7 +134,9 @@ results=… ms=…` and `tvsubs fetch status=… ms=…`. The download is the on
 counts against the day's allowance, exactly as a tap on the phone is.
 
 TV: connect 3 s, read 45 s, no redirects, the same `HttpURLConnection` settings as the
-media path's `NoRedirectHttpDataSource`, at most 64 KiB read. One search and one fetch in flight; a new search cancels the old one.
+media path's `NoRedirectHttpDataSource`, at most 64 KiB read, and the whole exchange cut
+at 50 s (a body that drips stays inside every read timeout). One search and one fetch in
+flight; a new search cancels the old one by closing its connection.
 
 ## 5. TV experience
 
@@ -143,8 +149,13 @@ media path's `NoRedirectHttpDataSource`, at most 64 KiB read. One search and one
 - **A result row** shows the file name and one meta line: `IN SYNC` (hash match),
   `TRUSTED`, `SDH`, `FOREIGN PARTS`, `MACHINE`, the work and year or `S02E01`, and the
   download count.
-- **Picking one** shows Downloading… on that row. On `attached` the TV returns to the
-  Subtitles panel, where the new track appears and is selected once the reload lands. Any
-  other outcome is one plain sentence on the panel, with the results still there.
+- **Picking one** shows Downloading… on that row; other picks and the language row are
+  inert until it ends. On `attached` the TV returns to the Subtitles panel (focus on Find
+  online), where the new track appears and is selected once the reload lands. Any other
+  outcome is one plain sentence on the panel, with the results still there; picking the
+  row again is the retry. `unknown_id` (the phone has forgotten that list) searches again
+  instead.
+- **A failed search** is one plain sentence and a **Try again** row, which asks the phone
+  afresh. Try again is not offered for an old phone, `no_key` or `bad_key`.
 - **An old phone** (`404`): "Update Flick on your phone to find subtitles from the TV."
   **No answer** from the phone: "Couldn't reach your phone."

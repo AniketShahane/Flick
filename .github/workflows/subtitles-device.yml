@@ -2,15 +2,25 @@ name: Subtitles on device
 
 # Subtitle playback through the TV's real PlayerController and Media3: which text track is
 # selected, whether an attached file loads and draws, and the mid-film reload deadline.
-# Track selection and lazy subtitle loading only happen for real on a device.
+# Track selection and lazy subtitle loading only happen for real on a device. Also the
+# Subtitles and Find subtitles panels under the remote (focus order, Back, the pick guard).
 on:
   workflow_dispatch:
   pull_request:
     paths:
       - 'receiver/src/main/java/com/flick/receiver/player/**'
+      - 'receiver/src/main/java/com/flick/receiver/subtitles/**'
+      - 'receiver/src/main/java/com/flick/receiver/net/PhoneSubtitleClient.kt'
+      - 'receiver/src/main/java/com/flick/receiver/ui/screens/SubtitlesPanel.kt'
+      - 'receiver/src/main/java/com/flick/receiver/ui/screens/FindSubtitlesPanel.kt'
+      - 'receiver/src/main/java/com/flick/receiver/ui/screens/PlaybackScreen.kt'
+      - 'receiver/src/main/java/com/flick/receiver/ui/components/TvFocus.kt'
+      - 'receiver/src/main/res/values/strings.xml'
       - 'receiver/build.gradle.kts'
       - 'gradle/libs.versions.toml'
       - 'receiver/src/androidTest/java/com/flick/receiver/player/**'
+      - 'receiver/src/androidTest/java/com/flick/receiver/ui/SubtitlesPanelFocusTest.kt'
+      - 'receiver/src/androidTest/java/com/flick/receiver/ui/FindSubtitlesPanelFocusTest.kt'
       - 'receiver/src/androidTest/assets/subtitles/**'
       - '.github/workflows/subtitles-device.yml'
 
@@ -31,8 +41,8 @@ jobs:
       matrix:
         include:
           # No x86_64 Android TV image is published for API 34.
-          - { api: 34, image: android-tv, abi: x86, device: tv_1080p, tests: 9 }
-          - { api: 36, image: android-tv, abi: x86_64, device: tv_1080p, tests: 9 }
+          - { api: 34, image: android-tv, abi: x86, device: tv_1080p, tests: 33 }
+          - { api: 36, image: android-tv, abi: x86_64, device: tv_1080p, tests: 33 }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -97,7 +107,7 @@ jobs:
           adb install -r -t receiver/build/outputs/apk/debug/receiver-debug.apk
           adb install -r -t receiver/build/outputs/apk/androidTest/debug/receiver-debug-androidTest.apk
           adb logcat -c
-          adb shell am instrument -w -e class com.flick.receiver.player.SubtitlePlaybackDeviceTest \
+          adb shell am instrument -w -e class com.flick.receiver.player.SubtitlePlaybackDeviceTest,com.flick.receiver.ui.SubtitlesPanelFocusTest,com.flick.receiver.ui.FindSubtitlesPanelFocusTest \
             com.flick.receiver.test/androidx.test.runner.AndroidJUnitRunner | tee instrument.log
           adb logcat -d > logcat.txt
           echo "::group::Flick and Media3 lines from the device log"
