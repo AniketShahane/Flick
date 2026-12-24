@@ -93,7 +93,6 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.LookaheadScope
@@ -281,7 +280,6 @@ internal fun LibraryScreen(
     settled: () -> Boolean = { true },
 ) {
     val colors = LocalFlickColors.current
-    val motionScheme = MaterialTheme.motionScheme
     val reduceMotion = rememberReduceMotion()
     // The shell rebuilds these on every route change; the grid's content captures them, and a
     // new instance there is a new item provider and every composed row run again.
@@ -348,17 +346,11 @@ internal fun LibraryScreen(
         snapshotFlow { currentHidden() }.collect { gone -> if (gone) choosingFolder = false }
     }
 
-    // The entrance plays once, on the first paint after MediaStore resolves. The window
-    // closes it so scrolling back to the top cannot replay it on tiles the lazy grid
-    // recomposes, and the latch it spends is the shell's so a route change cannot replay it.
-    var staggerArmed by remember { mutableStateOf(false) }
-    LaunchedEffect(loading, scoped.isEmpty(), reduceMotion) {
-        if (uiState.entrancePlayed || reduceMotion || loading || scoped.isEmpty()) return@LaunchedEffect
-        uiState.entrancePlayed = true
-        staggerArmed = true
-        delay(StaggerWindowMs)
-        staggerArmed = false
-    }
+    val entrance = rememberLibraryEntrance(
+        uiState = uiState,
+        ready = !loading && scoped.isNotEmpty(),
+        reduceMotion = reduceMotion,
+    )
 
     // Deliberately not snapshot state: it is written and read in the same composition,
     // and observing it would recompose the grid a second time on the frame it flips.
@@ -663,13 +655,7 @@ internal fun LibraryScreen(
                         cardFlip = cardFlip,
                         // The cache window keeps rows composed past the viewport.
                         placed = { item.id in visibleKeys.value },
-                        modifier = Modifier
-                            .animateItem(
-                                fadeInSpec = motionScheme.defaultEffectsSpec(),
-                                placementSpec = motionScheme.defaultSpatialSpec(),
-                                fadeOutSpec = motionScheme.fastEffectsSpec(),
-                            )
-                            .staggeredEntrance(index = index, armed = staggerArmed),
+                        modifier = Modifier.libraryTileMotion(scope = this, index = index, entrance = entrance),
                     )
                 }
             }
@@ -738,46 +724,6 @@ private fun BoxScope.LibraryRefreshIndicator(state: PullToRefreshState, refreshi
             containerColor = colors.surfaceRaised,
             color = colors.primary,
         )
-    }
-}
-
-/**
- * The grid's first tiles arrive in sequence rather than all at once. A graphicsLayer
- * transform only: the lazy grid's own placement must never see moving bounds.
- *
- * [armed] is the window the grid holds open for the whole sequence, and it closes on a
- * timer. A tile that has already joined keeps its layer until its OWN spring is home —
- * the window decides which tiles are part of the entrance, not which of them are allowed
- * to finish it, and a tile composed late or delayed by a janked frame would otherwise be
- * dropped at whatever value the timer found it on.
- */
-@Composable
-private fun Modifier.staggeredEntrance(index: Int, armed: Boolean): Modifier {
-    val spec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
-    val progress = remember { Animatable(0f) }
-    var rising by remember { mutableStateOf(false) }
-    // Keyed on the arming edge and on this tile's own flight, never on the window closing
-    // alone: re-keying it while the spring is running would cancel it mid-dip.
-    LaunchedEffect(armed || rising) {
-        if (!armed) return@LaunchedEffect
-        rising = true
-        delay(index.coerceAtMost(StaggerCapIndex) * StaggerStepMs)
-        progress.animateTo(1f, spec)
-        rising = false
-    }
-    if (!armed && !rising) return this
-    return graphicsLayer {
-        // Modulated per draw op rather than through a buffer. Under the default strategy an
-        // alpha below 1 has the whole tile rasterized offscreen and composited back — a
-        // megabyte and a half of RGBA per tile per frame, on up to twelve tiles at once, on
-        // the one frame budget in the app's life that is already carrying a MediaStore walk
-        // and a 4K frame extract. That buffer is also sized to the tile's bounds, which cuts
-        // off the shadow the poster deliberately casts outside them.
-        compositingStrategy = CompositingStrategy.ModulateAlpha
-        val p = progress.value
-        // Clamped: the spatial spring overshoots by design and opacity must not.
-        alpha = p.coerceIn(0f, 1f)
-        translationY = (1f - p) * StaggerRiseDp.toPx()
     }
 }
 
@@ -1960,16 +1906,6 @@ private const val RefreshFloorMs = 700L
 // The resting silhouette the reduce-motion indicator shows instead of the morph, sized
 // to the shape the morphing one settles at.
 private val RefreshRestingSize = 24.dp
-
-// Entrance stagger: one step per tile up to the twelfth, which is roughly two screens
-// on the widest column count — beyond that the sequence reads as loading, not arrival.
-private const val StaggerStepMs = 35L
-private const val StaggerCapIndex = 12
-private val StaggerRiseDp = 18.dp
-
-// Long enough for the capped sequence plus its settle. After this the grid is a grid:
-// a tile the lazy list recomposes on scroll has not just arrived.
-private const val StaggerWindowMs = 1_200L
 
 private val SearchControlSize = 48.dp
 private val SearchControlGap = 8.dp

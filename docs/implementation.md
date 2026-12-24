@@ -356,6 +356,17 @@ GPU work per frame was over the 8.3 ms budget, so the costly effects are bounded
   Only a backdrop tile warms the small poster: a poster tile already holds it under the same
   key at its own size, and a smaller warm racing that decode left the tile's copy too small to
   reuse.
+- **The entrance never outlives its first second.** The grid's first tiles rise in on a stagger
+  (`ui/screens/LibraryEntrance.kt`), and a tile composed while that window is open waits its turn
+  invisible, up to 420 ms. The window opens once, on the first paint after MediaStore resolves,
+  and closes after 1.2 s or at the first scroll, whichever comes first; a scroll also shows every
+  tile still waiting at once. Its effect is keyed on the screen's state holder alone: keyed on the
+  library's loading flag, a read landing inside the window (a resume, a pull, the TV's refresh)
+  cancelled it while it was open, it never closed, and from then on every tile scrolled into view
+  was held invisible and faded in late, which read as the library losing its cache (Dec 2026).
+  `LibraryEntranceTest` draws the real grid motion under Robolectric and checks every frame of a
+  fling for undrawn tiles; `LibraryImageCacheRuleTest` fails the build on any app call that empties
+  the image memory cache.
 - **A prefetch never decodes.** Library-wide art prefetch and the tap's detail-poster warm
   go to disk through a no-op decoder (`diskOnly()` in `ui/FilmPosterArt.kt`); with the memory
   cache merely turned off Coil still decoded every one, three full-size decodes per film queued

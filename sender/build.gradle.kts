@@ -216,6 +216,14 @@ android {
     namespace = "com.flick.sender"
     compileSdk = libs.versions.compileSdk.get().toInt()
 
+    testOptions {
+        unitTests {
+            // Robolectric reads the merged manifest and resources: the Compose UI tests host
+            // their content in the debug-only ComponentActivity that ui-test-manifest declares.
+            isIncludeAndroidResources = true
+        }
+    }
+
     defaultConfig {
         applicationId = "com.flick.sender"
         minSdk = 26
@@ -515,6 +523,12 @@ dependencies {
     implementation("org.slf4j:slf4j-simple:2.0.16")
 
     testImplementation("junit:junit:4.13.2")
+    // Compose UI drawn for real on the JVM (Robolectric's native graphics), so a test can read
+    // back what a frame put on screen: LibraryEntranceTest checks every frame of a fling for
+    // library tiles that are composed but not drawn.
+    testImplementation(composeBom)
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    testImplementation("org.robolectric:robolectric:4.18.1")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.1")
     // The real org.json, ahead of the stub `android.jar` AGP appends to the unit-test
     // classpath. Without it every platform JSON call throws "Stub!", so a test of the bytes
