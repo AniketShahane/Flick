@@ -656,6 +656,7 @@ class ControlServer(
                     // otherwise report a negative or an invented delay.
                     val rxAtMs = SystemClock.elapsedRealtime()
                     lastRxMs.set(rxAtMs)
+                    library?.onControlHeard(connection.keyId, rxAtMs)
                     if (frame !is Frame.Text || !frame.fin) { closeUnsupported(); return }
                     val text = frame.readText()
                     if (text.toByteArray(Charsets.UTF_8).size > CONTROL_MAX_FRAME_BYTES) { closeTooBig(); return }

@@ -1,5 +1,6 @@
 package com.flick.receiver.net
 
+import com.flick.receiver.library.verifyByPing
 import io.ktor.server.engine.EmbeddedServer
 import io.ktor.server.routing.Routing
 import io.ktor.server.routing.routing
@@ -171,6 +172,79 @@ class ControlEngineTest {
         assertEquals(OP_PING, readFrame(input)?.opcode)
         // Never answered: the session ends by itself.
         assertTrue("an unanswered pinger never ended the session", ended.await(WAIT_S, TimeUnit.SECONDS))
+    }
+
+    @Test fun aPingTightenedOnALiveSessionClosesAPhoneThatNeverAnswers() {
+        val ended = CountDownLatch(1)
+        val port = serve {
+            webSocket("/library") {
+                // As LibraryServer arms a proven phone: nothing would be sent for a minute.
+                timeoutMillis = 20_000
+                pingIntervalMillis = 60_000
+                launch { verifyByPing(300, 400, 60_000, 20_000) }
+                try {
+                    for (frame in incoming) Unit
+                } finally {
+                    ended.countDown()
+                }
+            }
+        }
+        val phone = open(port, "/library")
+        val input = phone.getInputStream()
+        val sentAt = System.nanoTime()
+        assertEquals(OP_PING, readFrame(input)?.opcode)
+        assertTrue("the tightened ping took the old interval", (System.nanoTime() - sentAt) / 1_000_000L < 5_000L)
+        // Never answered: the session ends by itself, with the close LibraryClose reads as a ping timeout.
+        assertTrue("an unanswered probe never ended the session", ended.await(WAIT_S, TimeUnit.SECONDS))
+        var close: Received? = null
+        while (true) {
+            val frame = runCatching { readFrame(input) }.getOrNull() ?: break
+            if (frame.opcode == OP_CLOSE) close = frame
+        }
+        assertEquals(CloseReason.Codes.INTERNAL_ERROR.code.toInt(), close?.closeCode())
+    }
+
+    @Test fun aPhoneThatAnswersOutlivesTheProbeAndThePingerGoesBackToItsMinute() {
+        val probed = CountDownLatch(1)
+        val live = AtomicReference<DefaultWebSocketServerSession?>()
+        val port = serve {
+            webSocket("/library") {
+                live.set(this)
+                timeoutMillis = 20_000
+                pingIntervalMillis = 60_000
+                launch {
+                    verifyByPing(300, 400, 60_000, 20_000)
+                    probed.countDown()
+                }
+                for (frame in incoming) Unit
+            }
+        }
+        val phone = open(port, "/library")
+        val pings = AtomicLong()
+        val lastPingAt = AtomicLong()
+        thread(isDaemon = true) {
+            val input = phone.getInputStream()
+            runCatching {
+                while (true) {
+                    val frame = readFrame(input) ?: break
+                    if (frame.opcode == OP_PING) {
+                        pings.incrementAndGet()
+                        lastPingAt.set(System.nanoTime())
+                        phone.getOutputStream().write(maskedFrame(OP_PONG, frame.payload))
+                    }
+                }
+            }
+        }
+        assertTrue("the probe never finished", probed.await(WAIT_S, TimeUnit.SECONDS))
+        assertTrue("the probe sent no ping", pings.get() >= 1)
+        assertTrue("an answering phone was closed", live.get()!!.isActive)
+        val afterProbe = pings.get()
+        // At the probe's 300 ms several more would come; restored, the next is a minute away.
+        Thread.sleep(1_500)
+        assertEquals(afterProbe, pings.get())
+        assertTrue(live.get()!!.isActive)
+        assertEquals(60_000L, live.get()!!.pingIntervalMillis)
+        assertEquals(20_000L, live.get()!!.timeoutMillis)
     }
 
     @Test fun stoppingEndsALiveSessionPromptlyAndThePortListensAgain() {
