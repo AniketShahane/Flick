@@ -120,7 +120,10 @@ fun FindSubtitlesPanel(
     }
 
     val firstResultFocus = results.firstOrNull()?.let { resultFocus.getOrPut(it.id) { FocusRequester() } }
+    val resultIds = results.map { it.id }
+    val rowFocus = remember { FindRowFocus() }
     LaunchedEffect(entryKey, viewKey) {
+        rowFocus.parked = false
         entered.value = false
         if (languageListOpen) {
             val chosen = state.languages.firstOrNull { it.code.equals(currentCode, ignoreCase = true) }
@@ -129,6 +132,29 @@ fun FindSubtitlesPanel(
             landTvFocus(target, closeFocus) { entered.value }
         } else {
             landTvFocus(firstResultFocus ?: languageFocus, languageFocus) { entered.value }
+        }
+    }
+
+    // Try again and a result row both vanish under the viewer when a search starts
+    // (an OK on Try again, the re-search after an `unknown_id` fetch). Compose then
+    // parks focus on whatever is left, the close key in the playback chrome, where one
+    // more OK leaves the panel. As in SubtitlesPanel, the answer to "was the focused
+    // row taken away" exists only during the composition that drops it.
+    val displaced = !languageListOpen && rowFocus.displacedBy(retryShown, resultIds)
+    LaunchedEffect(retryShown, resultIds) {
+        if (languageListOpen) return@LaunchedEffect
+        val promote = firstResultFocus
+        when {
+            displaced -> {
+                landTvFocus(languageFocus, languageFocus) { rowFocus.current == FindLanguageChoice }
+                // Set after the landing: Compose's own move onto the close key reports
+                // first, and must not read as the viewer walking away.
+                rowFocus.parked = true
+            }
+            rowFocus.parked && promote != null -> {
+                rowFocus.parked = false
+                landTvFocus(promote, languageFocus) { rowFocus.current is FindResultChoice }
+            }
         }
     }
 
@@ -175,6 +201,7 @@ fun FindSubtitlesPanel(
                     imageVector = FlickIcons.Close,
                     contentDescription = stringResource(R.string.find_subtitles_close),
                     onClick = { if (languageListOpen) closeLanguageList() else onDismiss() },
+                    modifier = Modifier.reportFindFocus(rowFocus, FindCloseChoice),
                     focusRequester = closeFocus,
                 )
             }
@@ -184,6 +211,7 @@ fun FindSubtitlesPanel(
                     languages = state.languages,
                     currentCode = currentCode,
                     focusFor = { code -> languageItemFocus.getOrPut(code) { FocusRequester() } },
+                    rowFocus = rowFocus,
                     onChoose = { code ->
                         closeLanguageList()
                         onChooseLanguage(code)
@@ -193,6 +221,7 @@ fun FindSubtitlesPanel(
                 LanguageRow(
                     name = state.languageName ?: displayLanguage(state.language),
                     focusRequester = languageFocus,
+                    rowFocus = rowFocus,
                     downFocusRequester = when {
                         retryShown -> retryFocus
                         firstResultFocus != null -> firstResultFocus
@@ -229,6 +258,7 @@ fun FindSubtitlesPanel(
                             upFocusRequester = languageFocus,
                             downFocusRequester = FocusRequester.Cancel,
                             onClick = onRetry,
+                            modifier = Modifier.reportFindFocus(rowFocus, FindRetryChoice),
                         )
                     }
                     results.forEachIndexed { index, result ->
@@ -244,6 +274,7 @@ fun FindSubtitlesPanel(
                                     ?.let { resultFocus.getOrPut(it.id) { FocusRequester() } }
                                     ?: FocusRequester.Cancel,
                                 onClick = { if (downloadingId == null) onPick(result.id) },
+                                modifier = Modifier.reportFindFocus(rowFocus, FindResultChoice(result.id)),
                             )
                         }
                     }
@@ -342,12 +373,14 @@ internal fun resultMeta(result: OnlineSubtitleResult): String? {
 private fun LanguageRow(
     name: String,
     focusRequester: FocusRequester,
+    rowFocus: FindRowFocus,
     downFocusRequester: FocusRequester,
     onClick: () -> Unit,
 ) {
     FlickTvRow(
         onClick = onClick,
         modifier = Modifier
+            .reportFindFocus(rowFocus, FindLanguageChoice)
             .focusProperties { down = downFocusRequester }
             .fillMaxWidth()
             .padding(horizontal = FindRingBleed),
@@ -381,6 +414,7 @@ private fun ColumnScope.LanguageList(
     languages: List<OnlineSubtitleLanguage>,
     currentCode: String,
     focusFor: (String) -> FocusRequester,
+    rowFocus: FindRowFocus,
     onChoose: (String) -> Unit,
 ) {
     Column(
@@ -397,6 +431,7 @@ private fun ColumnScope.LanguageList(
                 FlickTvRow(
                     onClick = { onChoose(language.code) },
                     modifier = Modifier
+                        .reportFindFocus(rowFocus, FindListChoice)
                         .focusProperties {
                             if (index == languages.lastIndex) down = FocusRequester.Cancel
                         }
@@ -437,10 +472,11 @@ private fun PlainRow(
     upFocusRequester: FocusRequester,
     downFocusRequester: FocusRequester,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     FlickTvRow(
         onClick = onClick,
-        modifier = Modifier
+        modifier = modifier
             .focusProperties {
                 up = upFocusRequester
                 down = downFocusRequester
@@ -468,11 +504,12 @@ private fun ResultRow(
     upFocusRequester: FocusRequester,
     downFocusRequester: FocusRequester,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val meta = if (downloading) stringResource(R.string.find_subtitles_downloading) else resultMeta(result)
     FlickTvRow(
         onClick = onClick,
-        modifier = Modifier
+        modifier = modifier
             .focusProperties {
                 up = upFocusRequester
                 down = downFocusRequester
@@ -506,3 +543,43 @@ private fun ResultRow(
         }
     }
 }
+
+/** Keys for [FindRowFocus]: each focusable row of the panel, so any walk is seen. */
+private object FindCloseChoice
+private object FindLanguageChoice
+private object FindRetryChoice
+private object FindListChoice
+private data class FindResultChoice(val id: String)
+
+/**
+ * [ChoiceFocus] for this panel: which row holds focus, plus whether focus sits on the
+ * language row only because its own row was taken away. Not snapshot state, for
+ * [ChoiceFocus]'s reason.
+ */
+internal class FindRowFocus {
+    private val choice = ChoiceFocus()
+
+    val current: Any? get() = choice.current
+
+    /**
+     * Focus was moved to the language row because its row vanished, so the first
+     * result may take it when results arrive. Any row the viewer focuses after that
+     * clears it: a deliberate move is never overridden.
+     */
+    var parked = false
+
+    fun report(key: Any, focused: Boolean) {
+        choice.report(key, focused)
+        if (focused && key != FindLanguageChoice) parked = false
+    }
+
+    /** True only when focus sits on Try again or a result that is no longer drawn. */
+    fun displacedBy(retryShown: Boolean, resultIds: List<String>): Boolean = when (val held = current) {
+        FindRetryChoice -> !retryShown
+        is FindResultChoice -> held.id !in resultIds
+        else -> false
+    }
+}
+
+private fun Modifier.reportFindFocus(rowFocus: FindRowFocus, key: Any): Modifier =
+    this.onFocusChanged { rowFocus.report(key, it.isFocused) }
