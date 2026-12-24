@@ -47,6 +47,9 @@ HSPLcom/flick/sender/CastTransport*;->**(**)**
 HSPLcom/flick/sender/media/CastArtworkCropKt*;->**(**)**
 HSPLcom/flick/sender/media/ArtworkCrop*;->**(**)**
 HSPLcom/flick/sender/net/**;->**(**)**
+# The library tiles' motion, split out of LibraryScreen after the profile was generated; it runs
+# for every tile a scroll composes.
+HSPLcom/flick/sender/ui/screens/LibraryEntrance*;->**(**)**
 # The detail page and the remote's chrome, which the generator reaches only in part.
 HSPLcom/flick/sender/ui/screens/DetailScreenKt*;->**(**)**
 HSPLcom/flick/sender/ui/components/FlickPadKt*;->**(**)**
