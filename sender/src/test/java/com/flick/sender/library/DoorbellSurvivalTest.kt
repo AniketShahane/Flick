@@ -1,6 +1,7 @@
 package com.flick.sender.library
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -41,6 +42,14 @@ class DoorbellSurvivalTest {
         assertEquals(ReadySelfCheck.Action.REBIND, check(bound = false))
     }
 
+    @Test fun onlyARestoreIsJournaled() {
+        // Away from the TV's Wi-Fi every check is REBIND; a line for each would fill the journal.
+        for (action in ReadySelfCheck.Action.values()) {
+            val restores = action in setOf(ReadySelfCheck.Action.OPEN, ReadySelfCheck.Action.MODE, ReadySelfCheck.Action.RESTART)
+            assertEquals(action.name, restores, action.restores)
+        }
+    }
+
     @Test fun theSelfCheckRunsAboutEveryQuarterHour() {
         assertEquals(15L * 60 * 1000, ReadyCheckReceiver.INTERVAL_MS)
     }
@@ -53,20 +62,29 @@ class DoorbellSurvivalTest {
         media: Boolean = true,
         battery: Boolean = true,
         restricted: Boolean = false,
-        stopped: Boolean = false,
-    ) = TvWakeStatusPolicy.status(library, paired, media, battery, restricted, stopped)
+        running: Boolean = true,
+        bound: Boolean = true,
+        onTvNetwork: Boolean = true,
+    ) = TvWakeStatusPolicy.status(library, paired, media, battery, restricted, running, bound, onTvNetwork)
 
     @Test fun settingsNamesTheFirstThingToFix() {
         assertEquals(TvWakeStatus.READY, status())
         assertEquals(
             TvWakeStatus.LIBRARY_OFF,
-            status(library = false, paired = false, media = false, battery = false, restricted = true, stopped = true),
+            status(library = false, paired = false, media = false, battery = false, restricted = true, running = false),
         )
         assertEquals(TvWakeStatus.NO_TV, status(paired = false, media = false, battery = false))
         assertEquals(TvWakeStatus.MEDIA_ACCESS, status(media = false, battery = false, restricted = true))
-        assertEquals(TvWakeStatus.BATTERY, status(battery = false, restricted = true, stopped = true))
-        assertEquals(TvWakeStatus.RESTRICTED, status(restricted = true, stopped = true))
-        assertEquals(TvWakeStatus.STOPPED, status(stopped = true))
+        assertEquals(TvWakeStatus.BATTERY, status(battery = false, restricted = true, running = false))
+        assertEquals(TvWakeStatus.RESTRICTED, status(restricted = true, running = false, bound = false))
+    }
+
+    @Test fun settingsSaysReadyOnlyWhenTheDoorbellIsListening() {
+        assertEquals(TvWakeStatus.ON_LEAVE, status(running = false, bound = false, onTvNetwork = false))
+        // Away from the TV's Wi-Fi the listener is down on purpose: said plainly, not as a fault.
+        assertEquals(TvWakeStatus.AWAY, status(bound = false, onTvNetwork = false))
+        assertEquals(TvWakeStatus.NOT_LISTENING, status(bound = false, onTvNetwork = true))
+        assertEquals(TvWakeStatus.READY, status(bound = true, onTvNetwork = true))
     }
 
     // --- Listener journal -------------------------------------------------------
@@ -91,7 +109,7 @@ class DoorbellSurvivalTest {
         recorder: Recorder,
         now: AtomicLong = AtomicLong(0),
         allowed: Boolean = true,
-        onAdmitted: () -> Unit = {},
+        onAdmitted: () -> (() -> Unit) = { {} },
         replyFor: (String, String) -> KnockReply = { _, _ -> KnockReply.CONNECT },
         onKnock: () -> Unit = {},
     ) = TvDoorbell(
@@ -149,20 +167,62 @@ class DoorbellSurvivalTest {
         }
     }
 
-    @Test fun theWakeIsTakenBeforeTheHelloIsWritten() {
+    private fun awaitTrue(what: String, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + 3_000
+        while (!condition()) {
+            if (System.currentTimeMillis() > deadline) error("timed out waiting for $what")
+            Thread.sleep(10)
+        }
+    }
+
+    @Test fun theConnectionsWakeIsTakenBeforeTheHelloAndLetGoWhenItEnds() {
         val recorder = Recorder()
         val admitted = AtomicLong(0)
-        val doorbell = bell(recorder, onAdmitted = { admitted.incrementAndGet() })
+        val released = AtomicLong(0)
+        val doorbell = bell(recorder, onAdmitted = { admitted.incrementAndGet(); { released.incrementAndGet() } })
         val port = doorbell.bind(InetAddress.getByName("127.0.0.1"))!!
         try {
             Socket("127.0.0.1", port).use { socket ->
                 socket.soTimeout = 3_000
                 assertTrue(KnockProtocol.readLine(socket.getInputStream()) != null)
                 assertEquals(1L, admitted.get())
+                assertEquals(0L, released.get())
             }
+            // A hang-up before any knock: the wake goes with the connection, not seconds later.
+            awaitTrue("release") { released.get() == 1L }
         } finally {
             doorbell.shutdown()
         }
+    }
+
+    @Test fun aValidKnocksOwnHoldIsTakenBeforeTheConnectionsWakeGoes() {
+        val recorder = Recorder()
+        val order = Collections.synchronizedList(mutableListOf<String>())
+        val doorbell = bell(
+            recorder,
+            onAdmitted = { order += "admitted"; { order += "released" } },
+            onKnock = { order += "knock" },
+        )
+        val port = doorbell.bind(InetAddress.getByName("127.0.0.1"))!!
+        try {
+            Socket("127.0.0.1", port).use { socket ->
+                socket.soTimeout = 3_000
+                val input = socket.getInputStream()
+                assertTrue(KnockProtocol.readLine(input) != null)
+                val proof = KnockProtocol.proof(key, tvId, keyId, phoneNonce, tvNonce, "127.0.0.1", port)
+                val knock = """{"t":"knock","v":1,"tvId":"$tvId","keyId":"$keyId","phoneNonce":"$phoneNonce","tvNonce":"$tvNonce","proof":"$proof"}"""
+                socket.getOutputStream().write((knock + "\n").toByteArray())
+                assertTrue(KnockProtocol.readLine(input) != null)
+            }
+            awaitTrue("release") { order.size == 3 }
+            assertEquals(listOf("admitted", "knock", "released"), order.toList())
+        } finally {
+            doorbell.shutdown()
+        }
+    }
+
+    @Test fun theConnectionsWakeOutlastsTheKnockDeadlineOnlyBriefly() {
+        assertEquals(KnockProtocol.DEADLINE_MS + 500L, TvReadyService.CONNECTION_WAKE_MS)
     }
 
     @Test fun aValidKnockPastTheDeadlineIsJournaledNotAnswered() {
@@ -211,6 +271,48 @@ class DoorbellSurvivalTest {
             assertEquals("doorbell_refused reason=rate", recorder.await("doorbell_refused"))
         } finally {
             doorbell.shutdown()
+        }
+    }
+
+    @Test fun failedBindsAreJournaledOnceAMinuteWithACount() {
+        val recorder = Recorder()
+        val now = AtomicLong(0)
+        val doorbell = TvDoorbell(
+            keyFor = keys,
+            onKnock = { _, _, _, _ -> },
+            nowMs = { now.get() },
+            log = {},
+            newServer = {
+                object : java.net.ServerSocket() {
+                    override fun bind(endpoint: java.net.SocketAddress?, backlog: Int) { throw java.net.BindException("taken") }
+                }
+            },
+            journal = recorder.journal,
+        )
+        val local = InetAddress.getByName("127.0.0.1")
+        assertNull(doorbell.bind(local))
+        now.set(1_000)
+        assertNull(doorbell.bind(local))
+        now.set(30_000)
+        assertNull(doorbell.bind(local))
+        assertEquals(listOf("doorbell_listener state=bind_failed"), recorder.lines.toList())
+        now.set(60_000)
+        assertNull(doorbell.bind(local))
+        assertEquals("doorbell_listener state=bind_failed unlogged=2", recorder.lines.last())
+        doorbell.shutdown()
+    }
+
+    // --- Ready notification during a cast ----------------------------------------
+
+    @Test fun aServedCastHidesStopAndIgnoresIt() {
+        for (status in com.flick.sender.ServerStatus.values()) {
+            val serving = ReadyNotificationPolicy.castServing(status)
+            assertEquals(
+                status == com.flick.sender.ServerStatus.STARTING || status == com.flick.sender.ServerStatus.RUNNING,
+                serving,
+            )
+            assertEquals(!serving, ReadyNotificationPolicy.showsStop(serving))
+            assertEquals(!serving, ReadyNotificationPolicy.honoursStop(serving))
         }
     }
 }

@@ -202,13 +202,15 @@ fun PhoneSettingsScreen(
                     showSamsungNote = samsung,
                 )
             }
-            row("wake") {
-                TvWakeRow(
-                    controller = controller,
-                    batteryExempt = batteryExempt,
-                    onRequestBatteryExemption = onRequestBatteryExemption,
-                    onOpenAppSettings = onOpenAppSettings,
-                )
+            if (tvRowsShown) {
+                row("wake") {
+                    TvWakeRow(
+                        controller = controller,
+                        batteryExempt = batteryExempt,
+                        onRequestBatteryExemption = onRequestBatteryExemption,
+                        onOpenAppSettings = onOpenAppSettings,
+                    )
+                }
             }
             if (tvRowsShown && tvSetup.available) {
                 row("setup") {
@@ -459,15 +461,17 @@ private fun TvWakeRow(
             TvWakeStatus.MEDIA_ACCESS -> R.string.settings_tv_wake_media
             TvWakeStatus.BATTERY -> R.string.settings_tv_wake_battery
             TvWakeStatus.RESTRICTED -> R.string.settings_tv_wake_restricted
-            TvWakeStatus.STOPPED -> R.string.settings_tv_wake_stopped
+            TvWakeStatus.ON_LEAVE -> R.string.settings_tv_wake_on_leave
+            TvWakeStatus.AWAY -> R.string.settings_tv_wake_away
+            TvWakeStatus.NOT_LISTENING -> R.string.settings_tv_wake_not_listening
         },
     )
     val fix: (() -> Unit)? = when (status) {
-        TvWakeStatus.READY, TvWakeStatus.NO_TV -> null
+        TvWakeStatus.READY, TvWakeStatus.NO_TV, TvWakeStatus.ON_LEAVE, TvWakeStatus.AWAY,
+        TvWakeStatus.NOT_LISTENING -> null
         TvWakeStatus.LIBRARY_OFF -> { { controller.selectTvLibrary(true) } }
         TvWakeStatus.MEDIA_ACCESS, TvWakeStatus.RESTRICTED -> onOpenAppSettings
         TvWakeStatus.BATTERY -> onRequestBatteryExemption
-        TvWakeStatus.STOPPED -> { { controller.resumeTvWake(); resumes++ } }
     }
     if (fix == null) SettingsNoteRow(title = title, summary = summary)
     else SettingsNavRow(title = title, summary = summary, onClick = fix)

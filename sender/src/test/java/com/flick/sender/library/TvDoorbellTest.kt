@@ -132,12 +132,35 @@ class TvDoorbellTest {
         assertTrue(gate.tryAdmit(peer, 60_000))
     }
 
-    @Test fun theTvsOwnFollowUpRoundsAreAllAdmitted() {
-        // A TV's first round with its quick retry, then its 10/20/45/90-s rounds, two ports each.
+    @Test fun theTvsOwnKnocksAtOnePortAreAllAdmitted() {
+        // The TV holds itself to 6 s between connects at one phone (its ADMISSION_GAP_MS), and the
+        // gate counts per source address whatever the port: a start round, its retry, and the
+        // 10/20/45/90-s rounds after it each with their own retry, all at the same port.
         val gate = KnockGate()
-        val peer = "192.168.1.30"
-        val knocks = listOf(0L, 3_000L, 10_000L, 13_000L, 30_000L, 33_000L, 75_000L, 78_000L, 165_000L)
-        knocks.forEach { assertTrue("t=$it", gate.tryAdmit(peer, it)) }
+        val tv = "192.168.1.30"
+        val knocks = listOf(0L, 6_000L, 16_000L, 22_000L, 42_000L, 48_000L, 93_000L, 99_000L, 189_000L, 195_000L)
+        knocks.forEach { assertTrue("t=$it", gate.tryAdmit(tv, it)) }
+    }
+
+    @Test fun aTvKnockingEverySixSecondsForAMinuteIsNeverCapped() {
+        // A person pressing the remote on the idle screen: one round per 6-s start gap.
+        val gate = KnockGate()
+        val tv = "192.168.1.30"
+        var t = 0L
+        while (t < 120_000L) {
+            assertTrue("t=$t", gate.tryAdmit(tv, t))
+            t += 6_000L
+        }
+    }
+
+    @Test fun aThirdKnockInsideTheGapIsRefused() {
+        val gate = KnockGate()
+        val tv = "192.168.1.30"
+        assertTrue(gate.tryAdmit(tv, 0L))
+        assertTrue(gate.tryAdmit(tv, 6_000L))
+        assertFalse(gate.tryAdmit(tv, 6_000L + KnockPolicy.MIN_INTERVAL_MS - 1))
+        // A refusal does not move the gate: the next knock is measured from the last admitted one.
+        assertTrue(gate.tryAdmit(tv, 6_000L + KnockPolicy.MIN_INTERVAL_MS))
     }
 
     @Test fun theKnockDeadlineLeavesRoomForAPhoneWokenFromSleep() {
