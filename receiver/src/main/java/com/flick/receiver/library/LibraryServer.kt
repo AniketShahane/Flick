@@ -9,9 +9,11 @@ import io.ktor.websocket.Frame
 import io.ktor.websocket.close
 import io.ktor.websocket.readText
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.security.SecureRandom
@@ -43,6 +45,9 @@ class LibraryServer(
     private class Live(val session: DefaultWebSocketSession, val keyId: String, heardAtMs: Long) {
         @Volatile var heardAtMs: Long = heardAtMs
         val probing = AtomicBoolean(false)
+
+        /** The check [verifyQuiet] runs: cancelled when the socket ends, so it never holds the handler. */
+        @Volatile var probe: Job? = null
     }
 
     private val live: MutableSet<Live> = ConcurrentHashMap.newKeySet()
@@ -90,6 +95,11 @@ class LibraryServer(
         knockTimes?.onHeard(keyId, atMs)
     }
 
+    /** [keyId]'s control socket ended at [atMs]; whether the phone closed it is not told apart there. */
+    fun onControlEnded(keyId: String, atMs: Long) {
+        knockTimes?.onLinkEnded(keyId, atMs, peerClosed = false)
+    }
+
     /**
      * Checks every `/library` socket the TV has read nothing from for [quietMs]: one left by a
      * phone gone while the TV slept would otherwise hold every knock off until its 60-s ping
@@ -104,11 +114,11 @@ class LibraryServer(
             val quietFor = now - link.heardAtMs
             if (quietFor < quietMs || !link.probing.compareAndSet(false, true)) return@forEach
             checked++
-            link.session.launch {
+            link.probe = link.session.launch {
                 var alive = false
                 try {
-                    link.session.verifyByPing(VERIFY_PING_INTERVAL_MS, VERIFY_PING_TIMEOUT_MS, PING_INTERVAL_MS, PING_TIMEOUT_MS)
-                    alive = true
+                    alive = link.session.verifyByPing(VERIFY_PING_INTERVAL_MS, VERIFY_PING_TIMEOUT_MS, PING_INTERVAL_MS, PING_TIMEOUT_MS) &&
+                        link in live
                 } finally {
                     link.probing.set(false)
                     journal("library_verify", listOf("quiet_s" to quietFor / 1_000, "alive" to alive))
@@ -225,6 +235,8 @@ class LibraryServer(
         val self = Live(this, proven.keyId, clock())
         live.add(self)
         knockTimes?.onHeard(proven.keyId, self.heardAtMs)
+        // Its host is proven now: one a search found is not to be knocked ahead of it.
+        knockTimes?.forgetFound(proven.keyId)
         // A phone gone without a close (Wi-Fi drop, process kill) otherwise stays linked, and
         // a linked phone holds every knock off. The phone's Ktor client answers pings itself.
         timeoutMillis = PING_TIMEOUT_MS
@@ -295,6 +307,9 @@ class LibraryServer(
             throw failure
         } finally {
             live.remove(self)
+            self.probe?.cancel()
+            // An end that is not lost was a close over a working socket, so the phone was heard; CONTROL_LOST is the phone's own close.
+            knockTimes?.onLinkEnded(proven.keyId, clock(), peerClosed = !end.lost || end == LibraryClose.CONTROL_LOST)
             hub.onClosed(link, end.lost)
             link.markClosing()
             writer.cancel()
@@ -333,17 +348,20 @@ class LibraryServer(
  * Pings this session within [probeIntervalMs] and closes it as a ping timeout unless the peer
  * answers within [probeTimeoutMs]; then puts its own pinger back to [restoreIntervalMs] /
  * [restoreTimeoutMs]. Ktor 3.4.4 restarts its pinger whenever either value is set (measured in
- * `ControlEngineTest`), so the probe needs no frame of its own. Returns only if the session
- * outlived the probe; a session that ends cancels it.
+ * `ControlEngineTest`), so the probe needs no frame of its own. True only if the session is
+ * still open after the probe: one that closed inside it, even before its scope was cancelled,
+ * proves nothing, and its pinger is left alone.
  */
 internal suspend fun DefaultWebSocketSession.verifyByPing(
     probeIntervalMs: Long, probeTimeoutMs: Long, restoreIntervalMs: Long, restoreTimeoutMs: Long,
-) {
+): Boolean {
     timeoutMillis = probeTimeoutMs
     pingIntervalMillis = probeIntervalMs
     delay(probeIntervalMs + probeTimeoutMs + VERIFY_SETTLE_MS)
+    if (!isActive || closeReason.isCompleted) return false
     timeoutMillis = restoreTimeoutMs
     pingIntervalMillis = restoreIntervalMs
+    return true
 }
 
 /** Past the probe's timeout, for the pinger's close to land before the values are restored. */
