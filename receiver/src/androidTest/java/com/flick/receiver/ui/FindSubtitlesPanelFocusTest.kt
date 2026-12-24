@@ -11,6 +11,7 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -178,6 +179,89 @@ class FindSubtitlesPanelFocusTest {
         composeRule.runOnIdle { assertEquals(1, acknowledged) }
     }
 
+    private val searching = OnlineSubtitleState(
+        phase = OnlineSubtitlePhase.Searching,
+        language = "en",
+        languages = languages,
+    )
+
+    private val unreachable = OnlineSubtitleState(
+        phase = OnlineSubtitlePhase.Failed(OnlineSubtitleFailure.Unreachable, false),
+        language = "en",
+        languages = languages,
+    )
+
+    /** Try again, from the playback chrome, where the close key is what Compose falls back to. */
+    private fun retryIntoSearching(): () -> Unit {
+        var state by mutableStateOf(unreachable)
+        setPlayback(
+            initialPanel = PlaybackPanel.FindSubtitles,
+            state = { state },
+            onRetry = { state = searching },
+        )
+        composeRule.onNodeWithText("LANGUAGE", substring = true).assertIsFocused().press(Key.DirectionDown)
+        composeRule.onNodeWithText("Try again").assertIsFocused().performClick()
+        composeRule.onNodeWithText("Searching…").assertIsDisplayed()
+        composeRule.onNodeWithText("Try again").assertDoesNotExist()
+        return { state = results() }
+    }
+
+    @Test
+    fun try_again_keeps_focus_in_the_panel_and_hands_it_to_the_first_result() {
+        val answer = retryIntoSearching()
+        composeRule.onNodeWithText("LANGUAGE", substring = true).assertIsFocused()
+        composeRule.onNodeWithContentDescription("Back to subtitles").assertIsNotFocused()
+
+        composeRule.runOnIdle { answer() }
+        composeRule.onNodeWithText("Film.1.srt").assertIsFocused()
+        composeRule.onNodeWithContentDescription("Back to subtitles").assertIsNotFocused()
+    }
+
+    @Test
+    fun a_research_after_unknown_id_hands_focus_to_the_first_new_result() {
+        var state by mutableStateOf(results())
+        setPlayback(
+            initialPanel = PlaybackPanel.FindSubtitles,
+            state = { state },
+            onPick = { state = results(OnlineSubtitlePhase.Downloading(it)) },
+        )
+        composeRule.onNodeWithText("Film.1.srt").assertIsFocused().press(Key.DirectionDown)
+        composeRule.onNodeWithText("Film.2.srt").assertIsFocused().performClick()
+        composeRule.onNodeWithText("DOWNLOADING…").assertIsDisplayed()
+
+        // The phone answered unknown_id: the state holder drops the list and searches again.
+        composeRule.runOnIdle { state = searching }
+        composeRule.onNodeWithText("Film.2.srt").assertDoesNotExist()
+        composeRule.onNodeWithText("LANGUAGE", substring = true).assertIsFocused()
+
+        composeRule.runOnIdle { state = results() }
+        composeRule.onNodeWithText("Film.1.srt").assertIsFocused()
+        composeRule.onNodeWithContentDescription("Back to subtitles").assertIsNotFocused()
+    }
+
+    @Test
+    fun a_viewer_who_walks_back_to_the_language_row_keeps_it_when_results_arrive() {
+        val answer = retryIntoSearching()
+        composeRule.onNodeWithText("LANGUAGE", substring = true).assertIsFocused().press(Key.DirectionUp)
+        composeRule.onNodeWithContentDescription("Back to subtitles").assertIsFocused().press(Key.DirectionDown)
+        composeRule.onNodeWithText("LANGUAGE", substring = true).assertIsFocused()
+
+        composeRule.runOnIdle { answer() }
+        composeRule.onNodeWithText("Film.1.srt").assertIsDisplayed()
+        composeRule.onNodeWithText("LANGUAGE", substring = true).assertIsFocused()
+    }
+
+    @Test
+    fun a_viewer_on_the_close_key_keeps_it_when_results_arrive() {
+        val answer = retryIntoSearching()
+        composeRule.onNodeWithText("LANGUAGE", substring = true).assertIsFocused().press(Key.DirectionUp)
+        composeRule.onNodeWithContentDescription("Back to subtitles").assertIsFocused()
+
+        composeRule.runOnIdle { answer() }
+        composeRule.onNodeWithText("Film.1.srt").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Back to subtitles").assertIsFocused()
+    }
+
     private fun setPanel(
         state: () -> OnlineSubtitleState,
         onChooseLanguage: (String) -> Unit = {},
@@ -204,6 +288,8 @@ class FindSubtitlesPanelFocusTest {
         initialPanel: PlaybackPanel,
         state: () -> OnlineSubtitleState,
         onAttached: () -> Unit = {},
+        onPick: (String) -> Unit = {},
+        onRetry: () -> Unit = {},
     ) {
         composeRule.setContent {
             var openPanel by remember { mutableStateOf(initialPanel) }
@@ -231,6 +317,8 @@ class FindSubtitlesPanelFocusTest {
                     subtitleTracks = emptyList(),
                     subtitleSize = SubtitleSize.Medium,
                     findSubtitles = state(),
+                    onPickOnlineSubtitle = onPick,
+                    onRetryOnlineSubtitles = onRetry,
                     onOnlineSubtitleAttached = onAttached,
                     openPanel = openPanel,
                     onOpenPanel = { openPanel = it },

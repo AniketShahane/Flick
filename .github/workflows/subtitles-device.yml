@@ -41,8 +41,8 @@ jobs:
       matrix:
         include:
           # No x86_64 Android TV image is published for API 34.
-          - { api: 34, image: android-tv, abi: x86, device: tv_1080p, tests: 33 }
-          - { api: 36, image: android-tv, abi: x86_64, device: tv_1080p, tests: 33 }
+          - { api: 34, image: android-tv, abi: x86, device: tv_1080p, tests: 37 }
+          - { api: 36, image: android-tv, abi: x86_64, device: tv_1080p, tests: 37 }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:

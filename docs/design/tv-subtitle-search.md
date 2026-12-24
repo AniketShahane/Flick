@@ -157,5 +157,8 @@ flight; a new search cancels the old one by closing its connection.
   instead.
 - **A failed search** is one plain sentence and a **Try again** row, which asks the phone
   afresh. Try again is not offered for an old phone, `no_key` or `bad_key`.
+- **Focus when a search starts under it** (Try again, or the `unknown_id` re-search
+  removing the focused result): it moves to the language row, never the close key, and
+  on to the first result when they arrive, unless the viewer has moved in the meantime.
 - **An old phone** (`404`): "Update Flick on your phone to find subtitles from the TV."
   **No answer** from the phone: "Couldn't reach your phone."
