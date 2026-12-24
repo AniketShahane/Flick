@@ -408,6 +408,8 @@ class TvDoorbellTest {
         /** Empty: a round is never knocked again by itself, as the tests of one round expect. */
         val againGapsMs: List<Long> = emptyList(),
         val lostBudget: Int = 0,
+        /** Null: no slow tail after the gaps, as the tests of the series expect. */
+        val tailGapMs: Long? = null,
     ) {
         val calls = mutableListOf<Long>()
         val knocked = mutableListOf<String>()
@@ -418,6 +420,9 @@ class TvDoorbellTest {
         /** What a listener at a swept port replies; a port missing here refuses at once. */
         val listening = mutableMapOf<Int, KnockOutcome>()
         val journal = mutableListOf<String>()
+
+        /** Every journal line, whole. */
+        val all = mutableListOf<String>()
         val sweepTimeouts = mutableListOf<Int>()
 
         /** How long a swept port's connect takes to fail: 0 is a refusal, more a host that drops it. */
@@ -476,9 +481,17 @@ class TvDoorbellTest {
             scope = test,
             work = StandardTestDispatcher(test.testScheduler),
             times = times,
-            journal = { event, fields -> journal += (listOf(event) + fields.map { (k, v) -> "$k=$v" }).joinToString(" ") },
+            journal = { event, fields ->
+                all += (listOf(event) + fields.map { (k, v) -> "$k=$v" }).joinToString(" ")
+                // [journal] keeps the lines and fields the tests of one round pinned before the search and reasons.
+                if (event !in LATER_EVENTS) {
+                    val kept = if (event == "knock_round") fields.filter { it.first in ROUND_FIELDS } else fields
+                    journal += (listOf(event) + kept.map { (k, v) -> "$k=$v" }).joinToString(" ")
+                }
+            },
             againGapsMs = againGapsMs,
             lostBudget = lostBudget,
+            tailGapMs = tailGapMs,
             repair = { host -> repairs += host; repairClears },
             controllerKeyId = { controller },
             castActive = { casting },
@@ -1120,11 +1133,12 @@ class TvDoorbellTest {
         h.start()
         advanceTimeBy(1_800)
         runCurrent()
-        assertEquals(DoorbellFace.UNANSWERED, h.doorbell.face.value)
+        // Patient: the knock made again is still to come.
+        assertEquals(DoorbellFace.WAKING, h.doorbell.face.value)
         advanceTimeBy(9_950)
         runCurrent()
         assertEquals(3, h.calls.size)
-        assertEquals(DoorbellFace.UNANSWERED, h.doorbell.face.value)
+        assertEquals(DoorbellFace.WAKING, h.doorbell.face.value)
         advanceTimeBy(100)
         runCurrent()
         assertEquals(DoorbellFace.WAKING, h.doorbell.face.value)
@@ -1457,6 +1471,8 @@ class TvDoorbellTest {
         h.linked = setOf(keyId)
         h.doorbell.onLinkChanged(true, lost = false)
         advanceTimeBy(100_000)
+        // The phone was heard to the end of its link.
+        h.times.onHeard(keyId, testScheduler.currentTime)
         h.linked = emptySet()
         h.doorbell.onLinkChanged(false, lost = true)
         // The knock for the lost link goes nowhere 5 s after it: both ends may still hold the link.
@@ -1882,6 +1898,11 @@ class TvDoorbellTest {
             assertEquals(KnockOutcome.NO_HELLO, outcome)
             assertEquals(0L, connected.count)
         }
+    }
+
+    private companion object {
+        val LATER_EVENTS = setOf("knock_face", "knock_grace_over", "knock_search", "knock_repair", "knock_control_link")
+        val ROUND_FIELDS = setOf("trigger", "phones", "outcome", "sweep")
     }
 
     private class MemoryStorage(val values: MutableMap<String, String> = mutableMapOf()) : KnockAddressStorage {
