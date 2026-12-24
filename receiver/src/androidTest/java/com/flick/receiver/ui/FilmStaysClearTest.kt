@@ -17,6 +17,7 @@ import androidx.compose.ui.test.onNodeWithText
 import com.flick.receiver.player.DiagnosticsSnapshot
 import com.flick.receiver.player.HdrType
 import com.flick.receiver.player.PlaybackPhase
+import com.flick.receiver.ui.screens.PlaybackPanel
 import com.flick.receiver.ui.screens.PlaybackScreen
 import com.flick.receiver.ui.theme.FlickTvTheme
 import org.junit.Rule
@@ -28,7 +29,8 @@ import org.junit.Test
  * the asking; nothing else may put a measurement on screen by itself.
  *
  * Every case here is handed the full telemetry the verified TV really reports, so a
- * card or pill that starts drawing it again fails here rather than over a film.
+ * playback-screen surface that starts drawing it again fails here rather than over a
+ * film. Overlays `ReceiverApp` draws beside this screen are outside its reach.
  */
 class FilmStaysClearTest {
 
@@ -99,7 +101,23 @@ class FilmStaysClearTest {
         composeRule.onAllNodes(hasText("dBm", substring = true), useUnmergedTree = true).assertCountEquals(0)
     }
 
-    private fun setScreen(chromeVisible: () -> Boolean, diagnostics: () -> DiagnosticsSnapshot) {
+    /** The other half of the rule: a viewer who asks still gets every reading. */
+    @Test
+    fun the_stream_metrics_panel_still_reads_out_the_signal_on_request() {
+        setScreen(chromeVisible = { true }, diagnostics = { telemetry() }, openPanel = PlaybackPanel.Metrics)
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("WI-FI SIGNAL", useUnmergedTree = true).assertExists()
+        composeRule.onNodeWithText("-52 dBm", useUnmergedTree = true).assertExists()
+        composeRule.onNodeWithText("TCP · 5 GHz", useUnmergedTree = true).assertExists()
+        composeRule.onNodeWithText(DECODER, useUnmergedTree = true).assertExists()
+    }
+
+    private fun setScreen(
+        chromeVisible: () -> Boolean,
+        diagnostics: () -> DiagnosticsSnapshot,
+        openPanel: PlaybackPanel = PlaybackPanel.None,
+    ) {
         composeRule.setContent {
             FlickTvTheme {
                 PlaybackScreen(
@@ -121,6 +139,7 @@ class FilmStaysClearTest {
                     onSetVolume = {},
                     playFocusRequester = remember { FocusRequester() },
                     diagnostics = diagnostics,
+                    openPanel = openPanel,
                     onEndSession = {},
                 ) { Box(Modifier.fillMaxSize()) }
             }

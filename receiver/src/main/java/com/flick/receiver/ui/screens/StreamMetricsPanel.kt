@@ -116,8 +116,8 @@ private val StatsRowGap: Dp = FlickSpace.Xs
  * The readout stagger — the throughput block, then the rows [packStatRows]
  * produces: four of them, because the DECODER cell takes a row to itself.
  *
- * Four stages, not one per cell: nine leads would leave the last number most of a
- * second behind the first, and a nine-step cascade read from 3 m looks like the
+ * Four stages, not one per cell: ten leads would leave the last number most of a
+ * second behind the first, and a ten-step cascade read from 3 m looks like the
  * panel struggling to fill itself rather than like an order of reading. The lead
  * is clamped in [metricsStageProgress], so the fourth row arrives WITH the third
  * rather than lengthening the tail — and a fifth would too.
@@ -644,7 +644,7 @@ private fun StatsGrid(cells: List<StatCell>, stage: () -> Float, settled: Boolea
         verticalArrangement = Arrangement.spacedBy(StatsRowGap),
     ) {
         // Staged a ROW at a time. The grid reads left-to-right then down, so the
-        // row is the unit the eye already follows; nine independently arriving
+        // row is the unit the eye already follows; ten independently arriving
         // cells would read as scatter.
         packStatRows(cells).forEachIndexed { index, row ->
             Row(
@@ -718,9 +718,10 @@ private const val BUFFER_WARN_MS = 2_000L
 private const val LATENCY_WARN_MS = 80L
 
 /**
- * The nine grid cells, in the spec's reading order but for DECODER, which trades
- * places with TRANSPORT to reach the full-width row it needs. Every unmeasurable
- * field resolves to [unavailable] — the panel never invents a number.
+ * The ten grid cells, in the spec's reading order but for DECODER, which trades
+ * places with TRANSPORT to reach the full-width row it needs, and WI-FI SIGNAL, which
+ * fills the slot DECODER left beside TRANSPORT. Every unmeasurable field resolves to
+ * [unavailable] — the panel never invents a number.
  */
 @Composable
 private fun statCells(s: DiagnosticsSnapshot, unavailable: String): List<StatCell> {
@@ -754,6 +755,12 @@ private fun statCells(s: DiagnosticsSnapshot, unavailable: String): List<StatCel
         unavailable
     }
     val transport = s.wifiBand?.let { stringResource(R.string.metrics_value_transport, it) } ?: unavailable
+    // An RSSI of 0 is WifiTelemetry's "no reading", and no band means no Wi-Fi to read.
+    val signal = if (s.wifiBand != null && s.wifiRssiDbm != 0) {
+        stringResource(R.string.metrics_value_dbm, s.wifiRssiDbm)
+    } else {
+        unavailable
+    }
 
     return listOf(
         StatCell(stringResource(R.string.metrics_label_resolution), resolution, ink),
@@ -776,6 +783,13 @@ private fun statCells(s: DiagnosticsSnapshot, unavailable: String): List<StatCel
             tint = if (s.droppedFrames == 0L) FlickColor.Live else FlickColor.Caution,
         ),
         StatCell(stringResource(R.string.metrics_label_transport), transport, ink),
+        // The playback chrome only names the signal when it is weak, so this is where a
+        // viewer who asks reads it.
+        StatCell(
+            label = stringResource(R.string.metrics_label_signal),
+            value = signal,
+            tint = if (wifiSignalWeak(s.wifiRssiDbm)) FlickColor.Caution else ink,
+        ),
         // Last, and the full width of the grid. This is the one stat whose value is
         // an identifier rather than a number, and the identifying half is its TAIL:
         // the decoders this project ships against are `c2.mtk.avc.decoder` (18) and

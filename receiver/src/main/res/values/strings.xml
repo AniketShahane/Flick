@@ -318,6 +318,7 @@
     <string name="metrics_label_dropped">DROPPED FRAMES</string>
     <string name="metrics_label_decoder">DECODER</string>
     <string name="metrics_label_transport">TRANSPORT</string>
+    <string name="metrics_label_signal">WI-FI SIGNAL</string>
     <string name="metrics_value_resolution">%1$d × %2$d</string>
     <string name="metrics_value_frame_rate">%1$s fps</string>
     <string name="metrics_value_mbps">%1$s Mb/s</string>
@@ -325,6 +326,7 @@
     <string name="metrics_value_millis">%1$d ms</string>
     <string name="metrics_value_dropped">%1$d</string>
     <string name="metrics_value_transport">TCP · %1$s</string>
+    <string name="metrics_value_dbm">%1$d dBm</string>
 
     <!-- T7 · Buffering. The second pair replaces the first once the forward buffer this
          one claims to be holding has been spent — see BufferingPlatePolicy. It refuses to

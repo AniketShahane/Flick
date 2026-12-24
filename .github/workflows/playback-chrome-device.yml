@@ -10,6 +10,8 @@ on:
       - 'receiver/src/main/java/com/flick/receiver/ui/**'
       - 'receiver/src/main/java/com/flick/receiver/ReceiverApp.kt'
       - 'receiver/src/main/res/values/strings.xml'
+      - 'receiver/src/main/java/com/flick/receiver/player/DiagnosticsSnapshot.kt'
+      - 'receiver/src/main/java/com/flick/receiver/util/WifiTelemetry.kt'
       - 'receiver/build.gradle.kts'
       - 'gradle/libs.versions.toml'
       - 'receiver/src/androidTest/java/com/flick/receiver/ui/**'
@@ -31,6 +33,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # No x86_64 Android TV image is published for API 34, the verified TV's level.
+          - { api: 34, image: android-tv, abi: x86, device: tv_1080p }
           - { api: 36, image: android-tv, abi: x86_64, device: tv_1080p }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0

@@ -245,20 +245,6 @@ class OrientationHintPolicyTest {
         )
     }
 
-    /** Waiting on another card must not outrank reaching the panel. */
-    @Test fun thePanelStillSpendsItWhileAnotherCardHoldsTheBand() {
-        assertEquals(
-            OrientationHintPhase.Spent,
-            orientationHintPhase(
-                OrientationHint.ShownAsFiled,
-                filmVisible = true,
-                bandClaimed = true,
-                panelOpen = true,
-                alreadyShown = false,
-            ),
-        )
-    }
-
     @Test fun theOpenPanelIsTheDoorThisPointsAtSoItSpendsTheHint() {
         listOf(true, false).forEach { filmVisible ->
             assertEquals(

@@ -236,7 +236,7 @@ private val PausedRestFill = Brush.verticalGradient(
  */
 private val BufferingLoaderSize = 40.dp
 
-/** Below this the net-health dot reads as pressure rather than headroom. */
+/** At or below this the TV's Wi-Fi signal reads as pressure rather than headroom. */
 private const val WEAK_RSSI_DBM = -70
 
 /**
@@ -257,7 +257,7 @@ internal fun primaryTransportLive(phase: PlaybackPhase, onReplay: (() -> Unit)?)
     phase != PlaybackPhase.Ended || onReplay != null
 
 /**
- * T3–T8 · the playback canvas. [videoContent] is the full-bleed ExoPlayer surface
+ * T3–T7 · the playback canvas. [videoContent] is the full-bleed ExoPlayer surface
  * (owned by the app). Chrome is summoned by [chromeVisible] and fades on the
  * chromeFade timing; when hidden (T4) nothing is drawn over the film. Seeking
  * shows the ghost/target contract (T6); buffering dims rather than blanks (T7).
@@ -955,14 +955,16 @@ private fun AnimatedVisibilityScope.TopChrome(
     val wifiBand by remember(diagnostics) { derivedStateOf { diagnostics().wifiBand } }
     val wifiRssiDbm by remember(diagnostics) { derivedStateOf { diagnostics().wifiRssiDbm } }
     // The Wi-Fi pill is a warning, not a readout: a healthy link puts nothing over the
-    // film, and the full reading lives in the Stream metrics panel. Once raised it stays
-    // for the rest of this reveal, so a signal hovering at the threshold cannot make
-    // the pill blink in and out; its dot still turns green if the link recovers.
+    // film, and the band and signal stay in the Stream metrics panel. Once raised it
+    // stays for the rest of this reveal, so a signal hovering at the threshold cannot
+    // make the pill blink in and out; its dot still turns green if the link recovers.
+    // Latched from a SideEffect rather than an effect coroutine, which a strain shorter
+    // than one dispatch would cancel before it ran.
     val linkStrained by remember(diagnostics) {
         derivedStateOf { netLinkStrained(diagnostics().wifiBand, diagnostics().wifiRssiDbm) }
     }
     var netPillRaised by remember { mutableStateOf(false) }
-    LaunchedEffect(linkStrained) { if (linkStrained) netPillRaised = true }
+    SideEffect { if (linkStrained && !netPillRaised) netPillRaised = true }
     // The top chrome arrives from beyond the panel edge and leaves on a short
     // sink toward it. The travel is parent-owned so enter and exit are one
     // vocabulary, and it is a graphicsLayer transform so nothing over the decoder
@@ -1126,10 +1128,11 @@ private fun rememberWallClock(): String {
  */
 internal fun netLinkStrained(band: String?, rssiDbm: Int): Boolean {
     if (band == null) return false
-    val congested = band.startsWith("2.4")
-    val weak = rssiDbm != 0 && rssiDbm <= WEAK_RSSI_DBM
-    return congested || weak
+    return band.startsWith("2.4") || wifiSignalWeak(rssiDbm)
 }
+
+/** The one weak-signal rule, shared by the chrome's pill and the Stream metrics panel. */
+internal fun wifiSignalWeak(rssiDbm: Int): Boolean = rssiDbm != 0 && rssiDbm <= WEAK_RSSI_DBM
 
 /** A strained link is amber; anything else reads healthy. */
 private fun netHealthColor(band: String?, rssiDbm: Int): Color =

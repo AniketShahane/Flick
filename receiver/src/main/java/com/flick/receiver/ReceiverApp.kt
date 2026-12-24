@@ -224,6 +224,13 @@ import java.util.concurrent.atomic.AtomicReference
 private const val RECONCILE_SAFETY_NET_MS = 10_000L
 private const val WIFI_TELEMETRY_PERIOD_MS = 2_000L
 
+/**
+ * How long the band stays shut after a new film's picture settles. The chrome that rises
+ * with the film auto-hides 4 s after settling, and the band opens once it has gone, so a
+ * card never lands underneath it.
+ */
+private const val BAND_START_HOLD_MS = 4_500L
+
 /** Surfaces that do not contain the decoded video and may safely crossfade. */
 internal enum class StandbySurface { Pair, PairSuccess, Idle, Settings }
 
@@ -1073,6 +1080,17 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
     val filmVisible = stage is MediaStage.Active &&
         surfaceMode == PlayerSurfaceMode.VisiblePlayback &&
         pictureSettled
+    // Whether the band (silent-audio notice, band notice, orientation hint) may speak:
+    // see [BAND_START_HOLD_MS]. Opened per cast rather than per stage value, which a
+    // phone reconnecting mid-film replaces, so a reconnect does not shut it again; and
+    // compared rather than toggled, so no frame of a new film finds it open early.
+    var bandOpenCastId by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(activeCastId, pictureSettled) {
+        if (activeCastId == null || !pictureSettled) return@LaunchedEffect
+        delay(BAND_START_HOLD_MS)
+        bandOpenCastId = activeCastId
+    }
+    val bandOpen = filmVisible && bandOpenCastId == activeCastId
     // The starting film is held paused at its first frame until here, so none of it plays
     // under the card; the player's own cap starts it if this never comes.
     val onPictureUp = remember {
@@ -1156,7 +1174,7 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
     // do nothing about — the tile the hint points at can still be found later.
     val silentAudioPhase = silentAudioNoticePhase(
         mimeType = controller.silentAudioMimeType,
-        filmVisible = filmVisible,
+        filmVisible = bandOpen,
         panelOpen = openPanel != PlaybackPanel.None,
         alreadyShown = silentAudioNoticeShown,
     )
@@ -1218,7 +1236,7 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
     )
     val bandSlotPhase = bandNoticePhase(
         notice = bandNotice,
-        filmVisible = filmVisible,
+        filmVisible = bandOpen,
         bandClaimed = silentAudioHoldsBand,
         panelOpen = openPanel != PlaybackPanel.None,
     )
@@ -1256,7 +1274,7 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
         hint = controller.orientationHint,
         // Not merely Active: the reading lands while the cast is still starting,
         // and the clock may not run behind the connecting screen.
-        filmVisible = filmVisible,
+        filmVisible = bandOpen,
         // The band's occupancy, not any card's phase: a card that is still fading
         // out is still on the glass, and this is the only surface where all three
         // cards land on exactly the same coordinates.

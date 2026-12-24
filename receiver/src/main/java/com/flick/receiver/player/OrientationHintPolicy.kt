@@ -87,10 +87,11 @@ fun orientationHintFor(
  *
  * [filmVisible] only delays. The reading lands while the cast is still starting —
  * `onTracksChanged` arrives before the first frame — so a clock started there would
- * spend the hint behind the connecting screen.
+ * spend the hint behind the connecting screen. The caller also holds it false while
+ * the chrome that rises with a new film is still up.
  *
- * [bandClaimed] is that same rule against every other card the band carries, and
- * this side is the one that always yields. A viewer can find the orientation tile
+ * [bandClaimed] keeps the band to one card at a time — two transient cards at once is
+ * two things talking — and this side is the one that always yields. A viewer can find the orientation tile
  * later and turn the picture themselves; nothing anywhere restores the sound, and
  * nothing brings back a subtitle or an audio route mid-film — so those notices are
  * not pointers anyone can act on and cannot be offered again. They go first, and the
