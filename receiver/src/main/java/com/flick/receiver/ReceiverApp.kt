@@ -2433,10 +2433,10 @@ private fun PlayerSurface(
                     // video surface (see [configureSubtitles]), so sizing that frame
                     // to the turned picture's aspect — media3's own long-deleted
                     // approach — would squeeze the captions into a portrait column
-                    // beside it. Under FILL the
-                    // frame is full-bleed, `PlayerView`'s own aspect-ratio updates
-                    // are ignored rather than fought over, and the whole fit lives
-                    // in the matrix instead; see [surfaceTurnTransform].
+                    // beside it. Under FILL the frame is full-bleed, `PlayerView`'s
+                    // own aspect-ratio updates are ignored rather than fought over,
+                    // and the whole fit lives in the matrix instead; see
+                    // [surfaceTurnTransform].
                     resizeMode = if (turn.onTexture) {
                         AspectRatioFrameLayout.RESIZE_MODE_FILL
                     } else {

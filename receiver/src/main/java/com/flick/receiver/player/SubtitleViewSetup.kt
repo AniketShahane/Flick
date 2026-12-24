@@ -3,7 +3,7 @@ package com.flick.receiver.player
 import android.content.ComponentCallbacks
 import android.content.res.Configuration
 import android.graphics.Color as AndroidColor
-import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.text.TextPaint
 import android.util.TypedValue
@@ -55,7 +55,12 @@ internal class SubtitleBandFit(
     private val subtitles: SubtitleView,
     typeface: Typeface?,
 ) {
-    private val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { this.typeface = typeface }
+    // SubtitlePainter's own text paint flags, so the measured line is the line it draws.
+    private val paint = TextPaint().apply {
+        isAntiAlias = true
+        isSubpixelText = true
+        this.typeface = typeface
+    }
 
     var textSizePx: Float = 0f
         private set
@@ -64,6 +69,8 @@ internal class SubtitleBandFit(
     var placement: SubtitlePlacement = PICTURE_PLACEMENT
         private set
 
+    private val clip = Rect()
+    private var clipped = false
     private var loggedMode: SubtitlePlacementMode? = null
     private var loggedBandPx = Int.MIN_VALUE
 
@@ -72,19 +79,6 @@ internal class SubtitleBandFit(
         val pictureTop = contentFrame.top - subtitles.top
         val pictureRight = contentFrame.right - subtitles.left
         val pictureBottom = contentFrame.bottom - subtitles.top
-        val output = if (subtitles.childCount == 1) subtitles.getChildAt(0) else null
-        if (output != null) {
-            val left = pictureLeft.coerceAtLeast(0)
-            val top = pictureTop.coerceAtLeast(0)
-            val right = (subtitles.width - pictureRight).coerceAtLeast(0)
-            val bottom = (subtitles.height - pictureBottom).coerceAtLeast(0)
-            if (left != output.paddingLeft || top != output.paddingTop ||
-                right != output.paddingRight || bottom != output.paddingBottom
-            ) {
-                output.setPadding(left, top, right, bottom)
-                output.invalidate()
-            }
-        }
         if (textSizePx != this.textSizePx) {
             this.textSizePx = textSizePx
             paint.textSize = textSizePx
@@ -101,6 +95,20 @@ internal class SubtitleBandFit(
             subtitles.setBottomPaddingFraction(next.bottomPaddingFraction)
         }
         placement = next
+        val output = if (subtitles.childCount == 1) subtitles.getChildAt(0) else null
+        if (output != null) {
+            val left = pictureLeft.coerceAtLeast(0)
+            val top = pictureTop.coerceAtLeast(0)
+            val right = (subtitles.width - pictureRight).coerceAtLeast(0)
+            val bottom = (subtitles.height - pictureBottom).coerceAtLeast(0)
+            if (left != output.paddingLeft || top != output.paddingTop ||
+                right != output.paddingRight || bottom != output.paddingBottom
+            ) {
+                output.setPadding(left, top, right, bottom)
+                output.invalidate()
+            }
+            fitClip(output, left, top, right, bottom, next.mode)
+        }
         val bandPx = subtitles.height - pictureBottom
         if (subtitles.height > 0 && contentFrame.height > 0 &&
             (next.mode != loggedMode || bandPx != loggedBandPx)
@@ -112,6 +120,29 @@ internal class SubtitleBandFit(
                 "placement mode=${next.mode} picture=${contentFrame.width}x${contentFrame.height} " +
                     "band=$bandPx line=$lineHeightPx",
             )
+        }
+    }
+
+    /**
+     * Inside the content frame, cue drawing was clipped to the picture; the output keeps that
+     * clip, opened down to its own bottom only while unpositioned cues sit in the band.
+     */
+    private fun fitClip(output: View, left: Int, top: Int, right: Int, bottom: Int, mode: SubtitlePlacementMode) {
+        if (output.width <= 0 || output.height <= 0) {
+            // Not laid out yet: the next layout callback sets the real clip.
+            if (clipped) {
+                output.clipBounds = null
+                clipped = false
+            }
+            return
+        }
+        val clipBottom = if (mode == SubtitlePlacementMode.Band) output.height else output.height - bottom
+        if (!clipped || clip.left != left || clip.top != top ||
+            clip.right != output.width - right || clip.bottom != clipBottom
+        ) {
+            clip.set(left, top, output.width - right, clipBottom)
+            output.clipBounds = clip
+            clipped = true
         }
     }
 }

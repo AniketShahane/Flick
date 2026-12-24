@@ -4,16 +4,15 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.abs
-import kotlin.math.roundToInt
 
 class SubtitlePlacementTest {
 
     private val screenWidth = 1920
     private val screenHeight = 1080
 
-    /** The picture rect `RESIZE_MODE_FIT` gives a film of [aspect] on the 1080p screen. */
+    /** The picture rect `RESIZE_MODE_FIT` gives a film of [aspect] on the 1080p screen; `AspectRatioFrameLayout` truncates. */
     private fun fitted(aspect: Float): Pair<Int, Int> {
-        val height = minOf(screenHeight, (screenWidth / aspect).roundToInt())
+        val height = minOf(screenHeight, (screenWidth / aspect).toInt())
         val top = (screenHeight - height) / 2
         return top to top + height
     }

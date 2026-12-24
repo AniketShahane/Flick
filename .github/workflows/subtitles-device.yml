@@ -9,6 +9,8 @@ on:
     paths:
       - 'receiver/src/main/java/com/flick/receiver/player/**'
       - 'receiver/src/main/java/com/flick/receiver/ReceiverApp.kt'
+      - 'receiver/src/main/java/com/flick/receiver/ui/screens/SubtitlesPanel.kt'
+      - 'receiver/src/main/res/font/**'
       - 'receiver/build.gradle.kts'
       - 'gradle/libs.versions.toml'
       - 'receiver/src/androidTest/java/com/flick/receiver/player/**'
@@ -115,6 +117,7 @@ jobs:
       # Where cues land on a real PlayerView: plain lines into a scope film's band, everything
       # else exactly where it always was. Rendered pixels, no film needed.
       - name: Run the subtitle placement device tests
+        if: ${{ !cancelled() }}
         run: |
           adb logcat -c
           adb shell am instrument -w -e class com.flick.receiver.player.SubtitleBandDeviceTest \
@@ -129,7 +132,7 @@ jobs:
             grep -E "FlickSubtitleTest" placement-logcat.txt | sed -E 's/^.*FlickSubtitleTest[^:]*: //' || echo "no test lines"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          grep -q "^OK (7 tests)" placement.log
+          grep -q "^OK (12 tests)" placement.log
 
       - name: Emulator log, if it failed
         if: failure()

@@ -11770,7 +11770,7 @@ Lcom/flick/receiver/ReceiverAppKt$$ExternalSyntheticLambda25;
 HSPLcom/flick/receiver/ReceiverAppKt$$ExternalSyntheticLambda25;-><init>()V
 HSPLcom/flick/receiver/ReceiverAppKt$$ExternalSyntheticLambda25;->invoke()Ljava/lang/Object;
 Lcom/flick/receiver/ReceiverAppKt$$ExternalSyntheticLambda26;
-HSPLcom/flick/receiver/ReceiverAppKt$$ExternalSyntheticLambda26;-><init>(Lcom/flick/receiver/player/PlayerController;Lcom/flick/receiver/SubtitleSizePreference;Landroidx/compose/runtime/MutableState;)V
+HSPLcom/flick/receiver/ReceiverAppKt$$ExternalSyntheticLambda26;-><init>(Lcom/flick/receiver/player/PlayerController;Lcom/flick/receiver/player/SubtitleSizePreference;Landroidx/compose/runtime/MutableState;)V
 Lcom/flick/receiver/ReceiverAppKt$$ExternalSyntheticLambda27;
 HSPLcom/flick/receiver/ReceiverAppKt$$ExternalSyntheticLambda27;-><init>()V
 HSPLcom/flick/receiver/ReceiverAppKt$$ExternalSyntheticLambda27;->invoke()Ljava/lang/Object;
@@ -11804,7 +11804,7 @@ Lcom/flick/receiver/ReceiverAppKt$$ExternalSyntheticLambda63;
 HSPLcom/flick/receiver/ReceiverAppKt$$ExternalSyntheticLambda63;-><init>(Lcom/flick/receiver/StandbySurface;Landroidx/compose/runtime/MutableState;Lcom/flick/receiver/net/ControlServer;Lkotlin/jvm/functions/Function0;Lcom/flick/receiver/net/PairingManager;Ljava/lang/String;Landroidx/compose/runtime/MutableState;Landroidx/compose/runtime/State;Landroidx/compose/runtime/MutableState;Landroidx/compose/runtime/MutableState;Landroidx/compose/runtime/MutableState;Landroidx/compose/runtime/MutableState;Landroidx/compose/runtime/MutableState;Landroidx/compose/runtime/MutableState;Landroidx/compose/runtime/MutableState;Landroidx/compose/runtime/MutableState;Landroidx/compose/runtime/MutableState;Landroidx/compose/runtime/MutableState;)V
 HSPLcom/flick/receiver/ReceiverAppKt$$ExternalSyntheticLambda63;->invoke(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
 Lcom/flick/receiver/ReceiverAppKt$ReceiverApp$10$1;
-HSPLcom/flick/receiver/ReceiverAppKt$ReceiverApp$10$1;-><init>(Lcom/flick/receiver/SubtitleSizePreference;Lcom/flick/receiver/ui/screens/SubtitleSize;Lkotlin/coroutines/Continuation;)V
+HSPLcom/flick/receiver/ReceiverAppKt$ReceiverApp$10$1;-><init>(Lcom/flick/receiver/player/SubtitleSizePreference;Lcom/flick/receiver/ui/screens/SubtitleSize;Lkotlin/coroutines/Continuation;)V
 HSPLcom/flick/receiver/ReceiverAppKt$ReceiverApp$10$1;->create(Ljava/lang/Object;Lkotlin/coroutines/Continuation;)Lkotlin/coroutines/Continuation;
 HSPLcom/flick/receiver/ReceiverAppKt$ReceiverApp$10$1;->invokeSuspend(Ljava/lang/Object;)Ljava/lang/Object;
 Lcom/flick/receiver/ReceiverAppKt$ReceiverApp$11$1;
@@ -11941,9 +11941,9 @@ HSPLcom/flick/receiver/StandbySurface;->$values()[Lcom/flick/receiver/StandbySur
 HSPLcom/flick/receiver/StandbySurface;-><clinit>()V
 HSPLcom/flick/receiver/StandbySurface;-><init>(Ljava/lang/String;I)V
 HSPLcom/flick/receiver/StandbySurface;->values()[Lcom/flick/receiver/StandbySurface;
-Lcom/flick/receiver/SubtitleSizePreference;
-HSPLcom/flick/receiver/SubtitleSizePreference;-><init>()V
-HSPLcom/flick/receiver/SubtitleSizePreference;->update(F)V
+Lcom/flick/receiver/player/SubtitleSizePreference;
+HSPLcom/flick/receiver/player/SubtitleSizePreference;-><init>()V
+HSPLcom/flick/receiver/player/SubtitleSizePreference;->update(F)V
 Lcom/flick/receiver/TvRemoteKeyDispatcher;
 HSPLcom/flick/receiver/TvRemoteKeyDispatcher;-><clinit>()V
 HSPLcom/flick/receiver/TvRemoteKeyDispatcher;-><init>()V
