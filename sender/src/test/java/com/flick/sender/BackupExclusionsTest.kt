@@ -55,6 +55,28 @@ class BackupExclusionsTest {
     }
 
     /**
+     * The DataStore half. Every store the app opens today is viewing history keyed by a
+     * media fingerprint (or a show's name), so a new `preferencesDataStore` is presumed
+     * device-local until someone decides otherwise here — the audio-track store first
+     * shipped without its exclusion because nothing asked.
+     */
+    @Test fun everyPreferencesDataStoreInTheSourcesIsDeviceLocal() {
+        val found = dataStoreNamesInSources()
+        assertTrue(
+            "found no preferencesDataStore at all in $MODULE/src/main — this test is not " +
+                "reading the sources it thinks it is",
+            found.isNotEmpty(),
+        )
+        val files = found.map { "datastore/$it.preferences_pb" }.toSet()
+        assertEquals(
+            "DataStore file(s) not in DEVICE_LOCAL_FILES: ${files - DEVICE_LOCAL_FILES}. Exclude each " +
+                "in backup_rules.xml AND both sections of data_extraction_rules.xml, and list it there.",
+            emptySet<String>(),
+            files - DEVICE_LOCAL_FILES,
+        )
+    }
+
+    /**
      * The Kotlin half. A prefs name that no longer matches its exclusion path is a
      * leak that the XML alone cannot show, because the XML would still look right.
      */
@@ -190,6 +212,32 @@ class BackupExclusionsTest {
         return names
     }
 
+    /** Every `preferencesDataStore(name = …)` in `src/main`, resolving a same-file constant. */
+    private fun dataStoreNamesInSources(): Set<String> {
+        val names = mutableSetOf<String>()
+        File(moduleDir, "src/main/java").walkTopDown().filter { it.extension == "kt" }.forEach { file ->
+            val text = file.readText()
+            DATASTORE_SITE.findAll(text).forEach { match ->
+                val literal = match.groupValues[1]
+                val identifier = match.groupValues[2]
+                if (literal.isNotEmpty()) {
+                    names += literal
+                } else {
+                    val declared = Regex("\\bconst\\s+val\\s+$identifier\\s*=\\s*\"([^\"]*)\"").find(text)
+                        ?: throw AssertionError(
+                            "${file.name} names a preferencesDataStore with `$identifier`, whose value " +
+                                "this test cannot resolve. Declare it as a `const val` in the same file.",
+                        )
+                    names += declared.groupValues[1]
+                }
+            }
+            if ("preferencesDataStore(" in text && DATASTORE_SITE.find(text) == null) {
+                fail("${file.name} opens a preferencesDataStore this test cannot read the name of")
+            }
+        }
+        return names
+    }
+
     private val moduleDir: File by lazy {
         val marker = "src/main/res/xml/backup_rules.xml"
         generateSequence(File("").absoluteFile) { it.parentFile }
@@ -254,6 +302,7 @@ class BackupExclusionsTest {
         val DEVICE_LOCAL_FILES = setOf(
             "datastore/flick_playback_progress.preferences_pb",
             "datastore/flick_audio_delay.preferences_pb",
+            "datastore/flick_audio_track.preferences_pb",
             "datastore/flick_subtitle_memory.preferences_pb",
             "subtitle_memory",
             "datastore/flick_watched.preferences_pb",
@@ -305,6 +354,9 @@ class BackupExclusionsTest {
                     "keyed by show id, which taken together say which shows this phone holds, " +
                     "and the library channel's contract backs nothing up",
         )
+
+        /** `preferencesDataStore(name = "name"` or `preferencesDataStore(name = CONSTANT`. */
+        val DATASTORE_SITE = Regex("""preferencesDataStore\(\s*(?:name\s*=\s*)?(?:"([^"]*)"|([A-Za-z_][A-Za-z0-9_]*))""")
 
         /** `getSharedPreferences("name"` or `getSharedPreferences(CONSTANT`. */
         val CALL_SITE = Regex("""getSharedPreferences\(\s*(?:"([^"]*)"|([A-Za-z_][A-Za-z0-9_]*))""")

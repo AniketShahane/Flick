@@ -74,6 +74,7 @@ import androidx.compose.ui.zIndex
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import com.flick.receiver.R
+import com.flick.receiver.player.AudioTrackInfo
 import com.flick.receiver.player.BandNotice
 import com.flick.receiver.player.BufferingPlate
 import com.flick.receiver.player.DiagnosticsSnapshot
@@ -149,7 +150,7 @@ data class QualityInfo(
  * §5.4 / §5.5). The state is hoisted so the app can close a panel from its own
  * Back handling as well as from the panel itself.
  */
-enum class PlaybackPanel { None, Subtitles, Orientation, Metrics }
+enum class PlaybackPanel { None, Subtitles, Audio, Orientation, Metrics }
 
 // Hoisted once (pure functions of size/weight) so the ~10 Hz chrome doesn't
 // allocate a fresh TextStyle every tick while the playhead runs.
@@ -333,6 +334,8 @@ fun PlaybackScreen(
     throughput: () -> ThroughputSnapshot = { ThroughputSnapshot.EMPTY },
     subtitleTracks: List<SubtitleTrackInfo> = emptyList(),
     subtitleSize: SubtitleSize = SubtitleSize.Medium,
+    /** The film's audio tracks; the Audio key is shown only for two or more. */
+    audioTracks: List<AudioTrackInfo> = emptyList(),
     videoRotation: VideoRotation = VideoRotation.Auto,
     autoVideoRotationDegrees: Int = 0,
     turnNote: TurnNote? = null,
@@ -351,6 +354,8 @@ fun PlaybackScreen(
     onScrubFocusChanged: (Boolean) -> Unit = {},
     onSelectSubtitleTrack: (String?) -> Unit = {},
     onSelectSubtitleSize: (SubtitleSize) -> Unit = {},
+    /** An ordinal from [audioTracks]. */
+    onSelectAudioTrack: (Int) -> Unit = {},
     onSelectVideoRotation: (VideoRotation) -> Unit = {},
     onEndSession: (() -> Unit)? = null,
     onReplay: (() -> Unit)? = null,
@@ -361,6 +366,7 @@ fun PlaybackScreen(
 ) {
     val safeArea = rememberTvSafeAreaPadding()
     val subtitlesCardFocus = remember { FocusRequester() }
+    val audioCardFocus = remember { FocusRequester() }
     val orientationCardFocus = remember { FocusRequester() }
     val metricsCardFocus = remember { FocusRequester() }
     val volumeFocus = remember { FocusRequester() }
@@ -403,6 +409,7 @@ fun PlaybackScreen(
     // while it holds focus, and a D-pad OK can only reach a card that does — so
     // the recorded point is always the control the viewer actually pressed.
     val subtitlesOrigin = rememberTvRevealOrigin()
+    val audioOrigin = rememberTvRevealOrigin()
     val orientationOrigin = rememberTvRevealOrigin()
     val metricsOrigin = rememberTvRevealOrigin()
 
@@ -429,6 +436,7 @@ fun PlaybackScreen(
     val primaryLive = primaryTransportLive(phase, onReplay)
     val chromeEntryFocus = when {
         panelReturn == PlaybackPanel.Subtitles -> subtitlesCardFocus
+        panelReturn == PlaybackPanel.Audio && audioKeyShown(audioTracks) -> audioCardFocus
         panelReturn == PlaybackPanel.Orientation -> orientationCardFocus
         panelReturn == PlaybackPanel.Metrics -> metricsCardFocus
         primaryLive -> playFocusRequester
@@ -808,6 +816,8 @@ fun PlaybackScreen(
                 // one click away inside the panel, which is also the only surface
                 // that has room for a track name.
                 subtitlesOn = subtitleTracks.any { it.isSelected },
+                audioKeyShown = audioKeyShown(audioTracks),
+                audioKeyDescription = audioKeyDescription(audioTracks),
                 rotationLabel = shownRotationLabel,
                 rotationIsAuto = rotationIsAuto,
                 rotationTurnDegrees = shownRotationDegrees,
@@ -822,11 +832,13 @@ fun PlaybackScreen(
                 playFocusRequester = playFocusRequester,
                 scrubFocusRequester = scrubFocus,
                 subtitlesCardFocusRequester = subtitlesCardFocus,
+                audioCardFocusRequester = audioCardFocus,
                 orientationCardFocusRequester = orientationCardFocus,
                 metricsCardFocusRequester = metricsCardFocus,
                 volumeFocusRequester = volumeFocus,
                 endSessionFocusRequester = if (onEndSession != null) endSessionFocus else null,
                 subtitlesRevealOrigin = subtitlesOrigin,
+                audioRevealOrigin = audioOrigin,
                 orientationRevealOrigin = orientationOrigin,
                 metricsRevealOrigin = metricsOrigin,
                 safeArea = safeArea,
@@ -857,15 +869,18 @@ fun PlaybackScreen(
                         throughput = throughput,
                         subtitleTracks = subtitleTracks,
                         subtitleSize = subtitleSize,
+                        audioTracks = audioTracks,
                         videoRotation = videoRotation,
                         autoVideoRotationDegrees = autoVideoRotationDegrees,
                         turnNote = turnNote,
                         subtitlesRevealOrigin = subtitlesOrigin,
+                        audioRevealOrigin = audioOrigin,
                         orientationRevealOrigin = orientationOrigin,
                         metricsRevealOrigin = metricsOrigin,
                         onOpenPanel = onOpenPanel,
                         onSelectSubtitleTrack = onSelectSubtitleTrack,
                         onSelectSubtitleSize = onSelectSubtitleSize,
+                        onSelectAudioTrack = onSelectAudioTrack,
                         onSelectVideoRotation = onSelectVideoRotation,
                         // The reveal also reports itself settled-and-hidden before
                         // it has ever been asked to open, so only a close is
@@ -913,6 +928,17 @@ fun PlaybackScreen(
             )
         }
     }
+}
+
+/** A choice between audio tracks exists only with two or more; one track is no choice. */
+internal fun audioKeyShown(tracks: List<AudioTrackInfo>): Boolean = tracks.size >= 2
+
+/** What the glyph-only Audio key says: the track playing now, named as its panel row is. */
+@Composable
+private fun audioKeyDescription(tracks: List<AudioTrackInfo>): String {
+    val playing = tracks.firstOrNull { it.selected }
+        ?: return stringResource(R.string.audio_card_description_none)
+    return stringResource(R.string.audio_card_description, audioTrackRowLabel(playing))
 }
 
 /** The previous dim cause, written after composition so the next change can see where it came from. */
@@ -1163,6 +1189,8 @@ private fun AnimatedVisibilityScope.BottomChrome(
     diagnostics: () -> DiagnosticsSnapshot,
     openPanel: PlaybackPanel,
     subtitlesOn: Boolean,
+    audioKeyShown: Boolean,
+    audioKeyDescription: String,
     rotationLabel: String,
     rotationIsAuto: Boolean,
     rotationTurnDegrees: Int,
@@ -1177,11 +1205,13 @@ private fun AnimatedVisibilityScope.BottomChrome(
     playFocusRequester: FocusRequester,
     scrubFocusRequester: FocusRequester,
     subtitlesCardFocusRequester: FocusRequester,
+    audioCardFocusRequester: FocusRequester,
     orientationCardFocusRequester: FocusRequester,
     metricsCardFocusRequester: FocusRequester,
     volumeFocusRequester: FocusRequester,
     endSessionFocusRequester: FocusRequester?,
     subtitlesRevealOrigin: TvRevealOrigin,
+    audioRevealOrigin: TvRevealOrigin,
     orientationRevealOrigin: TvRevealOrigin,
     metricsRevealOrigin: TvRevealOrigin,
     safeArea: PaddingValues,
@@ -1278,6 +1308,8 @@ private fun AnimatedVisibilityScope.BottomChrome(
                 volume = volume,
                 openPanel = openPanel,
                 subtitlesOn = subtitlesOn,
+                audioKeyShown = audioKeyShown,
+                audioKeyDescription = audioKeyDescription,
                 rotationLabel = rotationLabel,
                 rotationIsAuto = rotationIsAuto,
                 rotationTurnDegrees = rotationTurnDegrees,
@@ -1292,10 +1324,12 @@ private fun AnimatedVisibilityScope.BottomChrome(
                 playFocusRequester = playFocusRequester,
                 scrubFocusRequester = scrubFocusRequester,
                 subtitlesCardFocusRequester = subtitlesCardFocusRequester,
+                audioCardFocusRequester = audioCardFocusRequester,
                 orientationCardFocusRequester = orientationCardFocusRequester,
                 metricsCardFocusRequester = metricsCardFocusRequester,
                 volumeFocusRequester = volumeFocusRequester,
                 subtitlesRevealOrigin = subtitlesRevealOrigin,
+                audioRevealOrigin = audioRevealOrigin,
                 orientationRevealOrigin = orientationRevealOrigin,
                 metricsRevealOrigin = metricsRevealOrigin,
             )
@@ -1335,15 +1369,18 @@ private fun PlaybackSidePanel(
     throughput: () -> ThroughputSnapshot,
     subtitleTracks: List<SubtitleTrackInfo>,
     subtitleSize: SubtitleSize,
+    audioTracks: List<AudioTrackInfo>,
     videoRotation: VideoRotation,
     autoVideoRotationDegrees: Int,
     turnNote: TurnNote?,
     subtitlesRevealOrigin: TvRevealOrigin,
+    audioRevealOrigin: TvRevealOrigin,
     orientationRevealOrigin: TvRevealOrigin,
     metricsRevealOrigin: TvRevealOrigin,
     onOpenPanel: (PlaybackPanel) -> Unit,
     onSelectSubtitleTrack: (String?) -> Unit,
     onSelectSubtitleSize: (SubtitleSize) -> Unit,
+    onSelectAudioTrack: (Int) -> Unit,
     onSelectVideoRotation: (VideoRotation) -> Unit,
     /** Reported once the wipe has closed back onto the card that summoned it. */
     onRetreated: () -> Unit,
@@ -1404,6 +1441,7 @@ private fun PlaybackSidePanel(
                 origin = when (renderedPanel) {
                     PlaybackPanel.Metrics -> metricsRevealOrigin
                     PlaybackPanel.Orientation -> orientationRevealOrigin
+                    PlaybackPanel.Audio -> audioRevealOrigin
                     else -> subtitlesRevealOrigin
                 },
                 color = FlickColor.GlassPanel,
@@ -1415,6 +1453,13 @@ private fun PlaybackSidePanel(
                         size = subtitleSize,
                         onSelectTrack = onSelectSubtitleTrack,
                         onSelectSize = onSelectSubtitleSize,
+                        onDismiss = { onOpenPanel(PlaybackPanel.None) },
+                        entryKey = entryKey,
+                    )
+
+                    PlaybackPanel.Audio -> AudioPanel(
+                        tracks = audioTracks,
+                        onSelectTrack = onSelectAudioTrack,
                         onDismiss = { onOpenPanel(PlaybackPanel.None) },
                         entryKey = entryKey,
                     )
@@ -1657,6 +1702,8 @@ private fun TransportControlRow(
     volume: Float,
     openPanel: PlaybackPanel,
     subtitlesOn: Boolean,
+    audioKeyShown: Boolean,
+    audioKeyDescription: String,
     rotationLabel: String,
     rotationIsAuto: Boolean,
     rotationTurnDegrees: Int,
@@ -1670,10 +1717,12 @@ private fun TransportControlRow(
     playFocusRequester: FocusRequester,
     scrubFocusRequester: FocusRequester,
     subtitlesCardFocusRequester: FocusRequester,
+    audioCardFocusRequester: FocusRequester,
     orientationCardFocusRequester: FocusRequester,
     metricsCardFocusRequester: FocusRequester,
     volumeFocusRequester: FocusRequester,
     subtitlesRevealOrigin: TvRevealOrigin,
+    audioRevealOrigin: TvRevealOrigin,
     orientationRevealOrigin: TvRevealOrigin,
     metricsRevealOrigin: TvRevealOrigin,
 ) {
@@ -1730,6 +1779,24 @@ private fun TransportControlRow(
                         // layout centre rather than a point inside the focus lift.
                         modifier = Modifier.tvRevealSource(subtitlesRevealOrigin),
                     )
+                    // Glyph only, like metrics: the pair lives inside its weighted half of
+                    // the row, and a third worded key would crowd it at 1080p. The track
+                    // playing is in the description and in the panel the key opens.
+                    if (audioKeyShown) {
+                        GlyphKey(
+                            glyph = FlickIcons.AudioTrack,
+                            contentDescription = audioKeyDescription,
+                            open = openPanel == PlaybackPanel.Audio,
+                            focusRequester = audioCardFocusRequester,
+                            onClick = {
+                                onOpenPanel(
+                                    if (openPanel == PlaybackPanel.Audio) PlaybackPanel.None
+                                    else PlaybackPanel.Audio,
+                                )
+                            },
+                            modifier = Modifier.tvRevealSource(audioRevealOrigin),
+                        )
+                    }
                     OrientationKey(
                         degrees = rotationLabel,
                         auto = rotationIsAuto,
@@ -2792,7 +2859,7 @@ private fun hdrChipRes(hdr: HdrType, formatKnown: Boolean): Int? = when (hdr) {
 }
 
 @Composable
-private fun channelsChipLabel(count: Int): String? = when {
+internal fun channelsChipLabel(count: Int): String? = when {
     count <= 0 -> null
     count == 1 -> stringResource(R.string.chip_channels_mono)
     count == 2 -> stringResource(R.string.chip_channels_stereo)

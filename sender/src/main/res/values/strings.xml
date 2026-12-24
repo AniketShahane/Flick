@@ -631,7 +631,7 @@
     <string name="a11y_library_band_advisory">You are on 2.4 GHz Wi-Fi. Open signal and setup.</string>
     <string name="a11y_np_remaining">Time remaining: %1$s</string>
     <string name="a11y_np_subs">Subtitle tracks</string>
-    <string name="a11y_np_audio">Audio delay</string>
+    <string name="a11y_np_audio">Audio track and sync</string>
 
     <!-- ===== Now-playing dock ===== -->
     <!-- Shell chrome that outlives any one route: the live-cast dock above the nav. -->
@@ -1296,7 +1296,7 @@
          seconds either way, a move holds or skips the picture for about as long as the
          move itself, and five seconds of held picture is not a moment. Stated as a
          proportion, so it stays true whatever the bounds become. -->
-    <string name="audio_delay_title">Audio delay</string>
+    <string name="audio_delay_title">Audio</string>
     <string name="audio_delay_body">Shifts the sound against the picture on your TV. Nothing re-buffers — a big shift just holds the picture for about as long.</string>
     <string name="audio_delay_in_sync">In sync</string>
     <!-- The signed figure is built in code (U+2212 for the minus, to match the app\'s
@@ -1322,6 +1322,35 @@
     <string name="a11y_audio_delay_step_earlier">Nudge the sound %1$d milliseconds earlier</string>
     <string name="a11y_audio_delay_adjust">Adjust audio delay</string>
     <string name="a11y_audio_delay_reset">Put the sound back in sync</string>
+
+    <!-- Audio tracks · the Track section of the Audio sheet, shown when the TV lists two or
+         more. A row is named by its language in the phone's own language; the detail line
+         is what tells two tracks of one language apart. Codec names are the trade names a
+         viewer sees on the disc box, so they are not translated. -->
+    <string name="audio_track_section">Track</string>
+    <string name="audio_sync_section">Sync</string>
+    <string name="audio_track_number">Track %1$d</string>
+    <string name="audio_track_mono">Mono</string>
+    <string name="audio_track_stereo">Stereo</string>
+    <string name="audio_track_51">5.1</string>
+    <string name="audio_track_71">7.1</string>
+    <string name="audio_track_channels">%1$d channels</string>
+    <string name="audio_track_unsupported">Can\'t play on this TV</string>
+    <string name="audio_track_not_switched">Your TV didn\'t switch the audio</string>
+    <string name="audio_format_atmos" translatable="false">Dolby Atmos</string>
+    <string name="audio_format_ddp" translatable="false">Dolby Digital Plus</string>
+    <string name="audio_format_dd" translatable="false">Dolby Digital</string>
+    <string name="audio_format_truehd" translatable="false">Dolby TrueHD</string>
+    <string name="audio_format_dts" translatable="false">DTS</string>
+    <string name="audio_format_dtshd" translatable="false">DTS-HD</string>
+    <string name="audio_format_dtsx" translatable="false">DTS:X</string>
+    <string name="audio_format_aac" translatable="false">AAC</string>
+    <string name="audio_format_opus" translatable="false">Opus</string>
+    <string name="audio_format_flac" translatable="false">FLAC</string>
+    <string name="audio_format_mp3" translatable="false">MP3</string>
+    <string name="audio_format_pcm" translatable="false">PCM</string>
+    <string name="a11y_audio_track_selected">Selected</string>
+    <string name="a11y_audio_track_switching">Switching</string>
 
     <!-- ===== Devices — the other half of Flick ===== -->
     <!-- S1 · the foot of the Devices screen. Flick is two apps and a phone on its own

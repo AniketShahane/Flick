@@ -80,6 +80,14 @@ String/number limits are exact:
 | `seq` | integer `0..Long.MAX_VALUE`, strictly increasing per authenticated session |
 | `volume` / `level` | finite JSON number `0.0..1.0` |
 | `delayMs` | JSON integer `-5000..5000` inclusive **and** a multiple of `25` |
+| `setAudioTrack.index` | JSON integer `0..15` |
+| `audioTracks.tracks` | JSON array of `1..16` objects, each exactly `index,lang,name,mime,ch,ok,sel` |
+| `tracks[].index` | JSON integer equal to the entry's 0-based position |
+| `tracks[].lang` | ASCII `[A-Za-z0-9-]`, 1..35 characters; `und` when unknown |
+| `tracks[].name` | `""`, or a canonical display label (rules below) of at most 60 Unicode code points |
+| `tracks[].mime` | printable ASCII `0x20..0x7e`, 1..64 characters; `unknown` when unknown |
+| `tracks[].ch` | JSON integer `0..32`; `0` when unknown |
+| `tracks[].ok`, `tracks[].sel` | JSON booleans; at most one entry has `sel:true` |
 | startup/probe timings | integer `0..60000` ms |
 | HTTP status | integer `100..599`, only when HTTP was observed |
 
@@ -235,6 +243,7 @@ The canonical serialized fixtures enumerate every frame. This section defines se
 {"t":"skip","v":2,"castId":"<id>","deltaMs":10000}
 {"t":"setVolume","v":2,"castId":"<id>","level":0.75}
 {"t":"setAudioDelay","v":2,"castId":"<id>","delayMs":250}
+{"t":"setAudioTrack","v":2,"castId":"<id>","index":1}
 {"t":"cancelLoad","v":2,"castId":"<id>"}
 {"t":"stop","v":2,"castId":"<id>"}
 {"t":"ping","v":2,"id":"<22-char-base64url>"}
@@ -248,6 +257,8 @@ The canonical serialized fixtures enumerate every frame. This section defines se
 
 The delay is **per cast and is never reported back**. There is no field for it on `state`, no event frame announces it, and the TV resets it to zero only when it adopts a genuinely new `castId` — not on a repeated `loadMedia` for the running cast, not on a seek, and not when the receiver rebuilds its player after a background/foreground cycle. The phone is therefore the sole display source of truth for the current value, which is what keeps the `state` feed and its 10 Hz cost unchanged. The receiver applies it by shifting the video renderers' clock rather than the audio, so it survives encoded audio passthrough and leaves the reported position, the scrub bar and the resume checkpoints exactly as they were; see `docs/implementation.md`.
 
+`setAudioTrack` picks the film's audio track at ordinal `index`, and its field set is exactly `t,v,castId,index`. `index` outside `0..15`, fractional, in exponent form, a string, missing, or joined by an extra field is a malformed frame refused exactly like an out-of-range `setVolume`; a cast that is not current gets `commandRejected(stale_cast)`. The TV resolves `index` against its LIVE tracks on the main thread: an unknown index or a track it cannot play changes nothing and is logged as a drop; the track already playing changes nothing; any other index switches the audio mid-film and becomes the cast's chosen track. **Every** `setAudioTrack` is answered by an `audioTracks` listing — the one the switch publishes, or a forced one when nothing changed — so the phone's pending pick always resolves. The phone sends this verb only for a `castId` it holds an `audioTracks` listing for, and only for an `index` that listing marks `ok:true`: a TV that has never sent a listing is never sent the verb, which is what keeps an un-updated TV (which closes the socket on an unknown verb) from ever seeing it.
+
 ### TV → phone, authenticated
 
 ```json
@@ -259,11 +270,16 @@ The delay is **per cast and is never reported back**. There is no field for it o
 {"t":"stopped","v":2,"castId":"<id>"}
 {"t":"commandRejected","v":2,"castId":"<id>","command":"seek","code":"stale_cast"}
 {"t":"audio_silent","v":2,"castId":"<id>","mime":"audio/vnd.dts"}
+{"t":"audioTracks","v":2,"castId":"<id>","tracks":[{"index":0,"lang":"hi","name":"","mime":"audio/eac3","ch":6,"ok":true,"sel":true},{"index":1,"lang":"en","name":"Director's commentary","mime":"audio/mp4a-latm","ch":2,"ok":true,"sel":false}]}
 {"t":"pong","v":2,"id":"<echo>"}
 {"t":"busy","v":2,"reason":"active_cast"}
 ```
 
 `httpStatus` is optional and allowed only for HTTP-observed `loadFailed`/`error`; omit it otherwise. `phase` is exactly `buffering`, `playing`, `paused`, or `ended`. `loadAccepted` means command parsed, canonical URL passed, generation adopted, and probe started. The same attached player surface remains behind an opaque Preparing overlay until `loadReady`; `loadReady` is the sole success boundary because preflight succeeded and the current first rendered frame callback fired. `loadFailed` occurs exactly once before readiness; `error` is terminal after readiness; `state` is sent on transition, about 10 Hz for three seconds after a transition, a position jump or any command other than `ping` and for as long as the phase is `buffering`, and about once a second otherwise (never more than about 1.1 s apart while a cast is active; the fields are the same at either rate); `stopped` is the cast-correlated response to canonical stop for a current pre-ready or active cast, is replayable for duplicate stop, and never blocks local cleanup. `audio_silent` is sent at most once per cast, when the film carries audio and none of it could be selected; `mime` is printable ASCII bounded at 64 characters and is the literal `unknown` when the format could not be named. It resolves nothing and releases no ownership — the cast carries on unchanged — so it is the one TV → phone frame the phone never waits on.
+
+`audioTracks` lists the film's audio tracks for the phone's picker. `tracks[i].index` is the track's ordinal among every audio track of the film in Media3 `Tracks` order, supported or not, and only the first 16 are listed. `lang` is the track's language tag as Media3 reports it when it has the shape above, else `und`. `name` is the container's track title in the canonical display-label form of §3 (one line, control/format characters removed, whitespace collapsed, trimmed, capped at 60 code points, no trailing space left by the cap), or `""`; a receiver of the frame rejects a non-canonical value rather than re-normalising it. `mime` is the sample MIME as Media3 reports it, else `unknown`. `ch` is the channel count, `0` when unknown. `ok` says this TV can play the track right now (it changes when the audio route does); `sel` marks the track playing, on at most one entry. The TV sends it on the same lease/ownership/takeover gate as the `state` feed and never before the cast's `loadReady` on that lease: once when the cast becomes ready if the film has any audio track (an empty listing is never sent), whenever any field of any entry changes (deduplicated against the last listing emitted for the cast), in answer to every `setAudioTrack` even if unchanged, and after every reattach's `loadReady`, in the same ordered send as the reattach answer and carrying the listing current at that moment (a phone that is up to date may have lost the last one with a socket that died silently). A socket whose `loadMedia` may be a reattach receives no listing until that answer has gone out. The one restraint is for an un-updated phone, which closes its socket on an unknown frame and redials at once: a reattach answered less than **8 s** after a listing went out on a previous lease is *suspicious*, and once a cast has seen **two** suspicious reattaches, every later reattach resends only a listing that changed since the last one emitted. Such a phone costs at most three drops per cast (the ready listing plus two resends) instead of an endless reconnect loop. A phone must not wait indefinitely for a post-reattach listing: a restrained TV, or one that predates the frame, sends none, so the phone treats only a listing arriving within about 3 s of the reattach as its baseline. Like `audio_silent` it resolves nothing and releases no ownership.
+
+**Release ordering for the audio-track picker.** Neither frame changes `capabilities`, which stays frozen inside the resume HMAC. Safety comes from the phone sending `setAudioTrack` only after a listing (so an old TV never sees it) and from the rule below — the phone ships first, and the in-app update path updates the TV from the phone — plus the reattach restraint above for the case where it does not.
 
 A frame the phone's schema does not know closes the control socket with `VIOLATED_POLICY` and drops the authenticated session. Every frame above therefore has to exist on both sides before either ships.
 

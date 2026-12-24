@@ -78,6 +78,17 @@ class PlaybackSession(
     private var audioDelayTarget = AudioDelayPolicy.IN_SYNC_MS
     val audioDelayTargetMs: Int get() = audioDelayTarget
 
+    private val audioPicker = AudioTrackPicker { SystemClock.elapsedRealtime() }
+    private var audioTrackTimeout: Job? = null
+
+    /**
+     * The TV's audio tracks for the cast being driven, or null while this phone holds no
+     * listing for it — an un-updated TV, a film still loading, or no cast at all. Null is
+     * also the state in which [setAudioTrack] sends nothing.
+     */
+    private val _audioTracks = MutableStateFlow<AudioTracksUi?>(null)
+    val audioTracks: StateFlow<AudioTracksUi?> = _audioTracks.asStateFlow()
+
     /** Haptic cues for the hand (grip/detent/edge/snap/confirm). */
     val haptics = MutableSharedFlow<HapticCue>(extraBufferCapacity = 16)
 
@@ -155,7 +166,13 @@ class PlaybackSession(
             audioDelayWalk = null
             _audioDelayMs.value = AudioDelayPolicy.IN_SYNC_MS
             audioDelayTarget = AudioDelayPolicy.IN_SYNC_MS
+            audioTrackTimeout?.cancel()
+            audioTrackTimeout = null
         }
+        // The same per-cast rule for the track listing: a subtitle swap re-loads this cast
+        // on the same TV, which keeps its tracks and the viewer's choice among them.
+        audioPicker.onLoad(castId)
+        publishAudioTracks()
         this.castId = castId
         lastSeq = -1L
         seekPending = false
@@ -200,6 +217,7 @@ class PlaybackSession(
     fun reloadLive(castId: String, url: String, title: String, durationMs: Long, startMs: Long): Boolean {
         if (this.castId != castId) return false
         lastSeq = -1L
+        audioPicker.onReattach()
         val safeTitle = ControlProtocolV2.normalizedLabel(title, 200) ?: fallbackTitle
         return control.send(
             cmd("loadMedia", castId)
@@ -534,6 +552,96 @@ class PlaybackSession(
         _state.value = PlaybackUiState()
         _audioDelayMs.value = AudioDelayPolicy.IN_SYNC_MS
         audioDelayTarget = AudioDelayPolicy.IN_SYNC_MS
+        audioTrackTimeout?.cancel()
+        audioTrackTimeout = null
+        audioPicker.clear()
+        publishAudioTracks()
+    }
+
+    /**
+     * Ask the TV to play the audio track at [index] of its listing.
+     *
+     * Sent ONLY while this phone holds a listing for the current cast that offers [index]
+     * as playable. That listing is the whole of the protection for a TV that predates the
+     * verb — `capabilities` is frozen and cannot say — because such a TV never sends one,
+     * and receiving the verb would cost it the control socket. Everything refused here is
+     * logged, since a pick that silently went nowhere is otherwise indistinguishable from a
+     * TV that ignored it.
+     *
+     * The row stays pending until a listing shows [index] selected, or for
+     * [AudioTrackPicker.PENDING_TIMEOUT_MS], after which the sheet says the TV did not switch.
+     */
+    fun setAudioTrack(index: Int, via: AudioTrackVia, force: Boolean = false): Boolean {
+        val send = when (val decision = audioPicker.request(index, force)) {
+            is AudioTrackPicker.Request.Refused -> {
+                FlickLog.w("cast", "audioTrack drop reason=${decision.reason} index=$index via=${via.wire}")
+                return false
+            }
+            is AudioTrackPicker.Request.Send -> decision
+        }
+        if (!control.send(cmd("setAudioTrack", send.castId).put("index", index))) {
+            FlickLog.w("cast", "audioTrack drop reason=not_sent castIdFp=${FlickLog.fp(send.castId)} ${send.track.logFields()} via=${via.wire}")
+            return false
+        }
+        val token = audioPicker.markPending(index, via)
+        FlickLog.i("cast", "audioTrack select castIdFp=${FlickLog.fp(send.castId)} ${send.track.logFields()} via=${via.wire}")
+        publishAudioTracks()
+        audioTrackTimeout?.cancel()
+        audioTrackTimeout = scope.launch {
+            delay(AudioTrackPicker.PENDING_TIMEOUT_MS)
+            if (audioPicker.expire(token)) {
+                FlickLog.w("cast", "audioTrack unconfirmed castIdFp=${FlickLog.fp(send.castId)} index=$index via=${via.wire}")
+                publishAudioTracks()
+            }
+        }
+        return true
+    }
+
+    /**
+     * A TV that restarted the film from scratch starts on its own default track. The
+     * choice the viewer had confirmed this cast is asked for again — forced, because the
+     * listing held from before the restart may still show it selected.
+     */
+    fun reassertAudioTrack() {
+        val chosen = audioPicker.chosen ?: return
+        setAudioTrack(chosen, AudioTrackVia.REATTACH, force = true)
+    }
+
+    /** The reattach is settled; a listing that answers it is still read as a baseline for a moment. */
+    fun onReattachFinished() {
+        audioPicker.onReattachFinished()
+    }
+
+    fun dismissAudioTrackNotice() {
+        audioPicker.dismissNotice()
+        publishAudioTracks()
+    }
+
+    /**
+     * One `audioTracks` frame; null when it was not for the cast being driven. The caller
+     * owns the memory, so what the listing meant is handed back rather than acted on here.
+     */
+    internal fun onAudioTracksFrame(obj: JSONObject): AudioTrackPicker.Listing? {
+        val frameCastId = obj.optString("castId", "")
+        val tracks = AudioTracksWire.tracks(obj) ?: return null
+        val outcome = audioPicker.onListing(frameCastId, tracks) ?: return null
+        if (outcome.pendingResolved) {
+            audioTrackTimeout?.cancel()
+            audioTrackTimeout = null
+        }
+        val selected = tracks.firstOrNull { it.selected }
+        FlickLog.i(
+            "cast",
+            "audioTracks castIdFp=${FlickLog.fp(frameCastId)} n=${tracks.size} sel=${selected?.index ?: -1} " +
+                "ok=${tracks.count { it.ok }} first=${outcome.first} confirmed=${outcome.confirmed?.index ?: -1}" +
+                (outcome.confirmedVia?.let { " via=$it" } ?: ""),
+        )
+        publishAudioTracks()
+        return outcome
+    }
+
+    private fun publishAudioTracks() {
+        _audioTracks.value = audioPicker.ui
     }
 
     // --- TV → phone --------------------------------------------------------

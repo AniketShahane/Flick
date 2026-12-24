@@ -268,6 +268,10 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.1")
+    // The real org.json ahead of the stub `android.jar`, as `:sender` does, so a JVM test of a
+    // control frame runs `controlFrameJson` itself. It stores keys in a HashMap, so tests
+    // compare its output as JSON values and pin key order from the frame's own map.
+    testImplementation("org.json:json:20250107")
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test:runner:1.6.2")

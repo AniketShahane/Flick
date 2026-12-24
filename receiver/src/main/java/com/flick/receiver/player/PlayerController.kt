@@ -46,6 +46,9 @@ import androidx.media3.exoplayer.video.VideoFrameMetadataListener
 import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionResult
 import com.flick.receiver.net.ExternalSubtitle
+import com.flick.receiver.net.audioTrackWireChannels
+import com.flick.receiver.net.audioTrackWireLang
+import com.flick.receiver.net.audioTrackWireMime
 import com.flick.receiver.session.ReceiverFaultDetail
 import com.flick.receiver.util.FlickLog
 import com.flick.receiver.util.IncidentJournal
@@ -148,6 +151,25 @@ interface SessionPlayer {
 
     /** Positive means audio heard later than the picture; see [AudioDelayPolicy]. */
     fun setAudioDelay(delayMs: Int)
+
+    /**
+     * The film's audio tracks, by media id, each time Media3 republishes a non-empty
+     * listing that is not about to be overridden by a standing choice.
+     */
+    fun setAudioTracksListener(listener: ((String, List<AudioTrackInfo>) -> Unit)?)
+
+    /** The live audio listing; empty with no player or while a reload has no tracks yet. */
+    fun audioTrackListing(): List<AudioTrackInfo>
+
+    /**
+     * Select the audio track at ordinal [index] of the live listing and make it the
+     * cast's choice; [via] is `phone` or `remote`, for the log only. Only
+     * [AudioTrackPick.APPLY] changed the player.
+     */
+    fun selectAudioTrack(index: Int, via: String): AudioTrackPick
+
+    /** Forget the cast's audio choice; the next film starts on its own default. */
+    fun clearAudioTrackChoice()
     fun readPlaybackState(): PlaybackFrame
 }
 
@@ -384,6 +406,29 @@ class PlayerController(context: Context) : SessionPlayer {
     /** Whether a sideloaded subtitle was dropped from this cast, by either route. */
     var subtitleDropped by mutableStateOf(false)
         private set
+
+    /**
+     * The film's audio tracks for the TV's own panel. Holds the last non-empty listing
+     * through a reload's transient empty one, so the Audio key does not blink out
+     * while a subtitle is attached.
+     */
+    var audioTracks by mutableStateOf<List<AudioTrackInfo>>(emptyList())
+        private set
+
+    /**
+     * The viewer's audio pick for the running cast. Outlives the players this class
+     * builds WITHIN a cast — the decoded-audio rebuild, a recovery re-prepare, an
+     * in-place reload — because it is the cast's, not the instance's; the session clears
+     * it when the cast ends or a new one is adopted. Backgrounding the TV is a cast end
+     * (`forceLocalTeardown` stops this controller, which clears it, and the phone is told
+     * `tv_backgrounded`, not retryable, so it ends the cast rather than reattaching): the
+     * track comes back only with the next cast of the film, from the phone's per-film
+     * memory, and only if it was the viewer's own pick. A reattach that finds the film
+     * restarted (the hold expired, a network teardown, this process died) gets it back
+     * from the phone's `setAudioTrack` (`reassertAudioTrack`). See [reconcileAudioTracks].
+     */
+    private var audioChoice: AudioTrackChoice? = null
+    private var audioTracksListener: ((String, List<AudioTrackInfo>) -> Unit)? = null
 
     /**
      * The turn the VIDEO SURFACE is carrying, and the picture it has to fit.
@@ -680,6 +725,7 @@ class PlayerController(context: Context) : SessionPlayer {
         override fun onTracksChanged(tracks: Tracks) {
             reportUnplayableVideoTrack(tracks)
             reportSilentAudio(tracks)
+            reconcileAudioTracks(tracks)
             readAutoVideoRotation(tracks)
             selectExternalSubtitleIfPending(tracks)
             var selected = false
@@ -1342,6 +1388,46 @@ class PlayerController(context: Context) : SessionPlayer {
         val reading = silentAudioMimeReading(mimeType)
         silentAudioMimeType = reading
         currentMediaId?.let { silentAudioListener?.invoke(it, reading) }
+    }
+
+    /**
+     * Keep the cast's audio choice applied, and publish the listing.
+     *
+     * Media3 keys an override by `TrackGroup` equality, and the merging source a
+     * sideloaded subtitle adds renames every group, so an override made before a
+     * reload silently stops matching after it; a rebuilt player starts with no override
+     * at all. The choice is therefore held as an ordinal and re-applied against the
+     * groups Media3 holds NOW — see [audioChoiceAction] for when, and why it cannot loop.
+     *
+     * A listing whose selection is about to be overridden is not published: the phone
+     * reads a selection change between two listings as the TV remote's pick, and would
+     * remember a default nobody chose.
+     */
+    private fun reconcileAudioTracks(tracks: Tracks) {
+        val listing = audioTracksFrom(tracks)
+        if (listing.isEmpty()) return
+        val choice = audioChoice
+        val exo = player
+        when (if (exo == null) AudioChoiceAction.KEEP else reconcileAudioChoice(exo, choice, tracks, listing)) {
+            AudioChoiceAction.REAPPLY -> {
+                FlickLog.i("player", "audioTrack reapply index=${checkNotNull(choice).index} lang=${audioTrackWireLang(choice.language)}")
+                return
+            }
+            AudioChoiceAction.FORGET -> {
+                FlickLog.w("player", "audioTrack forget index=${checkNotNull(choice).index} reason=unsupported")
+                audioChoice = null
+            }
+            AudioChoiceAction.KEEP -> Unit
+        }
+        if (listing != audioTracks) {
+            audioTracks = listing
+            FlickLog.i(
+                "player",
+                "audioTracks n=${listing.size} sel=${listing.firstOrNull { it.selected }?.index ?: "none"} " +
+                    "ok=${listing.count { it.supported }}",
+            )
+        }
+        currentMediaId?.let { audioTracksListener?.invoke(it, listing) }
     }
 
     /**
@@ -2173,6 +2259,14 @@ class PlayerController(context: Context) : SessionPlayer {
                 // Restore the last commanded volume so it survives player rebuilds
                 // (background/foreground) and the control channel stays authoritative.
                 exo.volume = lastVolume
+                // The override itself names groups this instance has not prepared yet,
+                // so a rebuild opens on the chosen LANGUAGE and [reconcileAudioTracks]
+                // narrows it to the chosen track once the groups exist.
+                preferredAudioLanguage(audioChoice?.language)?.let { language ->
+                    exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+                        .setPreferredAudioLanguages(language)
+                        .build()
+                }
             }
     }
 
@@ -2377,6 +2471,7 @@ class PlayerController(context: Context) : SessionPlayer {
         resetAudioFormat()
         resetVideoRotation()
         resetSubtitleState(subtitle, mediaId)
+        audioTracks = emptyList()
         // A startup adoption always gets a fresh listener/renderer instance.
         // Switch the platform session to B before releasing A, then publish B
         // to Compose. This prevents a physical media key targeting released A.
@@ -2528,10 +2623,13 @@ class PlayerController(context: Context) : SessionPlayer {
         savedPositionMs = 0L
         resetVideoRotation()
         resetSubtitleState(subtitle = null, mediaId = null)
+        audioChoice = null
+        audioTracks = emptyList()
         player?.let { exo ->
             exo.playWhenReady = false
             exo.stop()
             exo.clearMediaItems()
+            exo.trackSelectionParameters = clearedAudioTrackParameters(exo.trackSelectionParameters)
         }
         loadErrorStreak.clear()
         subtitleLoads.clear()
@@ -2813,6 +2911,49 @@ class PlayerController(context: Context) : SessionPlayer {
     private fun cancelPendingAudioDelayLine() {
         pendingAudioDelayLine?.let { recoveryHandler.removeCallbacks(it) }
         pendingAudioDelayLine = null
+    }
+
+    // --- Audio track surface -------------------------------------------------
+
+    override fun setAudioTracksListener(listener: ((String, List<AudioTrackInfo>) -> Unit)?) {
+        audioTracksListener = listener
+    }
+
+    override fun audioTrackListing(): List<AudioTrackInfo> =
+        player?.let { audioTracksFrom(it.currentTracks) }.orEmpty()
+
+    /**
+     * Main thread only. Nothing is seeked or re-prepared: for a progressive file every
+     * audio track's samples are already queued behind the playhead, so Media3 swaps the
+     * audio stream in place (see docs/implementation.md, *Audio tracks*).
+     *
+     * A pick of the track already playing changes nothing but still becomes the choice,
+     * so a later reload or rebuild keeps it rather than whatever its default turns out
+     * to be.
+     */
+    override fun selectAudioTrack(index: Int, via: String): AudioTrackPick {
+        val exo = player ?: return AudioTrackPick.NO_PLAYER.also {
+            FlickLog.i("player", "audioTrack drop reason=${it.wire} index=$index via=$via")
+        }
+        val (pick, track) = pickAudioTrack(exo, index)
+        // A pick of the track already playing becomes the choice too; see above.
+        if ((pick == AudioTrackPick.APPLY || pick == AudioTrackPick.ALREADY_SELECTED) && track != null) {
+            audioChoice = AudioTrackChoice(index, track.language)
+        }
+        if (pick != AudioTrackPick.APPLY || track == null) {
+            FlickLog.i("player", "audioTrack drop reason=${pick.wire} index=$index via=$via")
+            return pick
+        }
+        FlickLog.i(
+            "player",
+            "audioTrack select index=$index via=$via lang=${audioTrackWireLang(track.language)} " +
+                "mime=${audioTrackWireMime(track.mimeType)} ch=${audioTrackWireChannels(track.channelCount)}",
+        )
+        return pick
+    }
+
+    override fun clearAudioTrackChoice() {
+        audioChoice = null
     }
 
     // --- Subtitle track surface ----------------------------------------------

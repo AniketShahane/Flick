@@ -107,6 +107,13 @@ interface ControlCommands {
      * the display source of truth.
      */
     fun onSetAudioDelay(castId: String, delayMs: Int)
+
+    /**
+     * The phone picked the audio track at ordinal [index] (0..15, already bounded by
+     * the server) from a listing this TV sent it. Resolved against the LIVE tracks;
+     * every outcome is answered with a listing, so the phone's pending pick resolves.
+     */
+    fun onSetAudioTrack(castId: String, index: Int)
     /** True only when this cancelled the current pre-ready cast. */
     fun onCancelLoad(castId: String): Boolean
     /** True only when this stopped the current preparing or active cast. */

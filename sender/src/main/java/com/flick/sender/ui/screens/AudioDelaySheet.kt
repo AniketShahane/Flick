@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -35,12 +36,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
@@ -66,7 +71,13 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * The A/V nudge, behind the remote's middle segment. Forced cinematic, like every surface
+ * The remote's middle segment: which of the film's audio tracks the TV plays, and the A/V
+ * nudge under it.
+ *
+ * The Track section appears only for a listing of two or more tracks. An older TV sends
+ * none and a one-track film has nothing to choose, and both get the nudge on its own.
+ *
+ * The A/V nudge, Forced cinematic, like every surface
  * the remote raises.
  *
  * Nothing on the wire reports this value back — the TV applies what it is told and says
@@ -87,10 +98,44 @@ private fun AudioDelayContent(controller: FlickController, onDismiss: () -> Unit
     val colors = LocalFlickColors.current
     val haptics = rememberFlickTouchHaptics()
     val delayMs by controller.audioDelayMs.collectAsState()
+    val audio by controller.audioTracks.collectAsState()
+    val listing = audio?.takeIf { it.tracks.size >= 2 }
+    // "Didn't switch" answers the pick it follows; reopening the sheet later must not
+    // find it still standing. Cleared on the way in as well as out: a pick that times out
+    // after the sheet has closed sets it with nobody watching.
+    DisposableEffect(controller) {
+        controller.dismissAudioTrackNotice()
+        onDispose { controller.dismissAudioTrackNotice() }
+    }
 
     BottomSheet(
         onDismiss = onDismiss,
         contentPadding = PaddingValues(start = 20.dp, top = 12.dp, end = 20.dp, bottom = 26.dp),
+        // Pinned: the Track section can make this sheet scroll, and Done is its way out.
+        footer = {
+            val doneInteraction = remember { MutableInteractionSource() }
+            // Read inside the sheet that provides it: Done is the same dismissal the scrim,
+            // Back and a drag down are, and must take the same exit.
+            val done = LocalSheetDismiss.current
+            Text(
+                text = stringResource(R.string.audio_delay_done),
+                style = FlickText.titleSmall.copy(color = colors.onInverseSurface),
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pressScale(doneInteraction)
+                    .clip(PillShape)
+                    .background(colors.inverseSurface)
+                    .clickable(
+                        interactionSource = doneInteraction,
+                        indication = flickRipple(colors.onInverseSurface),
+                        role = Role.Button,
+                        onClick = done,
+                    )
+                    .heightIn(min = 48.dp)
+                    .padding(vertical = 17.dp),
+            )
+        },
     ) {
         SheetGrabber()
         Spacer(Modifier.height(4.dp))
@@ -98,6 +143,30 @@ private fun AudioDelayContent(controller: FlickController, onDismiss: () -> Unit
             stringResource(R.string.audio_delay_title),
             style = FlickText.headlineMedium.copy(color = colors.onSurface),
         )
+        if (listing != null) {
+            Spacer(Modifier.height(14.dp))
+            SectionLabel(stringResource(R.string.audio_track_section))
+            Spacer(Modifier.height(8.dp))
+            AudioTrackList(
+                tracks = listing.tracks,
+                pendingIndex = listing.pendingIndex,
+                onPick = { index ->
+                    // Felt only for a pick that left: a tap on the playing row, or one made
+                    // while the line is being re-found, sends nothing and confirms nothing.
+                    if (controller.setAudioTrack(index)) haptics.toggle(true)
+                },
+            )
+            if (listing.notSwitched) {
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    stringResource(R.string.audio_track_not_switched),
+                    style = FlickText.bodySmall.copy(color = colors.trouble),
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
+            Spacer(Modifier.height(22.dp))
+            SectionLabel(stringResource(R.string.audio_sync_section))
+        }
         Spacer(Modifier.height(5.dp))
         // The one claim this sheet makes about cost, in the seat both sibling sheets put
         // their explanatory line in: the nudge is a decode-time offset on the TV, so it
@@ -142,31 +211,17 @@ private fun AudioDelayContent(controller: FlickController, onDismiss: () -> Unit
                 },
             )
         }
-
-        Spacer(Modifier.height(18.dp))
-        val doneInteraction = remember { MutableInteractionSource() }
-        // Read inside the sheet that provides it: Done is the same dismissal the scrim,
-        // Back and a drag down are, and must take the same exit.
-        val done = LocalSheetDismiss.current
-        Text(
-            text = stringResource(R.string.audio_delay_done),
-            style = FlickText.titleSmall.copy(color = colors.onInverseSurface),
-            textAlign = TextAlign.Center,
-            modifier = Modifier
-                .fillMaxWidth()
-                .pressScale(doneInteraction)
-                .clip(PillShape)
-                .background(colors.inverseSurface)
-                .clickable(
-                    interactionSource = doneInteraction,
-                    indication = flickRipple(colors.onInverseSurface),
-                    role = Role.Button,
-                    onClick = done,
-                )
-                .heightIn(min = 48.dp)
-                .padding(vertical = 17.dp),
-        )
     }
+}
+
+/** A section's name, in the weight the Subtitles sheet gives its source tabs. */
+@Composable
+private fun SectionLabel(text: String) {
+    Text(
+        text,
+        style = FlickText.titleSmall.copy(color = LocalFlickColors.current.onSurface),
+        modifier = Modifier.semantics { heading() },
+    )
 }
 
 /**
@@ -327,7 +382,7 @@ private fun Stepper(
  * there rather than jumped.
  */
 @Composable
-private fun AudioDelayBlade(
+internal fun AudioDelayBlade(
     delayMs: Int,
     onDelayChange: (Int) -> Unit,
     modifier: Modifier = Modifier,
@@ -369,6 +424,11 @@ private fun AudioDelayBlade(
             }
             .pointerInput(Unit) {
                 awaitEachGesture {
+                    // Not consumed: until the finger has moved sideways past the touch slop
+                    // this gesture may still be the sheet's scroll. The Track section makes
+                    // the sheet scroll, and a swipe up that started on the blade used to
+                    // jump the offset to wherever it landed — seconds of it, saved to the
+                    // film's memory once it settled.
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val width = { size.width.toFloat().coerceAtLeast(1f) }
                     // Both seeded from the value before the gesture: a tap that leaves the
@@ -388,10 +448,37 @@ private fun AudioDelayBlade(
                             report.value(next)
                         }
                     }
+                    val slop = viewConfiguration.touchSlop
+                    var claimed = false
+                    var claimX = down.position.x
+                    while (!claimed) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: return@awaitEachGesture
+                        if (change.isConsumed) return@awaitEachGesture
+                        if (!change.pressed) {
+                            // Lifted inside the slop: a tap, committed where it landed.
+                            change.consume()
+                            scope.launch {
+                                swell.animateTo(1f, swellSpec)
+                                swell.animateTo(0f, swellSpec)
+                            }
+                            emit(change.position.x)
+                            return@awaitEachGesture
+                        }
+                        if (abs(change.position.x - down.position.x) > slop) {
+                            claimed = true
+                            claimX = change.position.x
+                            change.consume()
+                        } else {
+                            // The sheet's scroll sees this sample after the blade does; if it
+                            // took it, the gesture is vertical and none of the blade's.
+                            awaitPointerEvent(PointerEventPass.Final)
+                            if (change.isConsumed) return@awaitEachGesture
+                        }
+                    }
                     scope.launch { swell.animateTo(1f, swellSpec) }
                     try {
-                        emit(down.position.x)
-                        down.consume()
+                        emit(claimX)
                         while (true) {
                             val event = awaitPointerEvent()
                             val change = event.changes.firstOrNull { it.id == down.id }

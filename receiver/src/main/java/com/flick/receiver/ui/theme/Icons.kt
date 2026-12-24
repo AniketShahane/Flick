@@ -174,6 +174,14 @@ object FlickIcons {
             "M9.3 14.6H14.7A0.9 0.9 0 0 1 15.6 15.5V15.7A0.9 0.9 0 0 1 14.7 16.6H9.3A0.9 0.9 0 0 1 8.4 15.7V15.5A0.9 0.9 0 0 1 9.3 14.6Z",
     )
 
+    /**
+     * Audio track — five level bars, tallest in the middle. Bars rather than a speaker:
+     * the speaker is volume's mark, and the two keys sit on the same row.
+     */
+    val AudioTrack: ImageVector = stroked(
+        "M4.8 10v4 M8.4 7v10 M12 4.5v15 M15.6 8v8 M19.2 10.5v3",
+    )
+
     /** Stream metrics — a framed rising trend line. */
     val Monitoring: ImageVector = stroked(
         "M4.5 4.5v13.2a1.8 1.8 0 0 0 1.8 1.8h13.2 M8.4 15.4l3.4 -4.6 3 2.4 4.2 -5.8",

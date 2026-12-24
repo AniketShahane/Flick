@@ -1,0 +1,138 @@
+name: Audio tracks on device
+
+# The audio-track picker's parts a JVM test cannot reach: a real ExoPlayer switching the
+# audio track of a real dual-audio file mid-play and keeping the choice across a merging
+# reload, the TV's Audio key and panel under the remote, and the listing's bytes on the
+# platform org.json (key order, nested objects). The emulator keeps its audio device:
+# the switch is decoded and played through a real AudioTrack.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'receiver/src/main/java/com/flick/receiver/player/AudioTrackInfo.kt'
+      - 'receiver/src/main/java/com/flick/receiver/player/PlayerController.kt'
+      - 'receiver/src/main/java/com/flick/receiver/ui/screens/AudioPanel.kt'
+      - 'receiver/src/main/java/com/flick/receiver/ui/screens/PlaybackScreen.kt'
+      - 'receiver/src/main/java/com/flick/receiver/net/ControlServer.kt'
+      - 'receiver/src/main/java/com/flick/receiver/net/AudioTracksFeed.kt'
+      # The wire name's label normaliser.
+      - 'receiver/src/main/java/com/flick/receiver/net/PairingManager.kt'
+      - 'receiver/src/main/java/com/flick/receiver/session/SessionController.kt'
+      - 'receiver/src/main/res/values/strings.xml'
+      - 'receiver/build.gradle.kts'
+      - 'gradle/libs.versions.toml'
+      - 'receiver/src/androidTest/assets/**'
+      - 'receiver/src/androidTest/java/com/flick/receiver/player/AudioTracksDeviceTest.kt'
+      - 'receiver/src/androidTest/java/com/flick/receiver/ui/AudioPanelFocusTest.kt'
+      - 'receiver/src/androidTest/java/com/flick/receiver/net/ControlWireSerializationTest.kt'
+      # The phone's Track row model and the sync blade's clamp and grid, which its gesture test asserts.
+      - 'sender/src/main/java/com/flick/sender/net/AudioTracks.kt'
+      - 'sender/src/main/java/com/flick/sender/net/AudioDelayPolicy.kt'
+      - 'sender/build.gradle.kts'
+      - 'sender/src/main/java/com/flick/sender/ui/screens/AudioTrackList.kt'
+      - 'sender/src/main/java/com/flick/sender/ui/screens/AudioTrackLabels.kt'
+      - 'sender/src/main/java/com/flick/sender/ui/screens/AudioDelaySheet.kt'
+      - 'sender/src/androidTest/java/com/flick/sender/ui/AudioTrackListSemanticsTest.kt'
+      - 'sender/src/androidTest/java/com/flick/sender/ui/AudioDelayBladeGestureTest.kt'
+      - '.github/workflows/audio-tracks-device.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: audio-tracks-device-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  emulator:
+    name: ${{ matrix.module == 'sender' && 'Phone' || 'TV' }} audio tracks on API ${{ matrix.api }} (${{ matrix.image }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # No x86_64 Android TV image is published for API 34.
+          - { module: receiver, api: 34, image: android-tv, abi: x86, device: tv_1080p, tests: 10, classes: 'com.flick.receiver.player.AudioTracksDeviceTest,com.flick.receiver.ui.AudioPanelFocusTest,com.flick.receiver.net.ControlWireSerializationTest' }
+          - { module: receiver, api: 36, image: android-tv, abi: x86_64, device: tv_1080p, tests: 10, classes: 'com.flick.receiver.player.AudioTracksDeviceTest,com.flick.receiver.ui.AudioPanelFocusTest,com.flick.receiver.net.ControlWireSerializationTest' }
+          # The phone's Track rows as TalkBack reads them, and the sync blade letting a vertical swipe scroll the sheet.
+          - { module: sender, api: 34, image: google_apis, abi: x86_64, device: pixel_6, tests: 7, classes: 'com.flick.sender.ui.AudioTrackListSemanticsTest,com.flick.sender.ui.AudioDelayBladeGestureTest' }
+
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+
+      - name: Give Gradle a larger heap
+        run: |
+          mkdir -p ~/.gradle
+          echo 'org.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8' >> ~/.gradle/gradle.properties
+
+      # Runners expose /dev/kvm to root only; the emulator is unusably slow without it.
+      - name: Let the emulator use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Build the app and its device tests
+        run: ./gradlew :${{ matrix.module }}:assembleDebug :${{ matrix.module }}:assembleDebugAndroidTest --stacktrace
+
+      - name: Start an emulator
+        timeout-minutes: 20
+        run: |
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          IMAGE="system-images;android-${{ matrix.api }};${{ matrix.image }};${{ matrix.abi }}"
+          echo "$SDK/platform-tools" >> "$GITHUB_PATH"
+          export PATH="$SDK/platform-tools:$PATH"
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" "emulator" "platform-tools" "$IMAGE" > /dev/null || true
+          "$SDK/emulator/emulator" -accel-check
+          # avdmanager and the emulator disagree about where AVDs live unless both are told.
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$SDK/cmdline-tools/latest/bin/avdmanager" create avd -n flick -k "$IMAGE" -d ${{ matrix.device }} --force
+          "$SDK/emulator/emulator" -list-avds
+          # A user-build image (android-tv on API 34) trusts only the host key the emulator hands it
+          # at boot, and the emulator hands none unless adb has already made ~/.android/adbkey.
+          adb start-server
+          nohup "$SDK/emulator/emulator" -avd flick -no-window -no-boot-anim -no-snapshot -no-metrics \
+            -gpu swiftshader_indirect -camera-back none -camera-front none > emulator.log 2>&1 &
+          EMULATOR=$!
+          # An emulator that died leaves adb waiting for ever, so the wait watches the process too.
+          for i in $(seq 1 200); do
+            if ! kill -0 "$EMULATOR" 2>/dev/null; then echo "The emulator exited."; tail -n 60 emulator.log; exit 1; fi
+            if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then break; fi
+            sleep 3
+          done
+          [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] || { echo "The emulator never finished booting."; tail -n 60 emulator.log; exit 1; }
+          adb shell input keyevent 82
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
+          adb shell getprop ro.build.fingerprint
+          adb shell pm list features | grep -E "leanback|television" || echo "no TV features"
+
+      - name: Run the audio-track device tests
+        run: |
+          MODULE=${{ matrix.module }}
+          adb install -r -t "$MODULE/build/outputs/apk/debug/$MODULE-debug.apk"
+          adb install -r -t "$MODULE/build/outputs/apk/androidTest/debug/$MODULE-debug-androidTest.apk"
+          adb logcat -c
+          adb shell am instrument -w -e class '${{ matrix.classes }}' \
+            com.flick.$MODULE.test/androidx.test.runner.AndroidJUnitRunner | tee instrument.log
+          adb logcat -d > logcat.txt
+          echo "::group::Player and test lines from the device log"
+          grep -E "FlickAudioTest|ExoPlayerImpl|MediaCodec|AudioTrack|AndroidRuntime|TestRunner" logcat.txt | tail -n 400 || true
+          echo "::endgroup::"
+          grep -q "^OK (${{ matrix.tests }} tests)" instrument.log
+
+      - name: Emulator log, if it failed
+        if: failure()
+        run: tail -n 60 emulator.log || true
