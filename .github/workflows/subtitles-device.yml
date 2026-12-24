@@ -8,6 +8,7 @@ on:
   pull_request:
     paths:
       - 'receiver/src/main/java/com/flick/receiver/player/**'
+      - 'receiver/src/main/java/com/flick/receiver/ReceiverApp.kt'
       - 'receiver/build.gradle.kts'
       - 'gradle/libs.versions.toml'
       - 'receiver/src/androidTest/java/com/flick/receiver/player/**'
@@ -110,6 +111,25 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           grep -q "^OK (${{ matrix.tests }} tests)" instrument.log
+
+      # Where cues land on a real PlayerView: plain lines into a scope film's band, everything
+      # else exactly where it always was. Rendered pixels, no film needed.
+      - name: Run the subtitle placement device tests
+        run: |
+          adb logcat -c
+          adb shell am instrument -w -e class com.flick.receiver.player.SubtitleBandDeviceTest \
+            com.flick.receiver.test/androidx.test.runner.AndroidJUnitRunner | tee placement.log
+          adb logcat -d > placement-logcat.txt
+          echo "::group::Flick lines from the device log"
+          grep -E "FlickSubtitleTest|FlickTV|TestRunner|AndroidRuntime" placement-logcat.txt | tail -n 300 || true
+          echo "::endgroup::"
+          {
+            echo "### TV subtitle placement on API ${{ matrix.api }} (${{ matrix.image }})"
+            echo '```'
+            grep -E "FlickSubtitleTest" placement-logcat.txt | sed -E 's/^.*FlickSubtitleTest[^:]*: //' || echo "no test lines"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          grep -q "^OK (7 tests)" placement.log
 
       - name: Emulator log, if it failed
         if: failure()
