@@ -85,6 +85,7 @@ import com.flick.receiver.player.SubtitleTrackInfo
 import com.flick.receiver.player.ThroughputSnapshot
 import com.flick.receiver.player.TurnNote
 import com.flick.receiver.player.VideoRotation
+import com.flick.receiver.subtitles.OnlineSubtitleState
 import com.flick.receiver.ui.components.FlickLoader
 import com.flick.receiver.ui.components.FlickOutlinedChromeBorderWidth
 import com.flick.receiver.ui.components.FlickPresence
@@ -150,7 +151,7 @@ data class QualityInfo(
  * §5.4 / §5.5). The state is hoisted so the app can close a panel from its own
  * Back handling as well as from the panel itself.
  */
-enum class PlaybackPanel { None, Subtitles, Audio, Orientation, Metrics }
+enum class PlaybackPanel { None, Subtitles, Audio, Orientation, Metrics, FindSubtitles }
 
 // Hoisted once (pure functions of size/weight) so the ~10 Hz chrome doesn't
 // allocate a fresh TextStyle every tick while the playhead runs.
@@ -354,6 +355,16 @@ fun PlaybackScreen(
     onScrubFocusChanged: (Boolean) -> Unit = {},
     onSelectSubtitleTrack: (String?) -> Unit = {},
     onSelectSubtitleSize: (SubtitleSize) -> Unit = {},
+    /**
+     * Find subtitles (tv-subtitle-search.md §5). Null while there is no cast to search
+     * for, which also leaves the Subtitles panel without its Find online row.
+     */
+    findSubtitles: OnlineSubtitleState? = null,
+    onChooseSubtitleLanguage: (String) -> Unit = {},
+    onPickOnlineSubtitle: (String) -> Unit = {},
+    onRetryOnlineSubtitles: () -> Unit = {},
+    /** The phone attached a pick; the screen goes back to the Subtitles panel itself. */
+    onOnlineSubtitleAttached: () -> Unit = {},
     /** An ordinal from [audioTracks]. */
     onSelectAudioTrack: (Int) -> Unit = {},
     onSelectVideoRotation: (VideoRotation) -> Unit = {},
@@ -435,7 +446,7 @@ fun PlaybackScreen(
 
     val primaryLive = primaryTransportLive(phase, onReplay)
     val chromeEntryFocus = when {
-        panelReturn == PlaybackPanel.Subtitles -> subtitlesCardFocus
+        panelReturn == PlaybackPanel.Subtitles || panelReturn == PlaybackPanel.FindSubtitles -> subtitlesCardFocus
         panelReturn == PlaybackPanel.Audio && audioKeyShown(audioTracks) -> audioCardFocus
         panelReturn == PlaybackPanel.Orientation -> orientationCardFocus
         panelReturn == PlaybackPanel.Metrics -> metricsCardFocus
@@ -869,6 +880,7 @@ fun PlaybackScreen(
                         throughput = throughput,
                         subtitleTracks = subtitleTracks,
                         subtitleSize = subtitleSize,
+                        findSubtitles = findSubtitles,
                         audioTracks = audioTracks,
                         videoRotation = videoRotation,
                         autoVideoRotationDegrees = autoVideoRotationDegrees,
@@ -880,6 +892,10 @@ fun PlaybackScreen(
                         onOpenPanel = onOpenPanel,
                         onSelectSubtitleTrack = onSelectSubtitleTrack,
                         onSelectSubtitleSize = onSelectSubtitleSize,
+                        onChooseSubtitleLanguage = onChooseSubtitleLanguage,
+                        onPickOnlineSubtitle = onPickOnlineSubtitle,
+                        onRetryOnlineSubtitles = onRetryOnlineSubtitles,
+                        onOnlineSubtitleAttached = onOnlineSubtitleAttached,
                         onSelectAudioTrack = onSelectAudioTrack,
                         onSelectVideoRotation = onSelectVideoRotation,
                         // The reveal also reports itself settled-and-hidden before
@@ -1369,6 +1385,7 @@ private fun PlaybackSidePanel(
     throughput: () -> ThroughputSnapshot,
     subtitleTracks: List<SubtitleTrackInfo>,
     subtitleSize: SubtitleSize,
+    findSubtitles: OnlineSubtitleState?,
     audioTracks: List<AudioTrackInfo>,
     videoRotation: VideoRotation,
     autoVideoRotationDegrees: Int,
@@ -1380,6 +1397,10 @@ private fun PlaybackSidePanel(
     onOpenPanel: (PlaybackPanel) -> Unit,
     onSelectSubtitleTrack: (String?) -> Unit,
     onSelectSubtitleSize: (SubtitleSize) -> Unit,
+    onChooseSubtitleLanguage: (String) -> Unit,
+    onPickOnlineSubtitle: (String) -> Unit,
+    onRetryOnlineSubtitles: () -> Unit,
+    onOnlineSubtitleAttached: () -> Unit,
     onSelectAudioTrack: (Int) -> Unit,
     onSelectVideoRotation: (VideoRotation) -> Unit,
     /** Reported once the wipe has closed back onto the card that summoned it. */
@@ -1394,7 +1415,10 @@ private fun PlaybackSidePanel(
     // ordinary open costs no second pass over the panel's contents.
     var entryKey by remember { mutableStateOf(0) }
     var previousPanel by remember { mutableStateOf(openPanel) }
+    // Leaving Find subtitles lands back on the row that opened it.
+    var subtitlesFromFind by remember { mutableStateOf(false) }
     LaunchedEffect(openPanel) {
+        subtitlesFromFind = previousPanel == PlaybackPanel.FindSubtitles && openPanel == PlaybackPanel.Subtitles
         if (openPanel != previousPanel && openPanel != PlaybackPanel.None) entryKey++
         previousPanel = openPanel
     }
@@ -1454,6 +1478,25 @@ private fun PlaybackSidePanel(
                         onSelectTrack = onSelectSubtitleTrack,
                         onSelectSize = onSelectSubtitleSize,
                         onDismiss = { onOpenPanel(PlaybackPanel.None) },
+                        entryKey = entryKey,
+                        onFindOnline = if (findSubtitles != null) {
+                            { onOpenPanel(PlaybackPanel.FindSubtitles) }
+                        } else {
+                            null
+                        },
+                        entryOnFindOnline = subtitlesFromFind,
+                    )
+
+                    PlaybackPanel.FindSubtitles -> FindSubtitlesPanel(
+                        state = findSubtitles ?: OnlineSubtitleState(),
+                        onChooseLanguage = onChooseSubtitleLanguage,
+                        onPick = onPickOnlineSubtitle,
+                        onRetry = onRetryOnlineSubtitles,
+                        onAttached = {
+                            onOnlineSubtitleAttached()
+                            onOpenPanel(PlaybackPanel.Subtitles)
+                        },
+                        onDismiss = { onOpenPanel(PlaybackPanel.Subtitles) },
                         entryKey = entryKey,
                     )
 

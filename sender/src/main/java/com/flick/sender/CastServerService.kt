@@ -134,7 +134,7 @@ class CastServerService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        httpServer = MediaHttpServer(this)
+        httpServer = MediaHttpServer(this, (application as FlickApplication).coordinator.tvSubtitleRoutes)
         createNotificationChannel()
         remotePlayer = CastRemotePlayer(Looper.getMainLooper())
         mediaSession = createMediaSession()

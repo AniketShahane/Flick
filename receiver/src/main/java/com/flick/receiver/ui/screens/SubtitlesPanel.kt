@@ -137,6 +137,10 @@ fun SubtitlesPanel(
     /** Changes for every open, including a reopen while an exit is retained. */
     entryKey: Int = 0,
     modifier: Modifier = Modifier,
+    /** Opens the Find subtitles panel; the Find online row is drawn only when given. */
+    onFindOnline: (() -> Unit)? = null,
+    /** This open is the return from Find subtitles, so focus lands back on its row. */
+    entryOnFindOnline: Boolean = false,
 ) {
     val selectedIndex = tracks.indexOfFirst { it.isSelected }
     val offSelected = selectedIndex < 0
@@ -147,6 +151,10 @@ fun SubtitlesPanel(
     val trackFocusByIdentity = remember { TrackFocusRequesters() }
     val trackFocuses = trackIdentities.map(trackFocusByIdentity::get)
     val sizeFocus = remember { FocusRequester() }
+    val findOnlineFocus = remember { FocusRequester() }
+    val findFocus = if (onFindOnline != null) findOnlineFocus else null
+    // What follows the last choice row: Find online when it is drawn, else size.
+    val afterChoicesFocus = findFocus ?: sizeFocus
     val selectedChoiceFocus = if (offSelected) offFocus else trackFocuses[selectedIndex]
     val selectedChoiceKey: Any = if (offSelected) OffChoice else trackIdentities[selectedIndex]
     val lastChoiceFocus = trackFocuses.lastOrNull() ?: offFocus
@@ -162,7 +170,8 @@ fun SubtitlesPanel(
         // Two different questions, and only one of them is "has the panel got
         // focus at all". A displaced viewer is already holding a row — the wrong
         // one — so the entry test would report success without moving anything.
-        landTvFocus(selectedChoiceFocus, selectedChoiceFocus) {
+        val entryFocus = if (entryOnFindOnline && findFocus != null && !displaced) findFocus else selectedChoiceFocus
+        landTvFocus(entryFocus, selectedChoiceFocus) {
             if (displaced) choiceFocus.current == selectedChoiceKey else entered.value
         }
     }
@@ -227,7 +236,7 @@ fun SubtitlesPanel(
                 meta = null,
                 selected = offSelected,
                 focusRequester = offFocus,
-                downFocusRequester = trackFocuses.firstOrNull() ?: sizeFocus,
+                downFocusRequester = trackFocuses.firstOrNull() ?: afterChoicesFocus,
                 onClick = { onSelectTrack(null) },
                 modifier = Modifier.reportChoiceFocus(choiceFocus, OffChoice),
             )
@@ -240,11 +249,19 @@ fun SubtitlesPanel(
                         selected = track.isSelected,
                         focusRequester = trackFocuses[index],
                         upFocusRequester = trackFocuses.getOrNull(index - 1) ?: offFocus,
-                        downFocusRequester = trackFocuses.getOrNull(index + 1) ?: sizeFocus,
+                        downFocusRequester = trackFocuses.getOrNull(index + 1) ?: afterChoicesFocus,
                         onClick = { onSelectTrack(track.id) },
                         modifier = Modifier.reportChoiceFocus(choiceFocus, trackIdentities[index]),
                     )
                 }
+            }
+            if (onFindOnline != null) {
+                FindOnlineRow(
+                    focusRequester = findOnlineFocus,
+                    upFocusRequester = lastChoiceFocus,
+                    downFocusRequester = sizeFocus,
+                    onClick = onFindOnline,
+                )
             }
             Spacer(Modifier.height(FocusRingBleedVertical))
         }
@@ -266,7 +283,7 @@ fun SubtitlesPanel(
                         // The final rank in this modal: return to the immediately
                         // preceding subtitle choice, and never leave through the
                         // bottom edge.
-                        up = lastChoiceFocus
+                        up = findFocus ?: lastChoiceFocus
                         down = FocusRequester.Cancel
                     },
                 horizontalArrangement = Arrangement.spacedBy(FlickSpace.Sm),
@@ -431,6 +448,53 @@ private fun TrackRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
+    }
+}
+
+/**
+ * The row after the last track that opens Find subtitles. It is not a choice, so it
+ * has no check glyph; the empty glyph slot keeps its label in the tracks' column.
+ */
+@Composable
+private fun FindOnlineRow(
+    focusRequester: FocusRequester,
+    upFocusRequester: FocusRequester,
+    downFocusRequester: FocusRequester,
+    onClick: () -> Unit,
+) {
+    FlickTvRow(
+        onClick = onClick,
+        modifier = Modifier
+            .focusProperties {
+                up = upFocusRequester
+                down = downFocusRequester
+            }
+            .fillMaxWidth()
+            .padding(horizontal = FocusRingBleed),
+        focusRequester = focusRequester,
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
+        horizontalArrangement = Arrangement.spacedBy(FlickSpace.Sm),
+    ) {
+        Spacer(Modifier.size(FlickDimens.GlyphSmall))
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            InkText(
+                text = stringResource(R.string.subtitles_find_online),
+                style = FlickType.body(sizeSp = 16, weight = FontWeight.Bold),
+                color = FlickColor.OnChrome,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            InkText(
+                text = stringResource(R.string.subtitles_find_online_meta),
+                style = FlickType.monoEyebrow(trackingEm = 0.1f),
+                color = FlickColor.OnSurfaceFaint,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
