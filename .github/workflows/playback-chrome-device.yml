@@ -98,7 +98,8 @@ jobs:
           adb shell input keyevent 82
           adb shell settings put global window_animation_scale 0
           adb shell settings put global transition_animation_scale 0
-          adb shell settings put global animator_duration_scale 0
+          # The animator scale stays at the TV's default 1: the receiver reads 0 as the viewer
+          # asking for Remove animations, a different screen from the one these tests check.
           adb shell getprop ro.build.fingerprint
 
       - name: Run the playback chrome device tests
