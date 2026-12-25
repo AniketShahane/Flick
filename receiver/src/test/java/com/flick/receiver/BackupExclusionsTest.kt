@@ -225,6 +225,9 @@ class BackupExclusionsTest {
             "flick_library" to
                 "the viewer's Autoplay next episode choice. Nothing the phone sends on the " +
                     "library channel is stored there (library-channel §12)",
+            "flick_subtitle_search" to
+                "the language last chosen in Find subtitles, a language code. It authorizes " +
+                    "nothing and names no film (tv-subtitle-search.md §5)",
             "library_ui" to
                 "the viewer's All videos sort order, stored as a sort enum name. It authorizes " +
                     "nothing and holds nothing the phone sent (library-channel §12)",

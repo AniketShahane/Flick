@@ -7,8 +7,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onRoot
 import androidx.test.platform.app.InstrumentationRegistry
 import com.flick.receiver.R
 import com.flick.receiver.player.HdrType
@@ -52,7 +54,6 @@ class PlaybackStagedTest {
                     deviceLabel = "Pixel",
                     hdr = HdrType.NONE,
                     chromeVisible = false,
-                    quality = null,
                     remoteSeekDeltaMs = 10_000L,
                     remoteSeekVisible = true,
                     onBack10 = {},
@@ -68,6 +69,16 @@ class PlaybackStagedTest {
         }
     }
 
+    /**
+     * The dim the screen last drew. A clock step only invalidates the draw, which then waits
+     * for the device's own next frame, so reading [FilmDimReading] straight after one gets
+     * whatever an earlier frame drew. A capture forces that frame and waits for it.
+     */
+    private fun drawnDim(): Float {
+        composeRule.onRoot().captureToImage()
+        return dim.drawn
+    }
+
     private fun bufferingShown(): Boolean {
         val words = InstrumentationRegistry.getInstrumentation().targetContext.getString(R.string.buffering_title)
         return composeRule.onAllNodesWithText(words).fetchSemanticsNodes().isNotEmpty()
@@ -80,7 +91,7 @@ class PlaybackStagedTest {
         assertTrue("the buffering plate drew over the tunnel", !bufferingShown())
         assertTrue("the seek burst drew over the tunnel",
             composeRule.onAllNodesWithText("+10", substring = true).fetchSemanticsNodes().isEmpty())
-        assertEquals("the dim drew over the tunnel", 0f, dim.drawn, 0f)
+        assertEquals("the dim drew over the tunnel", 0f, drawnDim(), 0f)
 
         composeRule.runOnIdle { staged = false }
         composeRule.mainClock.advanceTimeBy(1_000)
@@ -95,13 +106,13 @@ class PlaybackStagedTest {
         launch()
         composeRule.mainClock.autoAdvance = false
         composeRule.mainClock.advanceTimeBy(500)
-        assertEquals(0f, dim.drawn, 0f)
+        assertEquals(0f, drawnDim(), 0f)
         composeRule.runOnIdle { staged = false }
         composeRule.mainClock.advanceTimeByFrame()
         composeRule.mainClock.advanceTimeByFrame()
-        val first = dim.drawn
+        val first = drawnDim()
         assertTrue("the dim jumped to $first in two frames", first < 0.2f)
         composeRule.mainClock.advanceTimeBy(600)
-        assertEquals("the dim never reached the paused film's", 0.34f, dim.drawn, 0.01f)
+        assertEquals("the dim never reached the paused film's", 0.34f, drawnDim(), 0.01f)
     }
 }

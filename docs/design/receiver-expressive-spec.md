@@ -475,9 +475,10 @@ resolve one Compose runtime (1.12.0-beta01) instead of two that agree by acciden
 **Top chrome** (visible with `chromeVisible`, inside safe area):
 - Left: glass pill (`Glass`, pill radius, 7/6/12/6 dp start/top/end/bottom padding,
   `GlassBorder`) — `BrandMark` **14 dp** + `now_playing_from` **16 sp**.
-- Right: net-health pill — dot tinted `Live`/`Caution` by RSSI + band, then
-  `<band> · <rssi> dBm` mono **14 sp**; then a clock pill showing the real device
-  time, mono **14 sp**. Both `Glass`.
+- Right: net-health pill, shown only for a strained link (2.4 GHz, or RSSI at or
+  below −70 dBm; held for the rest of the reveal once raised) — dot tinted
+  `Live`/`Caution` by RSSI + band, then `<band> · <rssi> dBm` mono **14 sp**; then a
+  clock pill showing the real device time, mono **14 sp**. Both `Glass`.
 - `END SESSION` outlined pill sits below the left pill, `OnSurfaceDim`, 2 dp
   `rgba(255,255,255,.18)` border — focusable.
 
@@ -519,8 +520,9 @@ the same row. It keeps its `Volume` `contentDescription`.
 - Paused chip: at 28 % height, `Glass` pill, **20 dp** `Spark` pause glyph + "Paused"
   Bricolage 800 **20 sp**.
 - Buffering: keep the existing calm treatment, restyled to the new tokens.
-- Quality flourish (`QualityInfo`): restyle to the new glass; keep the 4.5 s
-  auto-dismiss.
+- Quality flourish (`QualityInfo`): removed in December 2026. Nothing technical
+  goes over the film unless the viewer asks; its readings are in the Stream
+  metrics panel (`docs/implementation.md`, playback chrome).
 
 **Focus order.** The transport reads left-to-right, but focus traverses it **vertically**:
 `END SESSION ↕ subtitles ↕ transport cluster ↕ volume ↕ metrics`, wired with explicit
@@ -627,6 +629,30 @@ transport bar while the panel is still being drawn away. A reveal also reports
 itself settled-and-hidden when it composes hidden and is never opened, so every
 caller qualifies the report with its own open/closed state.
 
+### 5.4.1 Find subtitles panel (`ui/screens/FindSubtitlesPanel.kt`)
+
+Opened from the Subtitles panel's **Find online** row, which sits after the last track
+(D-pad: Off → tracks → Find online → size; Up from size returns to Find online). The row
+is drawn only while a cast is active. Contract and outcomes: `tv-subtitle-search.md`.
+
+Same slot, glass, radius, padding and origin (the subtitles card) as §5.4, **448 dp**
+wide so a release file name wraps to two lines instead of ending at its title.
+
+- Header: "Find subtitles" 22 sp + close button (back to Subtitles).
+- A `LANGUAGE` row (mono eyebrow + the phone's name for the language). OK opens an
+  in-panel list of the phone's languages (check glyph on the current one); a pick
+  re-searches and is remembered on the TV (`flick_subtitle_search`); Back closes the list.
+- A status sentence when there is one (Searching…, no results, a failure), and Try again
+  after a failed search.
+- Result rows: file name **16 sp** bold, at most 2 lines, then one mono 14 sp meta line:
+  `IN SYNC · TRUSTED · SDH · FOREIGN PARTS · MACHINE · <WORK YEAR | S02E01> · 182K
+  DOWNLOADS`, unknown parts dropped. The downloading row wears the selected fill and
+  reads `DOWNLOADING…`.
+
+Focus enters on the first result, else on the language row. The last row is the bottom
+edge. Back (or close) returns to the Subtitles panel with focus on Find online; an
+attached pick does the same.
+
 ### 5.5 Stream metrics panel (new — `ui/screens/StreamMetricsPanel.kt`)
 
 Right-anchored above the transport panel, **488 dp** wide, `GlassPanel`, 20 dp radius,
@@ -731,8 +757,8 @@ animation duration**. The one sanctioned exception is `RollingGlyphs`'
 `SizeTransform(clip = true) { _, _ -> snap() }`: a size transform that must never
 animate, because the monospaced cell keeps its width and the clip cuts the outgoing
 glyph at the cell edge. A `delay` that times motion — a hold before an exit, a lag
-behind a veil — takes a named `FlickMotion` constant. Dwell timers (the quality
-flourish, the seek-delta hold, the chrome auto-hide, the pairing success hold, the
+behind a veil — takes a named `FlickMotion` constant. Dwell timers (the band's
+start hold, the seek-delta hold, the chrome auto-hide, the pairing success hold, the
 clock and countdown ticks) are UI policy, not motion specs, and live where their state
 lives. See `design-tokens.md` §6 for the shared vocabulary and the sender/receiver damping bias.
 
@@ -847,7 +873,7 @@ the film is sized for that:
   review: the side panel's `TvOriginReveal` circle wipe (§5.4/§5.5) and its
   `animateBounds(PanelTravel)` glide and resize on a panel swap;
   `animateContentSize(panelSpatial())` on the top net-pill/clock row and on the transport
-  spec-chip row; and the band cards' (quality flourish, orientation hint, silent-audio
+  spec-chip row; and the band cards' (orientation hint, silent-audio
   notice, band notice) `scaleIn` 0.96 / `scaleOut` 1.02 on `flickSettleSpatial()`; and
   the chrome groups' `TvRise` rise and top slide (graphicsLayer transforms). Moves added
   on purpose by the motion pass, each also checked at 24 Hz: the FINISHED chip's

@@ -1,15 +1,11 @@
 package com.flick.receiver
 
-import android.content.ComponentCallbacks
 import android.content.Context
 import android.content.Intent
-import android.content.res.Configuration
-import android.graphics.Color as AndroidColor
 import android.graphics.Matrix
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
-import android.util.TypedValue
 import android.view.KeyEvent as AndroidKeyEvent
 import android.view.LayoutInflater
 import android.view.SurfaceHolder
@@ -70,14 +66,12 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.core.content.res.ResourcesCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.common.Player
 import androidx.media3.ui.AspectRatioFrameLayout
-import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import androidx.tv.material3.Text
 import com.flick.receiver.library.CreditsLeadPrefs
@@ -114,7 +108,6 @@ import com.flick.receiver.player.BAND_NOTICE_MS
 import com.flick.receiver.player.BandNotice
 import com.flick.receiver.player.BandNoticePhase
 import com.flick.receiver.player.DiagnosticsSnapshot
-import com.flick.receiver.player.HdrType
 import com.flick.receiver.player.ORIENTATION_HINT_MS
 import com.flick.receiver.player.OrientationHintPhase
 import com.flick.receiver.player.PlaybackFrame
@@ -122,18 +115,17 @@ import com.flick.receiver.player.PlaybackPhase
 import com.flick.receiver.player.PictureColour
 import com.flick.receiver.player.PlayerController
 import com.flick.receiver.player.SILENT_AUDIO_NOTICE_MS
-import com.flick.receiver.player.SUBTITLE_GLYPH_BACKGROUND_ALPHA
-import com.flick.receiver.player.SUBTITLE_WINDOW_ALPHA
 import com.flick.receiver.player.SilentAudioNoticePhase
+import com.flick.receiver.player.SubtitleSizePreference
 import com.flick.receiver.player.SubtitleTrackInfo
 import com.flick.receiver.player.SurfaceTurn
 import com.flick.receiver.player.ThroughputHistory
 import com.flick.receiver.player.ThroughputSnapshot
 import com.flick.receiver.player.TurnNote
 import com.flick.receiver.player.bandNoticePhase
+import com.flick.receiver.player.configureSubtitles
 import com.flick.receiver.player.orientationHintPhase
 import com.flick.receiver.player.pendingBandNotice
-import com.flick.receiver.player.reducedSubtitleTextSizeSp
 import com.flick.receiver.player.silentAudioNoticePhase
 import com.flick.receiver.player.surfaceTurnTransform
 import com.flick.receiver.session.MediaStage
@@ -141,6 +133,9 @@ import com.flick.receiver.session.ReceiverErrorFace
 import com.flick.receiver.session.ResumePointPrefs
 import com.flick.receiver.session.ResumePoints
 import com.flick.receiver.session.SessionController
+import com.flick.receiver.subtitles.OnlineSubtitleSearch
+import com.flick.receiver.subtitles.PhoneOnlineSubtitleSource
+import com.flick.receiver.subtitles.SubtitleLanguagePrefs
 import com.flick.receiver.summon.ForegroundSummoner
 import com.flick.receiver.summon.SummonPolicy
 import com.flick.receiver.ui.components.FilmDimReading
@@ -171,15 +166,10 @@ import com.flick.receiver.ui.screens.PairCodePlaceholder
 import com.flick.receiver.ui.screens.PairScreen
 import com.flick.receiver.ui.screens.PlaybackPanel
 import com.flick.receiver.ui.screens.PlaybackScreen
-import com.flick.receiver.ui.screens.QualityInfo
 import com.flick.receiver.ui.screens.SettingsScreen
 import com.flick.receiver.ui.screens.UpdateOverlay
 import com.flick.receiver.ui.screens.SubtitleSize
-import com.flick.receiver.ui.screens.VideoResolutionClass
-import com.flick.receiver.ui.screens.formatMbps
 import com.flick.receiver.ui.screens.rememberDiagnosticsLines
-import com.flick.receiver.ui.screens.videoResolutionClass
-import com.flick.receiver.ui.screens.videoResolutionLines
 import com.flick.receiver.ui.theme.FlickColor
 import com.flick.receiver.ui.theme.FlickMotion
 import com.flick.receiver.ui.theme.FlickRoom
@@ -229,6 +219,13 @@ import java.util.concurrent.atomic.AtomicReference
  */
 private const val RECONCILE_SAFETY_NET_MS = 10_000L
 private const val WIFI_TELEMETRY_PERIOD_MS = 2_000L
+
+/**
+ * How long the band stays shut after a new film's picture settles. The chrome that rises
+ * with the film auto-hides 4 s after settling, and the band opens once it has gone, so a
+ * card never lands underneath it.
+ */
+private const val BAND_START_HOLD_MS = 4_500L
 
 /** Surfaces that do not contain the decoded video and may safely crossfade. */
 internal enum class StandbySurface { Pair, PairSuccess, Idle, Settings }
@@ -482,6 +479,16 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
             resumePoints = ResumePoints(ResumePointPrefs(context)),
         )
     }
+    // The TV's remote for the phone's OpenSubtitles search (tv-subtitle-search.md).
+    val onlineSubtitles = remember {
+        OnlineSubtitleSearch(
+            scope = scope,
+            source = PhoneOnlineSubtitleSource(),
+            store = SubtitleLanguagePrefs(context),
+            currentCast = session::activeCastMedia,
+        )
+    }
+    val onlineSubtitleState by onlineSubtitles.state.collectAsState()
     val libraryPrefs = remember { LibraryPrefs(context) }
     var autoplayNext by remember { mutableStateOf(libraryPrefs.autoplayNext) }
     val library = remember {
@@ -687,7 +694,6 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
     // asked for a code, and coming back must return them to it rather than to Idle.
     var reopenPairingOnExit by remember { mutableStateOf(false) }
     var metricsEnabled by rememberSaveable { mutableStateOf(false) }
-    var showQuality by remember { mutableStateOf(false) }
     /** Whether this cast has already had its one orientation hint. */
     var orientationHintShown by remember { mutableStateOf(false) }
     /** Whether this cast has already had its one silent-audio notice. */
@@ -1080,6 +1086,17 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
     val filmVisible = stage is MediaStage.Active &&
         surfaceMode == PlayerSurfaceMode.VisiblePlayback &&
         pictureSettled
+    // Whether the band (silent-audio notice, band notice, orientation hint) may speak:
+    // see [BAND_START_HOLD_MS]. Opened per cast rather than per stage value, which a
+    // phone reconnecting mid-film replaces, so a reconnect does not shut it again; and
+    // compared rather than toggled, so no frame of a new film finds it open early.
+    var bandOpenCastId by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(activeCastId, pictureSettled) {
+        if (activeCastId == null || !pictureSettled) return@LaunchedEffect
+        delay(BAND_START_HOLD_MS)
+        bandOpenCastId = activeCastId
+    }
+    val bandOpen = filmVisible && bandOpenCastId == activeCastId
     // The starting film is held paused at its first frame until here, so none of it plays
     // under the card; the player's own cap starts it if this never comes.
     val onPictureUp = remember {
@@ -1137,6 +1154,7 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
         throughput = ThroughputSnapshot.EMPTY
         subtitleTracks = emptyList()
         openPanel = PlaybackPanel.None
+        onlineSubtitles.onCastChanged((stage as? MediaStage.Active)?.castId)
         scrubFocused = false
         // The hint is once per CAST, and a re-target is a new film with a new
         // reading. The controller clears the reading itself; this clears the
@@ -1163,8 +1181,7 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
     // do nothing about — the tile the hint points at can still be found later.
     val silentAudioPhase = silentAudioNoticePhase(
         mimeType = controller.silentAudioMimeType,
-        filmVisible = filmVisible,
-        qualityShowing = showQuality,
+        filmVisible = bandOpen,
         panelOpen = openPanel != PlaybackPanel.None,
         alreadyShown = silentAudioNoticeShown,
     )
@@ -1226,8 +1243,7 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
     )
     val bandSlotPhase = bandNoticePhase(
         notice = bandNotice,
-        filmVisible = filmVisible,
-        qualityShowing = showQuality,
+        filmVisible = bandOpen,
         bandClaimed = silentAudioHoldsBand,
         panelOpen = openPanel != PlaybackPanel.None,
     )
@@ -1265,8 +1281,7 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
         hint = controller.orientationHint,
         // Not merely Active: the reading lands while the cast is still starting,
         // and the clock may not run behind the connecting screen.
-        filmVisible = filmVisible,
-        qualityShowing = showQuality,
+        filmVisible = bandOpen,
         // The band's occupancy, not any card's phase: a card that is still fading
         // out is still on the glass, and this is the only surface where all three
         // cards land on exactly the same coordinates.
@@ -1308,15 +1323,10 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
         }
     }
 
-    // Quality flourish (T8): show briefly once a fresh session's picture is up.
-    LaunchedEffect(stage, pictureSettled) {
-        if (stage is MediaStage.Active) {
-            if (!pictureSettled) return@LaunchedEffect
-            showQuality = true
-            delay(4500L)
-            showQuality = false
-        } else {
-            showQuality = false
+    // Remote-seek and scrub state belongs to the film on screen; none of it may carry
+    // over to whatever the stage shows next.
+    LaunchedEffect(stage) {
+        if (stage !is MediaStage.Active) {
             capturedRemoteButton = null
             remoteSeekDeltaMs = null
             remoteSeekHeld = false
@@ -1643,6 +1653,7 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
             stage is MediaStage.Active && upNextShowing -> library.dismissUpNext()
             // An open side panel is the topmost surface: dismiss it before Back is
             // allowed to hide the chrome underneath it or end the cast.
+            stage is MediaStage.Active && openPanel == PlaybackPanel.FindSubtitles -> openPanel = PlaybackPanel.Subtitles
             stage is MediaStage.Active && openPanel != PlaybackPanel.None -> openPanel = PlaybackPanel.None
             stage is MediaStage.Active && chromeVisible -> chromeVisible = false
             stage is MediaStage.Active -> if (!server.stopLocalCast()) session.backToStandby()
@@ -1705,7 +1716,6 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
                     // draw over the tunnel around it.
                     chromeVisible = chromeVisible && pictureSettled && !filmStaging.staged && !upNextShowing,
                     staged = filmStaging.staged,
-                    quality = if (showQuality) qualityInfo(snapshot) else null,
                     remoteSeekDeltaMs = remoteSeekDeltaMs,
                     remoteSeekSpeedLevel = remoteSeekSpeedLevel,
                     remoteSeekHeld = remoteSeekHeld,
@@ -1739,7 +1749,12 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
                     bandNotice = bandNotice.takeIf { bandNoticeShowing },
                     reconnectingTo = reconnectingTo,
                     openPanel = openPanel,
-                    onOpenPanel = { openPanel = it },
+                    onOpenPanel = {
+                        // Ahead of the panel's first composition, so a cached list is
+                        // already there for focus to land on.
+                        if (it == PlaybackPanel.FindSubtitles) onlineSubtitles.open()
+                        openPanel = it
+                    },
                     onScrubFocusChanged = { scrubFocused = it },
                     onSelectSubtitleTrack = { id ->
                         controller.selectSubtitleTrack(id)
@@ -1749,6 +1764,11 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
                         subtitleTracks = subtitleTracks.map { it.copy(isSelected = id != null && it.id == id) }
                     },
                     onSelectSubtitleSize = { subtitleSizeOrdinal = it.ordinal },
+                    findSubtitles = onlineSubtitleState.takeIf { activeCastId != null },
+                    onChooseSubtitleLanguage = onlineSubtitles::chooseLanguage,
+                    onPickOnlineSubtitle = onlineSubtitles::pick,
+                    onRetryOnlineSubtitles = onlineSubtitles::retry,
+                    onOnlineSubtitleAttached = onlineSubtitles::acknowledgeAttached,
                     onSelectAudioTrack = { session.onSelectAudioTrack(it) },
                     onSelectVideoRotation = { controller.setVideoRotation(it) },
                     // Same terminal path as Back on the playback surface.
@@ -2396,26 +2416,6 @@ private object SurfaceLog : SurfaceHolder.Callback, View.OnAttachStateChangeList
     }
 }
 
-/**
- * The Small/Medium/Large caption choice, shared between Compose state and the
- * detached [PlayerView], which lives outside composition. [scale] MULTIPLIES the
- * viewport-relative size the receiver already computes, so the platform caption
- * manager and the layout listeners keep governing the baseline.
- */
-private class SubtitleSizePreference {
-    var scale: Float = SubtitleSize.Medium.scale
-        private set
-
-    /** Non-null only while a subtitle view is attached, so no view is retained. */
-    var reapply: (() -> Unit)? = null
-
-    fun update(newScale: Float) {
-        if (newScale == scale) return
-        scale = newScale
-        reapply?.invoke()
-    }
-}
-
 @Composable
 private fun PlayerSurface(
     controller: PlayerController,
@@ -2455,14 +2455,15 @@ private fun PlayerSurface(
                     // 1000 ms timeout at the film's second videoSize, freezing the
                     // window through the handshake's reveal.
                     setEnableComposeSurfaceSyncWorkaround(false)
-                    // FILL is what keeps a turn off the captions. `exo_subtitles`
-                    // is a child of the same `exo_content_frame` as the video
-                    // surface, so sizing that frame to the turned picture's aspect
-                    // — media3's own long-deleted approach — would squeeze the
-                    // captions into a portrait column beside it. Under FILL the
-                    // frame is full-bleed, `PlayerView`'s own aspect-ratio updates
-                    // are ignored rather than fought over, and the whole fit lives
-                    // in the matrix instead; see [surfaceTurnTransform].
+                    // FILL is what keeps a turn off the captions. The cue box of
+                    // `exo_subtitles` follows the same `exo_content_frame` as the
+                    // video surface (see [configureSubtitles]), so sizing that frame
+                    // to the turned picture's aspect — media3's own long-deleted
+                    // approach — would squeeze the captions into a portrait column
+                    // beside it. Under FILL the frame is full-bleed, `PlayerView`'s
+                    // own aspect-ratio updates are ignored rather than fought over,
+                    // and the whole fit lives in the matrix instead; see
+                    // [surfaceTurnTransform].
                     resizeMode = if (turn.onTexture) {
                         AspectRatioFrameLayout.RESIZE_MODE_FILL
                     } else {
@@ -2598,97 +2599,6 @@ private class TurnedVideoSurface {
     }
 }
 
-private fun PlayerView.configureSubtitles(
-    captions: CaptioningManager?,
-    sizePreference: SubtitleSizePreference,
-) {
-    val subtitles = subtitleView ?: return
-    // Text cues use one Media3 cue window as the translucent plate. A partially
-    // transparent BACKGROUND_COLOR is painted per glyph/run and overlaps into a
-    // harsh near-opaque block. Bitmap subtitles (PGS/VobSub/etc.) have styling
-    // baked into their pixels and remain unchanged as the safe fallback.
-    subtitles.setApplyEmbeddedStyles(false)
-    subtitles.setApplyEmbeddedFontSizes(false)
-    // Embedded styles are off, so a null typeface here would leave cues on the
-    // platform default — Roboto Regular (400), under the module's ten-foot weight
-    // floor and a different family from every other glyph on screen. Media3 takes
-    // an android.graphics.Typeface, not a Compose FontFamily, so the bundled face
-    // is loaded from res/font directly.
-    subtitles.setStyle(
-        CaptionStyleCompat(
-            AndroidColor.WHITE,
-            AndroidColor.argb(SUBTITLE_GLYPH_BACKGROUND_ALPHA, 0, 0, 0),
-            AndroidColor.argb(SUBTITLE_WINDOW_ALPHA, 0, 0, 0),
-            CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
-            AndroidColor.BLACK,
-            ResourcesCompat.getFont(context, R.font.geist_semibold),
-        ),
-    )
-
-    fun applyTextSize(captionScale: Float = if (captions?.isEnabled == true) captions.fontScale else 1f) {
-        // The user's size choice multiplies the computed baseline; it never
-        // replaces it, so the caption-manager scale keeps its authority.
-        val baselineSp = reducedSubtitleTextSizeSp(
-            viewHeightPx = subtitles.height,
-            scaledDensity = TypedValue.applyDimension(
-                TypedValue.COMPLEX_UNIT_SP,
-                1f,
-                subtitles.resources.displayMetrics,
-            ),
-            captionFontScale = captionScale,
-            defaultTextSizeFraction = androidx.media3.ui.SubtitleView.DEFAULT_TEXT_SIZE_FRACTION,
-        )
-        subtitles.setFixedTextSize(
-            TypedValue.COMPLEX_UNIT_SP,
-            (baselineSp * sizePreference.scale).coerceAtLeast(1f),
-        )
-    }
-
-    val captionListener = object : CaptioningManager.CaptioningChangeListener() {
-        override fun onFontScaleChanged(fontScale: Float) {
-            applyTextSize(if (captions?.isEnabled == true) fontScale else 1f)
-        }
-        override fun onEnabledChanged(enabled: Boolean) = applyTextSize()
-    }
-    val layoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> applyTextSize() }
-    val configurationListener = object : ComponentCallbacks {
-        override fun onConfigurationChanged(newConfig: Configuration) = applyTextSize()
-        @Suppress("OVERRIDE_DEPRECATION")
-        override fun onLowMemory() = Unit
-    }
-    var listening = false
-    fun startListening() {
-        if (listening) return
-        captions?.addCaptioningChangeListener(captionListener)
-        subtitles.addOnLayoutChangeListener(layoutListener)
-        subtitles.context.registerComponentCallbacks(configurationListener)
-        // Bound to the same attach window as the platform listeners, so a
-        // detached view is never re-measured and never retained.
-        sizePreference.reapply = { applyTextSize() }
-        listening = true
-        applyTextSize()
-    }
-    fun stopListening() {
-        if (!listening) return
-        captions?.removeCaptioningChangeListener(captionListener)
-        subtitles.removeOnLayoutChangeListener(layoutListener)
-        subtitles.context.unregisterComponentCallbacks(configurationListener)
-        sizePreference.reapply = null
-        listening = false
-    }
-    subtitles.addOnAttachStateChangeListener(
-        object : View.OnAttachStateChangeListener {
-            override fun onViewAttachedToWindow(view: View) {
-                startListening()
-                applyTextSize()
-            }
-
-            override fun onViewDetachedFromWindow(view: View) = stopListening()
-        },
-    )
-    if (subtitles.isAttachedToWindow) startListening()
-}
-
 private fun AndroidKeyEvent.toTvRemoteButton(): TvRemoteButton = when (keyCode) {
     AndroidKeyEvent.KEYCODE_DPAD_CENTER,
     AndroidKeyEvent.KEYCODE_ENTER,
@@ -2728,60 +2638,4 @@ internal fun rootFocusCatcherEnabled(stage: MediaStage, chromeVisible: Boolean):
     is MediaStage.Checking, is MediaStage.Preparing -> true
     is MediaStage.Active -> !chromeVisible
     else -> false
-}
-
-@Composable
-private fun qualityInfo(s: DiagnosticsSnapshot): QualityInfo {
-    val unavailable = stringResource(R.string.metrics_unavailable)
-    // Honest quality read: real resolution + the HDR class actually being decoded
-    // (never a hardcoded "Dolby Vision" for every stream). The class comes from
-    // the one shared classifier, so this card and the transport's spec chip can
-    // never disagree about the same frame — see [videoResolutionClass].
-    val resolution = when (videoResolutionClass(s.width, s.height)) {
-        VideoResolutionClass.Uhd -> stringResource(R.string.quality_resolution_4k)
-        VideoResolutionClass.Qhd -> stringResource(R.string.quality_resolution_1440p)
-        VideoResolutionClass.Fhd -> stringResource(R.string.quality_resolution_1080p)
-        VideoResolutionClass.Hd -> stringResource(R.string.quality_resolution_720p)
-        VideoResolutionClass.Sd -> stringResource(
-            R.string.quality_resolution_lines,
-            videoResolutionLines(s.width, s.height),
-        )
-        VideoResolutionClass.Unknown -> null
-    }
-    val hdr = when (s.hdrType) {
-        HdrType.DOLBY_VISION -> stringResource(R.string.quality_dolby_vision)
-        HdrType.HDR10 -> stringResource(R.string.quality_hdr10)
-        HdrType.NONE -> null
-    }
-    val directPlay = stringResource(R.string.quality_direct_play)
-    // One formatter for every throughput on screen: this card is up for 4.5 s
-    // WITH the chrome, and a card reading "31 Mb/s" over a panel reading
-    // "30.6 Mb/s" is two claims about one measurement.
-    val mbps = if (s.bitrateEstimateBps > 0L) {
-        stringResource(R.string.metrics_value_mbps, formatMbps(s.bitrateEstimateBps))
-    } else {
-        null
-    }
-    return QualityInfo(
-        qualityLabel = listOfNotNull(resolution, hdr).joinToString(" · ").ifBlank { directPlay },
-        decoder = s.decoderName ?: unavailable,
-        throughput = listOfNotNull(mbps, s.wifiBand).joinToString(" · ").ifBlank { unavailable },
-        // Unlit is the least this can claim: `bars` has no way to say "unmeasured",
-        // and only QualityCard can drop the row.
-        bars = wifiBars(s.wifiRssiDbm) ?: 0,
-    )
-}
-
-/**
- * Wi-Fi bars, or null when the TV has no link to report. `wifiRssiDbm` is 0 both
- * on Ethernet and when the read fails, so an unguarded `>= -55` lights all four
- * bars for a radio that was never measured — the one fabricated reading on a card
- * whose whole job is to be believed.
- */
-internal fun wifiBars(rssiDbm: Int): Int? = when {
-    rssiDbm >= 0 -> null
-    rssiDbm >= -55 -> 4
-    rssiDbm >= -65 -> 3
-    rssiDbm >= -75 -> 2
-    else -> 1
 }

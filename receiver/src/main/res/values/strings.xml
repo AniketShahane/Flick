@@ -205,6 +205,43 @@
     <string name="subtitles_size_small">Small</string>
     <string name="subtitles_size_medium">Medium</string>
     <string name="subtitles_size_large">Large</string>
+    <string name="subtitles_find_online">Find online</string>
+    <string name="subtitles_find_online_meta">OPENSUBTITLES</string>
+
+    <!-- Find subtitles: OpenSubtitles results the phone found for the film being cast. -->
+    <string name="find_subtitles_title">Find subtitles</string>
+    <string name="find_subtitles_close">Back to subtitles</string>
+    <string name="find_subtitles_language_label">LANGUAGE</string>
+    <string name="find_subtitles_languages_title">Choose a language</string>
+    <string name="find_subtitles_searching">Searching…</string>
+    <!-- %1$s is a language name, e.g. "English". -->
+    <string name="find_subtitles_none">No subtitles found in %1$s.</string>
+    <string name="find_subtitles_none_plain">No subtitles found.</string>
+    <string name="find_subtitles_try_again">Try again</string>
+    <string name="find_subtitles_downloading">DOWNLOADING…</string>
+    <string name="find_subtitles_meta_match">IN SYNC</string>
+    <string name="find_subtitles_meta_trusted">TRUSTED</string>
+    <string name="find_subtitles_meta_sdh">SDH</string>
+    <string name="find_subtitles_meta_forced">FOREIGN PARTS</string>
+    <string name="find_subtitles_meta_machine">MACHINE</string>
+    <!-- Season and episode, e.g. "S02E01". -->
+    <string name="find_subtitles_meta_episode">S%1$02dE%2$02d</string>
+    <!-- %1$s is a compact count, e.g. "182K". -->
+    <string name="find_subtitles_meta_downloads">%1$s DOWNLOADS</string>
+    <string name="find_subtitles_error_phone_too_old">Update Flick on your phone to find subtitles from the TV.</string>
+    <string name="find_subtitles_error_unreachable">Couldn\'t reach your phone.</string>
+    <string name="find_subtitles_error_no_key">This Flick on your phone can\'t search for subtitles.</string>
+    <string name="find_subtitles_error_offline">Your phone couldn\'t reach OpenSubtitles.</string>
+    <string name="find_subtitles_error_bad_key">OpenSubtitles turned the search away. Try again later.</string>
+    <string name="find_subtitles_error_rate">OpenSubtitles is busy. Try again in a minute.</string>
+    <string name="find_subtitles_error_quota">Today\'s subtitle downloads are used up. Try again tomorrow.</string>
+    <string name="find_subtitles_error_link">That subtitle couldn\'t be downloaded safely.</string>
+    <string name="find_subtitles_error_too_large">That subtitle file is too large.</string>
+    <string name="find_subtitles_error_not_saved">Your phone couldn\'t save that subtitle.</string>
+    <string name="find_subtitles_error_unreadable">That subtitle can\'t be shown here. Try another one.</string>
+    <string name="find_subtitles_error_busy">Your phone is still busy. Try again in a moment.</string>
+    <string name="find_subtitles_error_stale">This film isn\'t the one your phone is casting now.</string>
+    <string name="find_subtitles_error_unavailable">Something went wrong. Try again.</string>
 
     <!-- Audio tracks: transport key + panel. The key is shown only for a film with two or more. -->
     <!-- Spoken for the glyph-only audio key; %1$s names the track playing now. -->
@@ -318,6 +355,7 @@
     <string name="metrics_label_dropped">DROPPED FRAMES</string>
     <string name="metrics_label_decoder">DECODER</string>
     <string name="metrics_label_transport">TRANSPORT</string>
+    <string name="metrics_label_signal">WI-FI SIGNAL</string>
     <string name="metrics_value_resolution">%1$d × %2$d</string>
     <string name="metrics_value_frame_rate">%1$s fps</string>
     <string name="metrics_value_mbps">%1$s Mb/s</string>
@@ -325,6 +363,7 @@
     <string name="metrics_value_millis">%1$d ms</string>
     <string name="metrics_value_dropped">%1$d</string>
     <string name="metrics_value_transport">TCP · %1$s</string>
+    <string name="metrics_value_dbm">%1$d dBm</string>
 
     <!-- T7 · Buffering. The second pair replaces the first once the forward buffer this
          one claims to be holding has been spent — see BufferingPlatePolicy. It refuses to
@@ -334,15 +373,6 @@
     <string name="buffering_detail">the film stays on screen</string>
     <string name="buffering_stalled_title">The film has stopped arriving</string>
     <string name="buffering_stalled_detail">this TV is still asking %1$s for it</string>
-
-    <!-- T8 · Quality moment -->
-    <string name="quality_decoder">decoder</string>
-    <string name="quality_throughput">throughput</string>
-    <string name="quality_wifi">wi-fi health</string>
-    <!-- Quality-card labels (title-case; the badge uses its own all-caps variants). -->
-    <string name="quality_dolby_vision">Dolby Vision</string>
-    <string name="quality_hdr10">HDR10</string>
-    <string name="quality_direct_play">Direct-play</string>
 
     <!-- T9a · SENDER_NOT_SERVING (amber). The probe or the transport proved the phone was
          answering, so "battery saver paused it" was invented — and "your place is held"
@@ -444,15 +474,6 @@
     <string name="playback_finished_chip">Finished</string>
     <!-- Primary transport key past the end of the film. Shown only when a real restart is wired. -->
     <string name="transport_watch_again">Watch again</string>
-
-    <!-- ===== TV — honest readouts & error actions ===== -->
-    <!-- T8 · Quality moment — the resolution half of the card's headline label. -->
-    <string name="quality_resolution_4k">4K</string>
-    <string name="quality_resolution_1440p">1440p</string>
-    <string name="quality_resolution_1080p">1080p</string>
-    <string name="quality_resolution_720p">720p</string>
-    <!-- Anything shorter than 720 lines is named by its own height. -->
-    <string name="quality_resolution_lines">%1$dp</string>
 
     <!-- ===== TV interaction — D-pad, panels, paused rest ===== -->
     <!--

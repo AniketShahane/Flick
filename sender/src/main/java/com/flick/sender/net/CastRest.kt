@@ -63,8 +63,8 @@ internal object RestPolicy {
     /**
      * Whether the locks may go at [nowMs]. [pausedSinceMs] is when the TV's reports entered
      * an unbroken run of `paused` (0: not paused), [lastPausedAtMs] the newest of them, and
-     * [lastActivityAtMs] the newest phone command, served video byte, library request or
-     * cast start. All on the monotonic clock.
+     * [lastActivityAtMs] the newest phone command, served video byte, library request, TV
+     * subtitle request or cast start. All on the monotonic clock.
      */
     fun rests(pausedSinceMs: Long, lastPausedAtMs: Long, lastActivityAtMs: Long, nowMs: Long): Boolean =
         pausedSinceMs > 0L &&
@@ -78,6 +78,9 @@ internal enum class WakeReason(val journalName: String) {
     TV_PHASE("tv_phase"),
     COMMAND("command"),
     LIBRARY("library"),
+
+    /** A TV subtitle search or download (`/o/` routes): OpenSubtitles work the TV waits on. */
+    TV_SUBTITLES("tv_subtitles"),
 
     /** The echo watch missed, or a ping went overdue: the link needs watching awake. */
     LINK("link"),

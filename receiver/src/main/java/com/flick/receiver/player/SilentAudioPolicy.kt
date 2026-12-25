@@ -59,10 +59,9 @@ fun silentAudioMimeReading(sampleMimeType: String?): String {
 /**
  * Whether the notice may be on screen, and whether it is finished.
  *
- * [filmVisible] and [qualityShowing] carry [orientationHintPhase]'s reasoning
- * unchanged: the reading lands while the cast is still starting, so a clock
- * started at `onTracksChanged` would spend the notice behind the connecting
- * screen, and the T8 quality flourish holds the same band for its first 4.5 s.
+ * [filmVisible] carries [orientationHintPhase]'s reasoning unchanged: the reading
+ * lands while the cast is still starting, so a clock started at `onTracksChanged`
+ * would spend the notice behind the connecting screen.
  *
  * [panelOpen] is where this deliberately parts company with the hint. There an
  * open panel SPENDS the reading, because the panel is the control the hint was
@@ -75,12 +74,11 @@ fun silentAudioMimeReading(sampleMimeType: String?): String {
 fun silentAudioNoticePhase(
     mimeType: String?,
     filmVisible: Boolean,
-    qualityShowing: Boolean,
     panelOpen: Boolean,
     alreadyShown: Boolean,
 ): SilentAudioNoticePhase = when {
     alreadyShown -> SilentAudioNoticePhase.Spent
     mimeType == null -> SilentAudioNoticePhase.Waiting
-    !filmVisible || qualityShowing || panelOpen -> SilentAudioNoticePhase.Waiting
+    !filmVisible || panelOpen -> SilentAudioNoticePhase.Waiting
     else -> SilentAudioNoticePhase.Showing
 }

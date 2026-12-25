@@ -178,6 +178,21 @@ class CastRestTest {
         assertNull(rest.enterIfDue(at + RestPolicy.TV_QUIET_AFTER_MS + 14L * minute))
     }
 
+    /** A subtitle search or download from the TV wakes a rest and restarts its fifteen minutes. */
+    @Test fun aTvSubtitleRequestWakesARest() {
+        assertEquals("tv_subtitles", WakeReason.TV_SUBTITLES.journalName)
+        val at = enterRest()
+        assertEquals(WakeReason.TV_SUBTITLES, rest.onActivity(WakeReason.TV_SUBTITLES, at + 1L))
+        assertFalse(rest.resting)
+        // The request's end marks activity again: a rest stays fifteen minutes away from it.
+        val done = at + 45_000L
+        assertNull(rest.onActivity(WakeReason.TV_SUBTITLES, done))
+        pausedFrames(from = at, untilMs = done + 15L * minute - 1L)
+        assertNull(rest.enterIfDue(done + 15L * minute - 1L))
+        rest.onTvPhase(paused = true, nowMs = done + 15L * minute)
+        assertEquals(done + 15L * minute - t0, rest.enterIfDue(done + 15L * minute))
+    }
+
     /** An alarm that outlived its rest neither wakes nor pushes the next rest back. */
     @Test fun aQuietTvIsNothingWhenNotResting() {
         assertNull(rest.onTvQuiet(t0))

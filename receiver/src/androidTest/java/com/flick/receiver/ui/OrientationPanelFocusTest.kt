@@ -164,7 +164,6 @@ class OrientationPanelFocusTest {
                     deviceLabel = "Phone",
                     hdr = HdrType.NONE,
                     chromeVisible = true,
-                    quality = null,
                     onBack10 = {},
                     onPlayPause = {},
                     onForward10 = {},

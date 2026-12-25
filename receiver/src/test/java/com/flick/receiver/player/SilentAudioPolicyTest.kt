@@ -52,7 +52,6 @@ class SilentAudioPolicyTest {
             silentAudioNoticePhase(
                 mimeType = null,
                 filmVisible = true,
-                qualityShowing = false,
                 panelOpen = false,
                 alreadyShown = false,
             ),
@@ -66,7 +65,6 @@ class SilentAudioPolicyTest {
             silentAudioNoticePhase(
                 mimeType = dts,
                 filmVisible = false,
-                qualityShowing = false,
                 panelOpen = false,
                 alreadyShown = false,
             ),
@@ -76,21 +74,6 @@ class SilentAudioPolicyTest {
             silentAudioNoticePhase(
                 mimeType = dts,
                 filmVisible = true,
-                qualityShowing = false,
-                panelOpen = false,
-                alreadyShown = false,
-            ),
-        )
-    }
-
-    /** Both live in the band under the top pill row, and that card is full-bleed. */
-    @Test fun theQualityFlourishGetsTheBandFirst() {
-        assertEquals(
-            SilentAudioNoticePhase.Waiting,
-            silentAudioNoticePhase(
-                mimeType = dts,
-                filmVisible = true,
-                qualityShowing = true,
                 panelOpen = false,
                 alreadyShown = false,
             ),
@@ -108,7 +91,6 @@ class SilentAudioPolicyTest {
             silentAudioNoticePhase(
                 mimeType = dts,
                 filmVisible = true,
-                qualityShowing = false,
                 panelOpen = true,
                 alreadyShown = false,
             ),
@@ -118,7 +100,6 @@ class SilentAudioPolicyTest {
             silentAudioNoticePhase(
                 mimeType = dts,
                 filmVisible = true,
-                qualityShowing = false,
                 panelOpen = false,
                 alreadyShown = false,
             ),
@@ -129,7 +110,6 @@ class SilentAudioPolicyTest {
             orientationHintPhase(
                 OrientationHint.ShownAsFiled,
                 filmVisible = true,
-                qualityShowing = false,
                 bandClaimed = false,
                 panelOpen = true,
                 alreadyShown = false,
@@ -144,7 +124,6 @@ class SilentAudioPolicyTest {
                 silentAudioNoticePhase(
                     mimeType = dts,
                     filmVisible = filmVisible,
-                    qualityShowing = false,
                     panelOpen = false,
                     alreadyShown = true,
                 ),
@@ -180,7 +159,6 @@ class SilentAudioPolicyTest {
             orientationHintPhase(
                 OrientationHint.TurnedUpright,
                 filmVisible = true,
-                qualityShowing = false,
                 bandClaimed = true,
                 panelOpen = false,
                 alreadyShown = false,
@@ -189,8 +167,8 @@ class SilentAudioPolicyTest {
     }
 
     @Test fun itIsLongEnoughToOutliveTheChromeThatFallsAwayUnderIt() {
-        // The chrome auto-hide is 4 s and the quality flourish holds 4.5 s.
-        assertTrue(SILENT_AUDIO_NOTICE_MS > 4_500L)
+        // The chrome auto-hide is 4 s.
+        assertTrue(SILENT_AUDIO_NOTICE_MS > 4_000L)
         assertEquals(ORIENTATION_HINT_MS, SILENT_AUDIO_NOTICE_MS)
     }
 }

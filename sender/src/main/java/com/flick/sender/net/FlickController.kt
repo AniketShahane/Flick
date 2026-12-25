@@ -12,6 +12,7 @@ import com.flick.sender.CastTransportState
 import com.flick.sender.ChangeLatch
 import com.flick.sender.MediaMeta
 import com.flick.sender.R
+import com.flick.sender.OnlineSubtitleRoutes
 import com.flick.sender.ServerStateHolder
 import com.flick.sender.ServerStatus
 import com.flick.sender.ServerUiState
@@ -835,6 +836,11 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
     internal val manualPairAttempt: StateFlow<ManualPairAttemptEvent> = _manualPairAttempt.asStateFlow()
     private val _connectFromLibrary = MutableStateFlow(false); val connectFromLibrary = _connectFromLibrary.asStateFlow()
     private val _castingItem = MutableStateFlow<MediaItem?>(null); val castingItem = _castingItem.asStateFlow()
+    private val tvSubtitleBroker =
+        appTvSubtitleBroker(AppTvSubtitlePort(appContext, ::tvSubtitleCast, ::adoptTvSubtitle))
+
+    /** What the media server's `/o/{token}/…` routes answer from (tv-subtitle-search.md). */
+    val tvSubtitleRoutes: OnlineSubtitleRoutes = tvSubtitleRoutes(tvSubtitleBroker)
     // The film a startup retry is re-dialing, for the connecting screen alone: between the
     // retry's teardown and the new cast there is no cast, and [castingItem] must say so to
     // everything that reads it as one — the dock, the busy face.
@@ -985,6 +991,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         override fun castLive() = currentCastId != null || castProbeRunning() || pendingCast != null
         override fun play(item: MediaItem, fromStart: Boolean) = if (fromStart) startOver(item) else flickToTv(item)
         override fun refreshLibrary() = refreshMediaLibrary()
+        override fun rereadLibraryQuietly() = this@CastCoordinator.rereadLibraryQuietly()
         override fun subtitleLabel(item: MediaItem): String? =
             _selectedSubtitle.value?.takeIf { subtitleOwner?.uri == item.uri }?.displayName
                 ?: rememberedSubtitle(subtitleMemoryStore.state.value, PlaybackMediaFingerprint.of(item))?.displayName
@@ -2205,7 +2212,13 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         onMediaAccess(access)
     }
 
-    fun onMediaAccess(access: MediaAccess) {
+    fun onMediaAccess(access: MediaAccess) = onMediaAccess(access, quiet = false)
+
+    /**
+     * [quiet]: a re-read nobody on this phone asked for, so it raises no loading note over a
+     * grid that is already showing the rows it may update.
+     */
+    private fun onMediaAccess(access: MediaAccess, quiet: Boolean) {
         mediaAccessEvaluated = true
         val load = libraryGate.begin(access)
         libraryJob?.cancel()
@@ -2221,7 +2234,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
             _libraryLoading.value = false
             return
         }
-        _libraryLoading.value = true
+        if (!quiet) _libraryLoading.value = true
         libraryJob = scope.launch {
             val read = MediaLibrary.query(appContext)
             libraryGate.runIfLatest(load) {
@@ -2251,6 +2264,18 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
     }
     fun refreshMediaLibrary() {
         _mediaAccess.value.takeIf { it != MediaAccess.NONE }?.let(::onMediaAccess)
+    }
+
+    /**
+     * The TV's library found MediaStore moved since the last read. Gives way to a read
+     * already running, which the next look covers if it began too early. False when no read
+     * started.
+     */
+    private fun rereadLibraryQuietly(): Boolean {
+        val access = _mediaAccess.value.takeIf { it != MediaAccess.NONE } ?: return false
+        if (!mediaAccessEvaluated || libraryJob?.isActive == true) return false
+        onMediaAccess(access, quiet = true)
+        return true
     }
 
     /**
@@ -2448,6 +2473,23 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
                 extension = extension,
             )
         }
+    }
+
+    /** The cast being served, with the video token its URL carries; null when none is. */
+    private fun tvSubtitleCast(): Pair<TvSubtitleCast, MediaItem>? {
+        val castId = currentCastId ?: return null
+        val item = _castingItem.value ?: return null
+        val server = ServerStateHolder.state.value
+        if (server.status != ServerStatus.RUNNING || server.castId != castId) return null
+        val token = server.token ?: return null
+        return TvSubtitleCast(castId, token, item.uri.toString(), item.name, item.sizeBytes) to item
+    }
+
+    /** A TV pick, adopted exactly as a tap on the phone sheet is, while its cast still runs. */
+    private fun adoptTvSubtitle(cast: TvSubtitleCast, ready: SubtitleFetchOutcome.Ready): Boolean {
+        if (tvSubtitleCast()?.first != cast) return false
+        selectSubtitle(ready.uri, ready.displayName, ready.language)
+        return true
     }
 
     /** Drop the external subtitle and revoke its token so the old `/s/{token}` 404s. */
@@ -3876,6 +3918,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
             // to no film, and a recorder still active when it arrived would read it as the
             // viewer cancelling the nudge on the one that just ended.
             audioDelayRecorder.finish(castId, session.audioDelayTargetMs)?.let(::enqueueAudioDelay)
+            tvSubtitleBroker.onCastEnded(castId)
             subtitleJob?.cancel(); subtitleJob = null; control.disarmLoadSubtitle(); currentCastId = null
             requestDiscoveryReconcile()
             currentRequest = null; _castingItem.value = null; session.clear(); linkMonitor.reset()
