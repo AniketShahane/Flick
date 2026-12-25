@@ -54,9 +54,27 @@ the signature again.
 or by hand on `main`. **Build** is green only when both apps assemble, the unit tests pass and
 its emulator job has started both release builds (`scripts/release-smoke.sh`: the TV app binds
 its control server and answers a `negotiate` over a WebSocket; the phone app starts and stays
-up), so a minified build that cannot start is never published. One release runs at a time (`concurrency: release`). It:
+up), so a minified build that cannot start is never published. It also runs the **cast check**
+(`.github/workflows/cast-check.yml`, `scripts/cast-check.py`): a phone emulator and a TV
+emulator on one shared virtual Wi-Fi, both on the release builds, pair, cast a ten-minute film,
+seek, skip, attach a subtitle file, switch audio track, stop and resume, so a build that breaks
+a cast is never published either. The phone is driven through its own screens by the `:e2e`
+UiAutomator phases; every step is checked on the TV itself (its media session, log, and the
+picture and subtitles on its screen) and neither app may crash, hang or restart. What it cannot
+show: the "TV" is a phone system image in a 1080p TV shape (Google's Android TV images have no
+Wi-Fi to share), so it has no leanback launcher and starts in touch mode; it decodes H.264 on
+the emulator's goldfish decoder, never on MediaTek or Dolby Vision ones; and the builds carry no TMDB or
+OpenSubtitles key and stand-in support links. On the shared four-core runner the emulator TV's
+player also stalls for a fraction of a second about once a second (Media3's audio renderer
+counts ready only while the AudioTrack holds unplayed audio, and the starved playback thread
+lets it drain), which the real TV does not do. So the check counts a stuttering film whose
+position moves as playing, repeats a phone press or drag the remote's buffering face swallowed,
+and places the test subtitles at the top centre, clear of the controls every stall brings up. One release runs at a time
+(`concurrency: release`). It:
 
-1. Stops with a notice, green, when the secret `FLICK_RELEASE_KEYSTORE_B64` is empty.
+1. Stops with a notice, green, when the secret `FLICK_RELEASE_KEYSTORE_B64` is empty. A run
+   started by hand also fails unless **Build** succeeded on a push of that same commit, so a
+   manual release is held to the same checks.
 2. Checks out the built commit with full history, and stops with a notice when `build-<code>`
    already exists (re-runs are idempotent).
 3. Fails unless the repository variable `FLICK_RELEASE_SIGNER_SHA256` holds the upload
