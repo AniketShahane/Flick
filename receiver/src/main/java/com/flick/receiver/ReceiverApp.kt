@@ -108,7 +108,6 @@ import com.flick.receiver.player.BAND_NOTICE_MS
 import com.flick.receiver.player.BandNotice
 import com.flick.receiver.player.BandNoticePhase
 import com.flick.receiver.player.DiagnosticsSnapshot
-import com.flick.receiver.player.HdrType
 import com.flick.receiver.player.ORIENTATION_HINT_MS
 import com.flick.receiver.player.OrientationHintPhase
 import com.flick.receiver.player.PlaybackFrame
@@ -167,15 +166,10 @@ import com.flick.receiver.ui.screens.PairCodePlaceholder
 import com.flick.receiver.ui.screens.PairScreen
 import com.flick.receiver.ui.screens.PlaybackPanel
 import com.flick.receiver.ui.screens.PlaybackScreen
-import com.flick.receiver.ui.screens.QualityInfo
 import com.flick.receiver.ui.screens.SettingsScreen
 import com.flick.receiver.ui.screens.UpdateOverlay
 import com.flick.receiver.ui.screens.SubtitleSize
-import com.flick.receiver.ui.screens.VideoResolutionClass
-import com.flick.receiver.ui.screens.formatMbps
 import com.flick.receiver.ui.screens.rememberDiagnosticsLines
-import com.flick.receiver.ui.screens.videoResolutionClass
-import com.flick.receiver.ui.screens.videoResolutionLines
 import com.flick.receiver.ui.theme.FlickColor
 import com.flick.receiver.ui.theme.FlickMotion
 import com.flick.receiver.ui.theme.FlickRoom
@@ -225,6 +219,13 @@ import java.util.concurrent.atomic.AtomicReference
  */
 private const val RECONCILE_SAFETY_NET_MS = 10_000L
 private const val WIFI_TELEMETRY_PERIOD_MS = 2_000L
+
+/**
+ * How long the band stays shut after a new film's picture settles. The chrome that rises
+ * with the film auto-hides 4 s after settling, and the band opens once it has gone, so a
+ * card never lands underneath it.
+ */
+private const val BAND_START_HOLD_MS = 4_500L
 
 /** Surfaces that do not contain the decoded video and may safely crossfade. */
 internal enum class StandbySurface { Pair, PairSuccess, Idle, Settings }
@@ -693,7 +694,6 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
     // asked for a code, and coming back must return them to it rather than to Idle.
     var reopenPairingOnExit by remember { mutableStateOf(false) }
     var metricsEnabled by rememberSaveable { mutableStateOf(false) }
-    var showQuality by remember { mutableStateOf(false) }
     /** Whether this cast has already had its one orientation hint. */
     var orientationHintShown by remember { mutableStateOf(false) }
     /** Whether this cast has already had its one silent-audio notice. */
@@ -1086,6 +1086,17 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
     val filmVisible = stage is MediaStage.Active &&
         surfaceMode == PlayerSurfaceMode.VisiblePlayback &&
         pictureSettled
+    // Whether the band (silent-audio notice, band notice, orientation hint) may speak:
+    // see [BAND_START_HOLD_MS]. Opened per cast rather than per stage value, which a
+    // phone reconnecting mid-film replaces, so a reconnect does not shut it again; and
+    // compared rather than toggled, so no frame of a new film finds it open early.
+    var bandOpenCastId by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(activeCastId, pictureSettled) {
+        if (activeCastId == null || !pictureSettled) return@LaunchedEffect
+        delay(BAND_START_HOLD_MS)
+        bandOpenCastId = activeCastId
+    }
+    val bandOpen = filmVisible && bandOpenCastId == activeCastId
     // The starting film is held paused at its first frame until here, so none of it plays
     // under the card; the player's own cap starts it if this never comes.
     val onPictureUp = remember {
@@ -1170,8 +1181,7 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
     // do nothing about — the tile the hint points at can still be found later.
     val silentAudioPhase = silentAudioNoticePhase(
         mimeType = controller.silentAudioMimeType,
-        filmVisible = filmVisible,
-        qualityShowing = showQuality,
+        filmVisible = bandOpen,
         panelOpen = openPanel != PlaybackPanel.None,
         alreadyShown = silentAudioNoticeShown,
     )
@@ -1233,8 +1243,7 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
     )
     val bandSlotPhase = bandNoticePhase(
         notice = bandNotice,
-        filmVisible = filmVisible,
-        qualityShowing = showQuality,
+        filmVisible = bandOpen,
         bandClaimed = silentAudioHoldsBand,
         panelOpen = openPanel != PlaybackPanel.None,
     )
@@ -1272,8 +1281,7 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
         hint = controller.orientationHint,
         // Not merely Active: the reading lands while the cast is still starting,
         // and the clock may not run behind the connecting screen.
-        filmVisible = filmVisible,
-        qualityShowing = showQuality,
+        filmVisible = bandOpen,
         // The band's occupancy, not any card's phase: a card that is still fading
         // out is still on the glass, and this is the only surface where all three
         // cards land on exactly the same coordinates.
@@ -1315,15 +1323,10 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
         }
     }
 
-    // Quality flourish (T8): show briefly once a fresh session's picture is up.
-    LaunchedEffect(stage, pictureSettled) {
-        if (stage is MediaStage.Active) {
-            if (!pictureSettled) return@LaunchedEffect
-            showQuality = true
-            delay(4500L)
-            showQuality = false
-        } else {
-            showQuality = false
+    // Remote-seek and scrub state belongs to the film on screen; none of it may carry
+    // over to whatever the stage shows next.
+    LaunchedEffect(stage) {
+        if (stage !is MediaStage.Active) {
             capturedRemoteButton = null
             remoteSeekDeltaMs = null
             remoteSeekHeld = false
@@ -1713,7 +1716,6 @@ internal fun ReceiverApp(window: Window, remoteKeys: TvRemoteKeyDispatcher) {
                     // draw over the tunnel around it.
                     chromeVisible = chromeVisible && pictureSettled && !filmStaging.staged && !upNextShowing,
                     staged = filmStaging.staged,
-                    quality = if (showQuality) qualityInfo(snapshot) else null,
                     remoteSeekDeltaMs = remoteSeekDeltaMs,
                     remoteSeekSpeedLevel = remoteSeekSpeedLevel,
                     remoteSeekHeld = remoteSeekHeld,
@@ -2636,60 +2638,4 @@ internal fun rootFocusCatcherEnabled(stage: MediaStage, chromeVisible: Boolean):
     is MediaStage.Checking, is MediaStage.Preparing -> true
     is MediaStage.Active -> !chromeVisible
     else -> false
-}
-
-@Composable
-private fun qualityInfo(s: DiagnosticsSnapshot): QualityInfo {
-    val unavailable = stringResource(R.string.metrics_unavailable)
-    // Honest quality read: real resolution + the HDR class actually being decoded
-    // (never a hardcoded "Dolby Vision" for every stream). The class comes from
-    // the one shared classifier, so this card and the transport's spec chip can
-    // never disagree about the same frame — see [videoResolutionClass].
-    val resolution = when (videoResolutionClass(s.width, s.height)) {
-        VideoResolutionClass.Uhd -> stringResource(R.string.quality_resolution_4k)
-        VideoResolutionClass.Qhd -> stringResource(R.string.quality_resolution_1440p)
-        VideoResolutionClass.Fhd -> stringResource(R.string.quality_resolution_1080p)
-        VideoResolutionClass.Hd -> stringResource(R.string.quality_resolution_720p)
-        VideoResolutionClass.Sd -> stringResource(
-            R.string.quality_resolution_lines,
-            videoResolutionLines(s.width, s.height),
-        )
-        VideoResolutionClass.Unknown -> null
-    }
-    val hdr = when (s.hdrType) {
-        HdrType.DOLBY_VISION -> stringResource(R.string.quality_dolby_vision)
-        HdrType.HDR10 -> stringResource(R.string.quality_hdr10)
-        HdrType.NONE -> null
-    }
-    val directPlay = stringResource(R.string.quality_direct_play)
-    // One formatter for every throughput on screen: this card is up for 4.5 s
-    // WITH the chrome, and a card reading "31 Mb/s" over a panel reading
-    // "30.6 Mb/s" is two claims about one measurement.
-    val mbps = if (s.bitrateEstimateBps > 0L) {
-        stringResource(R.string.metrics_value_mbps, formatMbps(s.bitrateEstimateBps))
-    } else {
-        null
-    }
-    return QualityInfo(
-        qualityLabel = listOfNotNull(resolution, hdr).joinToString(" · ").ifBlank { directPlay },
-        decoder = s.decoderName ?: unavailable,
-        throughput = listOfNotNull(mbps, s.wifiBand).joinToString(" · ").ifBlank { unavailable },
-        // Unlit is the least this can claim: `bars` has no way to say "unmeasured",
-        // and only QualityCard can drop the row.
-        bars = wifiBars(s.wifiRssiDbm) ?: 0,
-    )
-}
-
-/**
- * Wi-Fi bars, or null when the TV has no link to report. `wifiRssiDbm` is 0 both
- * on Ethernet and when the read fails, so an unguarded `>= -55` lights all four
- * bars for a radio that was never measured — the one fabricated reading on a card
- * whose whole job is to be believed.
- */
-internal fun wifiBars(rssiDbm: Int): Int? = when {
-    rssiDbm >= 0 -> null
-    rssiDbm >= -55 -> 4
-    rssiDbm >= -65 -> 3
-    rssiDbm >= -75 -> 2
-    else -> 1
 }

@@ -78,18 +78,16 @@ fun pendingBandNotice(
  *
  * [bandClaimed] is the band being OCCUPIED by a card ahead of this one, held across
  * that card's exit — see [orientationHintPhase] for why a phase alone cannot express
- * it. [filmVisible] and [qualityShowing] only delay, exactly as they do for the two
- * shipped cards.
+ * it. [filmVisible] only delays, exactly as it does for the two shipped cards.
  */
 fun bandNoticePhase(
     notice: BandNotice?,
     filmVisible: Boolean,
-    qualityShowing: Boolean,
     bandClaimed: Boolean,
     panelOpen: Boolean,
 ): BandNoticePhase = when {
     notice == null -> BandNoticePhase.Waiting
     panelOpen && notice.spentByPanel -> BandNoticePhase.Spent
-    !filmVisible || qualityShowing || bandClaimed || panelOpen -> BandNoticePhase.Waiting
+    !filmVisible || bandClaimed || panelOpen -> BandNoticePhase.Waiting
     else -> BandNoticePhase.Showing
 }

@@ -1,0 +1,156 @@
+name: Playback chrome on device
+
+# What the TV draws over a playing film, rendered by Compose on a real TV image: the owner's
+# rule that no measurement appears over the film unless the viewer asks for it
+# (FilmStaysClearTest), and the playback screen's own focus, semantics and safe-area tests.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'receiver/src/main/java/com/flick/receiver/ui/**'
+      - 'receiver/src/main/java/com/flick/receiver/ReceiverApp.kt'
+      - 'receiver/src/main/res/values/strings.xml'
+      - 'receiver/src/main/java/com/flick/receiver/player/DiagnosticsSnapshot.kt'
+      - 'receiver/src/main/java/com/flick/receiver/util/WifiTelemetry.kt'
+      - 'receiver/build.gradle.kts'
+      - 'gradle/libs.versions.toml'
+      - 'receiver/src/androidTest/java/com/flick/receiver/ui/**'
+      - '.github/workflows/playback-chrome-device.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: playback-chrome-device-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  emulator:
+    name: TV playback chrome on API ${{ matrix.api }} (${{ matrix.image }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Real TV images: a google_apis image boots in touch mode, where no D-pad focus
+          # lands and every focus assertion fails. No x86_64 android-tv image is published
+          # for API 34, the verified TV's level.
+          - { api: 34, image: android-tv, abi: x86, device: tv_1080p }
+          - { api: 36, image: android-tv, abi: x86_64, device: tv_1080p }
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+
+      - name: Give Gradle a larger heap
+        run: |
+          mkdir -p ~/.gradle
+          echo 'org.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8' >> ~/.gradle/gradle.properties
+
+      # Runners expose /dev/kvm to root only; the emulator is unusably slow without it.
+      - name: Let the emulator use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Build the TV app and its device tests
+        run: ./gradlew :receiver:assembleDebug :receiver:assembleDebugAndroidTest --stacktrace
+
+      - name: Start an emulator
+        timeout-minutes: 20
+        run: |
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          IMAGE="system-images;android-${{ matrix.api }};${{ matrix.image }};${{ matrix.abi }}"
+          echo "$SDK/platform-tools" >> "$GITHUB_PATH"
+          export PATH="$SDK/platform-tools:$PATH"
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" "emulator" "platform-tools" "$IMAGE" > /dev/null || true
+          "$SDK/emulator/emulator" -accel-check
+          # avdmanager and the emulator disagree about where AVDs live unless both are told.
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$SDK/cmdline-tools/latest/bin/avdmanager" create avd -n flick -k "$IMAGE" -d ${{ matrix.device }} --force
+          # A user-build image trusts only the host key the emulator hands it at boot, and the
+          # emulator hands none unless adb has already made ~/.android/adbkey.
+          adb start-server
+          # swangle, not swiftshader: with swiftshader both android-tv images dropped off adb
+          # within two minutes of this job, logging "Failed to find ColorBuffer", and the cast
+          # check measured swiftshader freezing or killing a TV emulator in 5 of 6 runs and
+          # swangle in none.
+          nohup "$SDK/emulator/emulator" -avd flick -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics \
+            -gpu swangle_indirect -camera-back none -camera-front none > emulator.log 2>&1 &
+          EMULATOR=$!
+          # An emulator that died leaves adb waiting for ever, so the wait watches the process too.
+          for i in $(seq 1 200); do
+            if ! kill -0 "$EMULATOR" 2>/dev/null; then echo "The emulator exited."; tail -n 60 emulator.log; exit 1; fi
+            if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then break; fi
+            sleep 3
+          done
+          [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] || { echo "The emulator never finished booting."; tail -n 60 emulator.log; exit 1; }
+          adb shell input keyevent 82
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          # The animator scale stays at the TV's default 1: the receiver reads 0 as the viewer
+          # asking for Remove animations, a different screen from the one these tests check.
+          adb shell getprop ro.build.fingerprint
+
+      - name: Run the playback chrome device tests
+        run: |
+          adb install -r -t receiver/build/outputs/apk/debug/receiver-debug.apk
+          adb install -r -t receiver/build/outputs/apk/androidTest/debug/receiver-debug-androidTest.apk
+          # One instrumentation per class, each with its own limit: a class that hangs or
+          # takes the emulator down is named, and the classes after it still report.
+          failed=""
+          : > results.txt
+          # Every adb call that needs the device is bounded: with the device gone, adb
+          # waits for it for ever.
+          alive() { [ "$(timeout 20 adb get-state 2>/dev/null)" = "device" ]; }
+          revive() {
+            alive && return 0
+            echo "adb lost the emulator; qemu process: $(pgrep -f qemu-system >/dev/null && echo running || echo gone)"
+            timeout 20 adb reconnect offline > /dev/null 2>&1 || true
+            timeout 60 adb wait-for-device > /dev/null 2>&1 || true
+            alive
+          }
+          for c in FilmStaysClearTest PlaybackChromeSemanticsTest PlaybackStagedTest TvSafeAreaContainmentTest \
+            AudioPanelFocusTest SubtitlesPanelFocusTest OrientationPanelFocusTest TransportAndVolumeInteractionTest \
+            ChromeLookTest; do
+            if ! revive; then
+              echo "$c: not run, the emulator is gone" | tee -a results.txt
+              failed="$failed $c"
+              continue
+            fi
+            timeout 30 adb logcat -c || true
+            timeout 600 adb shell am instrument -w -e class "com.flick.receiver.ui.$c" \
+              com.flick.receiver.test/androidx.test.runner.AndroidJUnitRunner > "instrument-$c.log" 2>&1 || true
+            cat "instrument-$c.log"
+            if grep -q "^OK (" "instrument-$c.log"; then
+              echo "$c: $(grep "^OK (" "instrument-$c.log")" >> results.txt
+            else
+              echo "$c: FAILED ($(grep -E "^(Tests run|FAILURES)" "instrument-$c.log" | tr '\n' ' ')$(alive && echo 'emulator up' || echo 'emulator gone'))" | tee -a results.txt
+              echo "::group::$c: device log"
+              timeout 30 adb logcat -d 2>/dev/null | grep -E "TestRunner|AndroidRuntime|FATAL|ANR|FlickTV" | tail -n 200 || true
+              echo "::endgroup::"
+              failed="$failed $c"
+            fi
+          done
+          {
+            echo "### TV playback chrome on API ${{ matrix.api }} (${{ matrix.image }})"
+            echo '```'
+            cat results.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat results.txt
+          [ -z "$failed" ]
+
+      - name: Emulator log, if it failed
+        if: failure() || cancelled()
+        run: tail -n 120 emulator.log || true

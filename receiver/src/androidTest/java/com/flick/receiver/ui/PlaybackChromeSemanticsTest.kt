@@ -47,7 +47,6 @@ class PlaybackChromeSemanticsTest {
                     deviceLabel = "Pixel",
                     hdr = HdrType.NONE,
                     chromeVisible = chromeVisible,
-                    quality = null,
                     onBack10 = {},
                     onPlayPause = {},
                     onForward10 = {},

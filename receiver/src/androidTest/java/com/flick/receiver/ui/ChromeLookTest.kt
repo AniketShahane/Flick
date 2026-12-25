@@ -120,7 +120,6 @@ class ChromeLookTest {
                 deviceLabel = "Living Room",
                 hdr = HdrType.DOLBY_VISION,
                 chromeVisible = chromeVisible,
-                quality = null,
                 onBack10 = {},
                 onPlayPause = {},
                 onForward10 = {},

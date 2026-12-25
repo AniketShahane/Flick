@@ -60,10 +60,9 @@ class BandNoticePolicyTest {
     private fun phase(
         notice: BandNotice? = BandNotice.AudioRestart,
         filmVisible: Boolean = true,
-        qualityShowing: Boolean = false,
         bandClaimed: Boolean = false,
         panelOpen: Boolean = false,
-    ) = bandNoticePhase(notice, filmVisible, qualityShowing, bandClaimed, panelOpen)
+    ) = bandNoticePhase(notice, filmVisible, bandClaimed, panelOpen)
 
     @Test fun aNoticeOverAVisibleFilmIsShown() {
         assertEquals(BandNoticePhase.Showing, phase())
@@ -73,9 +72,8 @@ class BandNoticePolicyTest {
         assertEquals(BandNoticePhase.Waiting, phase(notice = null))
     }
 
-    @Test fun theConnectingScreenAndTheQualityFlourishBothOnlyDelayIt() {
+    @Test fun theConnectingScreenOnlyDelaysIt() {
         assertEquals(BandNoticePhase.Waiting, phase(filmVisible = false))
-        assertEquals(BandNoticePhase.Waiting, phase(qualityShowing = true))
     }
 
     /** A card still fading out is still on the glass, and these share coordinates. */

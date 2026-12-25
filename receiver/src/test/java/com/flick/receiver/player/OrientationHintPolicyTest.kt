@@ -173,7 +173,6 @@ class OrientationHintPolicyTest {
             orientationHintPhase(
                 null,
                 filmVisible = true,
-                qualityShowing = false,
                 bandClaimed = false,
                 panelOpen = false,
                 alreadyShown = false,
@@ -187,7 +186,6 @@ class OrientationHintPolicyTest {
             orientationHintPhase(
                 OrientationHint.TurnedUpright,
                 filmVisible = false,
-                qualityShowing = false,
                 bandClaimed = false,
                 panelOpen = false,
                 alreadyShown = false,
@@ -198,33 +196,6 @@ class OrientationHintPolicyTest {
             orientationHintPhase(
                 OrientationHint.TurnedUpright,
                 filmVisible = true,
-                qualityShowing = false,
-                bandClaimed = false,
-                panelOpen = false,
-                alreadyShown = false,
-            ),
-        )
-    }
-
-    /** Both live in the band under the top pill row, and that card is full-bleed. */
-    @Test fun theQualityFlourishGetsTheBandFirst() {
-        assertEquals(
-            OrientationHintPhase.Waiting,
-            orientationHintPhase(
-                OrientationHint.ShownAsFiled,
-                filmVisible = true,
-                qualityShowing = true,
-                bandClaimed = false,
-                panelOpen = false,
-                alreadyShown = false,
-            ),
-        )
-        assertEquals(
-            OrientationHintPhase.Showing,
-            orientationHintPhase(
-                OrientationHint.ShownAsFiled,
-                filmVisible = true,
-                qualityShowing = false,
                 bandClaimed = false,
                 panelOpen = false,
                 alreadyShown = false,
@@ -243,7 +214,6 @@ class OrientationHintPolicyTest {
             orientationHintPhase(
                 OrientationHint.TurnedUpright,
                 filmVisible = true,
-                qualityShowing = false,
                 bandClaimed = true,
                 panelOpen = false,
                 alreadyShown = false,
@@ -254,7 +224,6 @@ class OrientationHintPolicyTest {
             orientationHintPhase(
                 OrientationHint.TurnedUpright,
                 filmVisible = true,
-                qualityShowing = false,
                 bandClaimed = false,
                 panelOpen = false,
                 alreadyShown = false,
@@ -269,23 +238,7 @@ class OrientationHintPolicyTest {
             orientationHintPhase(
                 OrientationHint.ShownAsFiled,
                 filmVisible = true,
-                qualityShowing = false,
                 bandClaimed = true,
-                panelOpen = true,
-                alreadyShown = false,
-            ),
-        )
-    }
-
-    /** Waiting on the flourish must not outrank reaching the panel. */
-    @Test fun thePanelStillSpendsItWhileTheFlourishHoldsTheBand() {
-        assertEquals(
-            OrientationHintPhase.Spent,
-            orientationHintPhase(
-                OrientationHint.ShownAsFiled,
-                filmVisible = true,
-                qualityShowing = true,
-                bandClaimed = false,
                 panelOpen = true,
                 alreadyShown = false,
             ),
@@ -299,7 +252,6 @@ class OrientationHintPolicyTest {
                 orientationHintPhase(
                     OrientationHint.ShownAsFiled,
                     filmVisible = filmVisible,
-                    qualityShowing = false,
                     bandClaimed = false,
                     panelOpen = true,
                     alreadyShown = false,
@@ -314,7 +266,6 @@ class OrientationHintPolicyTest {
             orientationHintPhase(
                 null,
                 filmVisible = true,
-                qualityShowing = false,
                 bandClaimed = false,
                 panelOpen = true,
                 alreadyShown = false,
@@ -329,7 +280,6 @@ class OrientationHintPolicyTest {
                 orientationHintPhase(
                     hint,
                     filmVisible = true,
-                    qualityShowing = false,
                     bandClaimed = false,
                     panelOpen = false,
                     alreadyShown = true,
@@ -339,8 +289,8 @@ class OrientationHintPolicyTest {
     }
 
     @Test fun itIsLongEnoughToOutliveTheChromeThatFallsAwayUnderIt() {
-        // The chrome auto-hide is 4 s and the quality flourish holds 4.5 s.
-        assertTrue(ORIENTATION_HINT_MS > 4_500L)
+        // The chrome auto-hide is 4 s.
+        assertTrue(ORIENTATION_HINT_MS > 4_000L)
     }
 
     // --- Fixtures --------------------------------------------------------------

@@ -14,12 +14,12 @@ class StatsGridPackingTest {
 
     private fun cell(label: String, span: Int = 1) = StatCell(label, "—", Color.White, span)
 
-    /** The nine cells the panel actually ships, DECODER last and full width. */
-    private fun shippedCells() = (1..8).map { cell("$it") } + cell("DECODER", span = 3)
+    /** The ten cells the panel actually ships, DECODER last and full width. */
+    private fun shippedCells() = (1..9).map { cell("$it") } + cell("DECODER", span = 3)
 
     @Test fun theDecoderCellGetsAWholeRowRatherThanAThirdOfOne() {
         val rows = packStatRows(shippedCells())
-        assertEquals(listOf(3, 3, 2, 1), rows.map { it.size })
+        assertEquals(listOf(3, 3, 3, 1), rows.map { it.size })
         assertEquals(listOf("DECODER"), rows.last().map { it.label })
         assertEquals(3, rows.last().single().span)
     }

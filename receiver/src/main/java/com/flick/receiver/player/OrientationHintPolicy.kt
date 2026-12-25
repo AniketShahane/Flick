@@ -33,10 +33,9 @@ enum class OrientationHintPhase {
 /**
  * How long it stays up.
  *
- * Longer than the 4.5 s quality flourish and longer than the 4 s chrome
- * auto-hide, both deliberately: two short lines have to be read from ten feet,
- * and outliving the chrome that fell away underneath it is what stops the hint
- * reading as one more control that just left.
+ * Longer than the 4 s chrome auto-hide, deliberately: two short lines have to be
+ * read from ten feet, and outliving the chrome that fell away underneath it is what
+ * stops the hint reading as one more control that just left.
  */
 const val ORIENTATION_HINT_MS = 6_000L
 
@@ -86,17 +85,13 @@ fun orientationHintFor(
  * one before the reading was even made is in the same position, so the hint is
  * spent there too rather than ambushing them with it when the panel closes.
  *
- * [filmVisible] and [qualityShowing] only delay. The reading lands while the cast
- * is still starting — `onTracksChanged` arrives before the first frame — so a
- * clock started there would spend the hint behind the connecting screen. And the
- * T8 quality flourish holds the same band for its first 4.5 s: its rows are
- * `fillMaxWidth`, so on a real panel that card is full-bleed and the two would be
- * drawn one on top of the other. Waiting it out is also the better read — two
- * transient cards at once is two things talking, and a viewer 4.5 s into a
- * sideways film has had time to wonder what to do about it.
+ * [filmVisible] only delays. The reading lands while the cast is still starting —
+ * `onTracksChanged` arrives before the first frame — so a clock started there would
+ * spend the hint behind the connecting screen. The caller also holds it false while
+ * the chrome that rises with a new film is still up.
  *
- * [bandClaimed] is that same rule against every other card the band carries, and
- * this side is the one that always yields. A viewer can find the orientation tile
+ * [bandClaimed] keeps the band to one card at a time — two transient cards at once is
+ * two things talking — and this side is the one that always yields. A viewer can find the orientation tile
  * later and turn the picture themselves; nothing anywhere restores the sound, and
  * nothing brings back a subtitle or an audio route mid-film — so those notices are
  * not pointers anyone can act on and cannot be offered again. They go first, and the
@@ -111,7 +106,6 @@ fun orientationHintFor(
 fun orientationHintPhase(
     hint: OrientationHint?,
     filmVisible: Boolean,
-    qualityShowing: Boolean,
     bandClaimed: Boolean,
     panelOpen: Boolean,
     alreadyShown: Boolean,
@@ -119,6 +113,6 @@ fun orientationHintPhase(
     alreadyShown -> OrientationHintPhase.Spent
     hint == null -> OrientationHintPhase.Waiting
     panelOpen -> OrientationHintPhase.Spent
-    !filmVisible || qualityShowing || bandClaimed -> OrientationHintPhase.Waiting
+    !filmVisible || bandClaimed -> OrientationHintPhase.Waiting
     else -> OrientationHintPhase.Showing
 }
