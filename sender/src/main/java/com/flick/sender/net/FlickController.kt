@@ -985,6 +985,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         override fun castLive() = currentCastId != null || castProbeRunning() || pendingCast != null
         override fun play(item: MediaItem, fromStart: Boolean) = if (fromStart) startOver(item) else flickToTv(item)
         override fun refreshLibrary() = refreshMediaLibrary()
+        override fun rereadLibraryQuietly() = this@CastCoordinator.rereadLibraryQuietly()
         override fun subtitleLabel(item: MediaItem): String? =
             _selectedSubtitle.value?.takeIf { subtitleOwner?.uri == item.uri }?.displayName
                 ?: rememberedSubtitle(subtitleMemoryStore.state.value, PlaybackMediaFingerprint.of(item))?.displayName
@@ -2205,7 +2206,13 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         onMediaAccess(access)
     }
 
-    fun onMediaAccess(access: MediaAccess) {
+    fun onMediaAccess(access: MediaAccess) = onMediaAccess(access, quiet = false)
+
+    /**
+     * [quiet]: a re-read nobody on this phone asked for, so it raises no loading note over a
+     * grid that is already showing the rows it may update.
+     */
+    private fun onMediaAccess(access: MediaAccess, quiet: Boolean) {
         mediaAccessEvaluated = true
         val load = libraryGate.begin(access)
         libraryJob?.cancel()
@@ -2221,7 +2228,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
             _libraryLoading.value = false
             return
         }
-        _libraryLoading.value = true
+        if (!quiet) _libraryLoading.value = true
         libraryJob = scope.launch {
             val read = MediaLibrary.query(appContext)
             libraryGate.runIfLatest(load) {
@@ -2251,6 +2258,18 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
     }
     fun refreshMediaLibrary() {
         _mediaAccess.value.takeIf { it != MediaAccess.NONE }?.let(::onMediaAccess)
+    }
+
+    /**
+     * The TV's library found MediaStore moved since the last read. Gives way to a read
+     * already running, which the next look covers if it began too early. False when no read
+     * started.
+     */
+    private fun rereadLibraryQuietly(): Boolean {
+        val access = _mediaAccess.value.takeIf { it != MediaAccess.NONE } ?: return false
+        if (!mediaAccessEvaluated || libraryJob?.isActive == true) return false
+        onMediaAccess(access, quiet = true)
+        return true
     }
 
     /**

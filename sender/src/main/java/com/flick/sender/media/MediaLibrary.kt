@@ -30,6 +30,39 @@ object MediaLibrary {
      */
     data class Read(val items: List<MediaItem>, val complete: Boolean)
 
+    /**
+     * The [changeStamp] of the rows the newest complete read walked; null before one, below
+     * Android 11, or after a read that stopped partway, which cannot vouch for what it missed.
+     */
+    @Volatile
+    var readStamp: String? = null
+        private set
+
+    /**
+     * What the video collection looks like now, without reading it: MediaStore's version, how
+     * many videos the grant shows, and the sum of their modification generations. An add or a
+     * delete moves the count, and any change to a row raises its generation. Equal to
+     * [readStamp] when a read would find what the last one did. Null below Android 11 or when
+     * the provider will not say. Blocking: call it off the main thread.
+     */
+    fun changeStamp(context: Context): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        return runCatching {
+            val version = MediaStore.getVersion(context)
+            context.contentResolver.query(
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                arrayOf(MediaStore.MediaColumns.GENERATION_MODIFIED),
+                null,
+                null,
+                null,
+            )?.use { c ->
+                val generations = ArrayList<Long?>(c.count)
+                while (c.moveToNext()) generations += generationColumn(c, 0)
+                VideoStamp.of(version, generations)
+            }
+        }.getOrNull()
+    }
+
     suspend fun query(context: Context): Read = withContext(Dispatchers.IO) {
         val collection = MediaStore.Video.Media.EXTERNAL_CONTENT_URI
         // One gate for all three folder columns: they became public API for video in the
@@ -124,6 +157,7 @@ object MediaLibrary {
             // this phone does not have.
             ?: false
         }.getOrDefault(false)
+        readStamp = if (complete && hasGeneration) VideoStamp.of(mediaStoreVersion, out.map { it.generationModified }) else null
         Read(out, complete)
     }
 
@@ -146,4 +180,10 @@ object MediaLibrary {
     /** Read as a Long first: a scanner that wrote garbage must not wrap into a claim. */
     private fun pixelColumn(cursor: Cursor, index: Int): Int =
         unsignedColumn(cursor, index).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+}
+
+/** The text two [MediaLibrary.changeStamp] readings compare as equal exactly when nothing moved. */
+internal object VideoStamp {
+    fun of(version: String?, generations: List<Long?>): String =
+        "$version|${generations.size}|${generations.sumOf { it ?: 0L }}"
 }

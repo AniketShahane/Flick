@@ -198,9 +198,18 @@ TV → phone:
 - The phone also pushes on its own whenever the library, a resume point, a watched mark, a
   blocked mark, a probed HDR value or TMDB art changes, debounced by 2 s. **While a cast is
   live it neither rebuilds nor pushes** (the progress store writes every few seconds during a
-  film); it remembers that something changed and pushes once after the cast ends. A change that
+  film); it remembers that something changed and pushes after the cast ends. A change that
   arrives while a push is being built or sent is not lost: the phone checks again after each
   delivery.
+- A push someone at the TV is waiting on is **hurried**: it settles for 250 ms instead of 2 s,
+  and the next push after it does too, so a write that lands just after the first still goes at
+  once (two pushes, within 8 s of the hurry). Hurried are the push after a cast ends (the TV is
+  back on its library, still drawn from before the film; 250 ms lets the cast's last checkpoint
+  and watched mark land first), the push a TV `refresh` (§6.5) makes, and the push a re-read
+  started by the TV's library screen makes (§6.5). A hurry cuts short a 2 s batch still waiting,
+  never a push already being built. When a cast ends with the library socket open, the phone
+  also takes a 10 s partial wake lock (§8): a sleeping phone stops the clock that times the
+  settle, so without it the push waited on whatever woke the phone next.
 - The phone packs items greedily into `catPart` frames that serialize to ≤ 16 KiB. Parts are
   sent in index order. The TV assembles into a staging list and swaps it in atomically only on
   a `catEnd` whose `rev` and part count match `catBegin`. A new `catBegin` discards staging.
@@ -305,6 +314,17 @@ appears and then only on a remote key press while one is showing, at most once p
 never sent on a timer: a library left open on an idle TV must not hold the phone's foreground
 service open for ever.
 
+Nothing on the phone watches MediaStore, so a video added or removed on the phone since its last
+library read would otherwise reach the TV only when Flick is next opened on the phone. On
+`browsing`, and after its first catalog answer on each socket, the phone compares a stamp of the
+video collection (MediaStore's version, how many videos the grant shows, and the sum of their
+`GENERATION_MODIFIED` values, so an add, a delete or any change to a row moves it) with the stamp
+of the rows its last complete read walked. Only when they differ does it read the library again,
+without the phone's loading note and never over a read already running, and the push that read
+makes is hurried (§5.2). At most one finished look per 30 s, none while a cast is live, each
+under the 10 s partial wake lock (§8), since `browsing` takes none of its own. Android 11 and
+later only. No frame changes.
+
 ### 6.6 Casting
 
 ```json
@@ -363,7 +383,9 @@ stops while it is in a pocket — the moment the library is most needed.
   nothing) takes a partial wake lock for **10 s**, asked for again at most every 2 s while
   requests keep coming: a packet wakes a sleeping phone only long enough to be received, and
   without the lock the answer (a thumbnail being encoded, a `play` starting its cast) can sit
-  half-built until something else wakes the phone. Nothing is held between requests. It ends
+  half-built until something else wakes the phone. The same 10 s lock is taken when a cast ends
+  with the library socket open, and for an admitted MediaStore look (§6.5), so the hurried push
+  behind either (§5.2) is not left waiting either. Nothing is held between requests. It ends
   30 minutes after the last of: the cast
   ending, the app leaving the foreground, a `browsing` or any request frame from the TV. It
   also ends when control v2 is lost and not regained within 2 minutes, on Stop, or at once when
