@@ -122,3 +122,10 @@ jobs:
       - name: Emulator log, if it failed
         if: failure()
         run: tail -n 60 emulator.log || true
+
+  # A real cast between a phone emulator and a TV emulator on the release builds: pair, play,
+  # seek, skip, subtitles, audio track, stop and resume. A job of this workflow, so a commit
+  # that breaks a cast is never published.
+  cast:
+    name: Cast check
+    uses: ./.github/workflows/cast-check.yml
