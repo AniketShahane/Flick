@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Package visibility: without these the launch intents of the two apps under test
+         resolve to nothing on API 30+. -->
+    <queries>
+        <package android:name="com.flick.sender" />
+        <package android:name="com.flick.receiver" />
+    </queries>
+</manifest>
