@@ -1,15 +1,11 @@
 package com.flick.receiver
 
-import android.content.ComponentCallbacks
 import android.content.Context
 import android.content.Intent
-import android.content.res.Configuration
-import android.graphics.Color as AndroidColor
 import android.graphics.Matrix
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
-import android.util.TypedValue
 import android.view.KeyEvent as AndroidKeyEvent
 import android.view.LayoutInflater
 import android.view.SurfaceHolder
@@ -70,14 +66,12 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.core.content.res.ResourcesCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.common.Player
 import androidx.media3.ui.AspectRatioFrameLayout
-import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import androidx.tv.material3.Text
 import com.flick.receiver.library.CreditsLeadPrefs
@@ -122,18 +116,17 @@ import com.flick.receiver.player.PlaybackPhase
 import com.flick.receiver.player.PictureColour
 import com.flick.receiver.player.PlayerController
 import com.flick.receiver.player.SILENT_AUDIO_NOTICE_MS
-import com.flick.receiver.player.SUBTITLE_GLYPH_BACKGROUND_ALPHA
-import com.flick.receiver.player.SUBTITLE_WINDOW_ALPHA
 import com.flick.receiver.player.SilentAudioNoticePhase
+import com.flick.receiver.player.SubtitleSizePreference
 import com.flick.receiver.player.SubtitleTrackInfo
 import com.flick.receiver.player.SurfaceTurn
 import com.flick.receiver.player.ThroughputHistory
 import com.flick.receiver.player.ThroughputSnapshot
 import com.flick.receiver.player.TurnNote
 import com.flick.receiver.player.bandNoticePhase
+import com.flick.receiver.player.configureSubtitles
 import com.flick.receiver.player.orientationHintPhase
 import com.flick.receiver.player.pendingBandNotice
-import com.flick.receiver.player.reducedSubtitleTextSizeSp
 import com.flick.receiver.player.silentAudioNoticePhase
 import com.flick.receiver.player.surfaceTurnTransform
 import com.flick.receiver.session.MediaStage
@@ -2421,26 +2414,6 @@ private object SurfaceLog : SurfaceHolder.Callback, View.OnAttachStateChangeList
     }
 }
 
-/**
- * The Small/Medium/Large caption choice, shared between Compose state and the
- * detached [PlayerView], which lives outside composition. [scale] MULTIPLIES the
- * viewport-relative size the receiver already computes, so the platform caption
- * manager and the layout listeners keep governing the baseline.
- */
-private class SubtitleSizePreference {
-    var scale: Float = SubtitleSize.Medium.scale
-        private set
-
-    /** Non-null only while a subtitle view is attached, so no view is retained. */
-    var reapply: (() -> Unit)? = null
-
-    fun update(newScale: Float) {
-        if (newScale == scale) return
-        scale = newScale
-        reapply?.invoke()
-    }
-}
-
 @Composable
 private fun PlayerSurface(
     controller: PlayerController,
@@ -2480,14 +2453,15 @@ private fun PlayerSurface(
                     // 1000 ms timeout at the film's second videoSize, freezing the
                     // window through the handshake's reveal.
                     setEnableComposeSurfaceSyncWorkaround(false)
-                    // FILL is what keeps a turn off the captions. `exo_subtitles`
-                    // is a child of the same `exo_content_frame` as the video
-                    // surface, so sizing that frame to the turned picture's aspect
-                    // — media3's own long-deleted approach — would squeeze the
-                    // captions into a portrait column beside it. Under FILL the
-                    // frame is full-bleed, `PlayerView`'s own aspect-ratio updates
-                    // are ignored rather than fought over, and the whole fit lives
-                    // in the matrix instead; see [surfaceTurnTransform].
+                    // FILL is what keeps a turn off the captions. The cue box of
+                    // `exo_subtitles` follows the same `exo_content_frame` as the
+                    // video surface (see [configureSubtitles]), so sizing that frame
+                    // to the turned picture's aspect — media3's own long-deleted
+                    // approach — would squeeze the captions into a portrait column
+                    // beside it. Under FILL the frame is full-bleed, `PlayerView`'s
+                    // own aspect-ratio updates are ignored rather than fought over,
+                    // and the whole fit lives in the matrix instead; see
+                    // [surfaceTurnTransform].
                     resizeMode = if (turn.onTexture) {
                         AspectRatioFrameLayout.RESIZE_MODE_FILL
                     } else {
@@ -2621,97 +2595,6 @@ private class TurnedVideoSurface {
         // and a turn changed on a paused film has no layout pass behind it.
         texture.invalidate()
     }
-}
-
-private fun PlayerView.configureSubtitles(
-    captions: CaptioningManager?,
-    sizePreference: SubtitleSizePreference,
-) {
-    val subtitles = subtitleView ?: return
-    // Text cues use one Media3 cue window as the translucent plate. A partially
-    // transparent BACKGROUND_COLOR is painted per glyph/run and overlaps into a
-    // harsh near-opaque block. Bitmap subtitles (PGS/VobSub/etc.) have styling
-    // baked into their pixels and remain unchanged as the safe fallback.
-    subtitles.setApplyEmbeddedStyles(false)
-    subtitles.setApplyEmbeddedFontSizes(false)
-    // Embedded styles are off, so a null typeface here would leave cues on the
-    // platform default — Roboto Regular (400), under the module's ten-foot weight
-    // floor and a different family from every other glyph on screen. Media3 takes
-    // an android.graphics.Typeface, not a Compose FontFamily, so the bundled face
-    // is loaded from res/font directly.
-    subtitles.setStyle(
-        CaptionStyleCompat(
-            AndroidColor.WHITE,
-            AndroidColor.argb(SUBTITLE_GLYPH_BACKGROUND_ALPHA, 0, 0, 0),
-            AndroidColor.argb(SUBTITLE_WINDOW_ALPHA, 0, 0, 0),
-            CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
-            AndroidColor.BLACK,
-            ResourcesCompat.getFont(context, R.font.geist_semibold),
-        ),
-    )
-
-    fun applyTextSize(captionScale: Float = if (captions?.isEnabled == true) captions.fontScale else 1f) {
-        // The user's size choice multiplies the computed baseline; it never
-        // replaces it, so the caption-manager scale keeps its authority.
-        val baselineSp = reducedSubtitleTextSizeSp(
-            viewHeightPx = subtitles.height,
-            scaledDensity = TypedValue.applyDimension(
-                TypedValue.COMPLEX_UNIT_SP,
-                1f,
-                subtitles.resources.displayMetrics,
-            ),
-            captionFontScale = captionScale,
-            defaultTextSizeFraction = androidx.media3.ui.SubtitleView.DEFAULT_TEXT_SIZE_FRACTION,
-        )
-        subtitles.setFixedTextSize(
-            TypedValue.COMPLEX_UNIT_SP,
-            (baselineSp * sizePreference.scale).coerceAtLeast(1f),
-        )
-    }
-
-    val captionListener = object : CaptioningManager.CaptioningChangeListener() {
-        override fun onFontScaleChanged(fontScale: Float) {
-            applyTextSize(if (captions?.isEnabled == true) fontScale else 1f)
-        }
-        override fun onEnabledChanged(enabled: Boolean) = applyTextSize()
-    }
-    val layoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> applyTextSize() }
-    val configurationListener = object : ComponentCallbacks {
-        override fun onConfigurationChanged(newConfig: Configuration) = applyTextSize()
-        @Suppress("OVERRIDE_DEPRECATION")
-        override fun onLowMemory() = Unit
-    }
-    var listening = false
-    fun startListening() {
-        if (listening) return
-        captions?.addCaptioningChangeListener(captionListener)
-        subtitles.addOnLayoutChangeListener(layoutListener)
-        subtitles.context.registerComponentCallbacks(configurationListener)
-        // Bound to the same attach window as the platform listeners, so a
-        // detached view is never re-measured and never retained.
-        sizePreference.reapply = { applyTextSize() }
-        listening = true
-        applyTextSize()
-    }
-    fun stopListening() {
-        if (!listening) return
-        captions?.removeCaptioningChangeListener(captionListener)
-        subtitles.removeOnLayoutChangeListener(layoutListener)
-        subtitles.context.unregisterComponentCallbacks(configurationListener)
-        sizePreference.reapply = null
-        listening = false
-    }
-    subtitles.addOnAttachStateChangeListener(
-        object : View.OnAttachStateChangeListener {
-            override fun onViewAttachedToWindow(view: View) {
-                startListening()
-                applyTextSize()
-            }
-
-            override fun onViewDetachedFromWindow(view: View) = stopListening()
-        },
-    )
-    if (subtitles.isAttachedToWindow) startListening()
 }
 
 private fun AndroidKeyEvent.toTvRemoteButton(): TvRemoteButton = when (keyCode) {

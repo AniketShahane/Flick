@@ -86,9 +86,10 @@ data class SurfaceTurnTransform(
  * centre and post-scaled the rotated rect back onto the view rect, which is only
  * correct if the view has ALREADY been sized to the turned aspect — so it was
  * paired with `PlayerView` swapping its content frame's aspect ratio. That pairing
- * is not available here, and not because of an API: `PlayerView`'s
- * `SubtitleView` is a child of the same `exo_content_frame`, so sizing that frame
- * to a portrait aspect would squeeze the captions into a portrait column too, and
+ * is not available here, and not because of an API: the cue box of `PlayerView`'s
+ * `SubtitleView` follows the same `exo_content_frame` (its output's padding is kept on
+ * that frame, see [configureSubtitles]), so sizing that frame to a portrait aspect
+ * would squeeze the captions into a portrait column too, and
  * the one thing a turn must never move is the subtitles.
  *
  * So the turned player is `RESIZE_MODE_FILL` instead — content frame, texture and
