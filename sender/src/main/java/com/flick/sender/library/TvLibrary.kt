@@ -11,6 +11,7 @@ import com.flick.sender.currentProcessImportance
 import com.flick.sender.foregroundStartAllowed
 import com.flick.sender.media.FilmPosterPolicy
 import com.flick.sender.media.MediaAccess
+import com.flick.sender.media.MediaLibrary
 import com.flick.sender.media.MediaProbe
 import com.flick.sender.media.PlaybackMediaFingerprint
 import com.flick.sender.media.PlaybackProgressState
@@ -86,6 +87,9 @@ internal interface LibraryPhone {
     /** Exactly what a tap runs: the resume path, or Start over. */
     fun play(item: MediaItem, fromStart: Boolean)
     fun refreshLibrary()
+
+    /** A re-read with no loading note, unless one is already running; false when none started. */
+    fun rereadLibraryQuietly(): Boolean
 
     /** The label of the subtitle a cast of [item] would attach now, or null. */
     fun subtitleLabel(item: MediaItem): String?
@@ -206,7 +210,19 @@ internal class TvLibrary(
     private val names = CatalogNameFacts.Cache()
     private var built: Built? = null
     private val freshness = CatalogFreshness()
-    private var pushJob: Job? = null
+
+    /**
+     * The debounced push. Nothing is rebuilt while a cast is live: the progress store writes
+     * every few seconds during a film, and [onCastCleanup] or [onCastQueueCleared] asks again
+     * once it ends. Asked again after every delivery too, so a change that lands mid-build is
+     * never lost.
+     */
+    private val pushes = CatalogPushTimer(
+        scope = scope,
+        nowMs = ::now,
+        due = { freshness.dirty && link.isOpen && catalogAsked && !phone.castLive() },
+        push = ::pushCatalog,
+    )
 
     // What the TV is known to hold, for patches; kept across reconnects to the same TV
     // because the TV keeps its catalog in memory across them too.
@@ -221,6 +237,10 @@ internal class TvLibrary(
     private val detailGate = RequestGate(ANSWERS_IN_FLIGHT, ANSWERS_PER_WINDOW, ANSWER_WINDOW_MS)
     private val seasonGate = RequestGate(ANSWERS_IN_FLIGHT, ANSWERS_PER_WINDOW, ANSWER_WINDOW_MS)
     private var prefetchJob: Job? = null
+    private var videoLook: Job? = null
+
+    // When the last look at MediaStore finished; a look cut off with its socket does not count.
+    private var videoLookedAtMs: Long? = null
 
     // Detail and season lookups for the current socket, cancelled with it so a closed socket's
     // lookups give up their slots to the next socket's asks.
@@ -450,10 +470,11 @@ internal class TvLibrary(
         generation++
         catalogAsked = false
         playOutstanding = false
-        pushJob?.cancel()
-        pushJob = null
+        pushes.cancel()
         answers.cancel()
         answers = SupervisorJob(scope.coroutineContext[Job])
+        videoLook?.cancel()
+        videoLook = null
         stopPrefetch()
     }
 
@@ -461,34 +482,50 @@ internal class TvLibrary(
 
     private fun markDirty() {
         freshness.changed()
-        schedulePush()
+        pushes.schedule()
+    }
+
+    /** One push for [pushes]; true when its socket is still the current one. */
+    private suspend fun pushCatalog(): Boolean {
+        val socket = generation
+        catalogLock.withLock {
+            if (socket != generation || phone.castLive()) return@withLock
+            val current = currentCatalog() ?: return@withLock
+            if (socket != generation) return@withLock
+            deliver(CatalogDelivery.push(current.catalog, held), current)
+        }
+        return socket == generation
     }
 
     /**
-     * The debounced push. Nothing is rebuilt while a cast is live: the progress store writes
-     * every few seconds during a film, and [onCastCleanup] or [onCastQueueCleared] asks again
-     * once it ends. Asked again after every delivery too, so a change that lands mid-build is
-     * never lost.
+     * The TV's library is in use. Nothing on this phone watches MediaStore, so a video added or
+     * removed since the last read would otherwise reach the TV only when Flick is next opened
+     * here. MediaStore's change stamp says whether anything moved; only then is the library
+     * read again, quietly, and the push it makes hurried.
      */
-    private fun schedulePush() {
-        if (!freshness.dirty || !link.isOpen || !catalogAsked || phone.castLive()) return
-        if (pushJob?.isActive == true) return
+    private fun lookForNewVideos() {
+        if (!link.isOpen || phone.castLive() || videoLook?.isActive == true) return
+        val last = videoLookedAtMs
+        if (last != null && now() - last < VIDEO_LOOK_INTERVAL_MS) return
+        // `browsing` keeps nothing awake by itself, and a sleeping phone would leave this half done.
+        TvReadyService.holdBriefWake(context)
         val socket = generation
-        pushJob = scope.launch {
-            delay(PUSH_DEBOUNCE_MS)
-            catalogLock.withLock {
-                if (socket != generation || phone.castLive()) return@withLock
-                val current = currentCatalog() ?: return@withLock
-                if (socket != generation) return@withLock
-                deliver(CatalogDelivery.push(current.catalog, held), current)
+        videoLook = scope.launch {
+            val moved = withContext(Dispatchers.IO) {
+                val stamp = MediaLibrary.changeStamp(context)
+                stamp != null && stamp != MediaLibrary.readStamp
             }
-            if (pushJob === coroutineContext[Job]) pushJob = null
-            if (socket == generation) schedulePush()
+            videoLookedAtMs = now()
+            if (!moved || socket != generation || phone.castLive()) return@launch
+            // Before the read starts, so the push its result makes is already a hurried one.
+            pushes.hurry()
+            if (phone.rereadLibraryQuietly()) FlickLog.i("library", "reread reason=media_changed")
         }
     }
 
     private fun onCatWant(have: String?) {
         val socket = generation
+        val first = !catalogAsked
         scope.launch {
             catalogLock.withLock {
                 val current = currentCatalog() ?: return@withLock
@@ -496,7 +533,11 @@ internal class TvLibrary(
                 catalogAsked = true
                 deliver(CatalogDelivery.answer(have, current.catalog, held), current)
             }
-            if (socket == generation) schedulePush()
+            if (socket != generation) return@launch
+            pushes.schedule()
+            // A new socket is often the TV's library just opened: it gets what this phone
+            // has at once, and anything added since the last read right after.
+            if (first) lookForNewVideos()
         }
     }
 
@@ -599,8 +640,11 @@ internal class TvLibrary(
             is TvFrame.DetailWant -> onDetail(frame.id)
             is TvFrame.SeasonWant -> onSeason(frame.showKey, frame.season)
             is TvFrame.ThumbWant -> onThumb(frame.id)
-            TvFrame.Refresh -> if (refreshGate.tryPass(now())) phone.refreshLibrary()
-            TvFrame.Browsing -> Unit
+            TvFrame.Refresh -> if (refreshGate.tryPass(now())) {
+                pushes.hurry()
+                phone.refreshLibrary()
+            }
+            TvFrame.Browsing -> lookForNewVideos()
             else -> Unit
         }
     }
@@ -795,9 +839,15 @@ internal class TvLibrary(
     fun onCastCleanup(castId: String) {
         watchedRecorder.finish(castId)?.let(watchedStore::mark)
         casting.ended(castId)
+        // The TV is showing its library now, still drawn from before the film. Held before the
+        // cast's own foreground service lets the processor go.
+        if (link.isOpen) {
+            pushes.hurry()
+            TvReadyService.holdBriefWake(context)
+        }
         scope.launch(Dispatchers.Main) {
             openReadyWindow(justLeftForeground = false)
-            schedulePush()
+            pushes.schedule()
         }
     }
 
@@ -810,7 +860,7 @@ internal class TvLibrary(
         scope.launch(Dispatchers.Main) {
             // A cast that never started has no cleanup to open the window behind it.
             openReadyWindow(justLeftForeground = false)
-            schedulePush()
+            pushes.schedule()
         }
     }
 
@@ -1301,7 +1351,6 @@ internal class TvLibrary(
     private fun now(): Long = SystemClock.elapsedRealtime()
 
     private companion object {
-        const val PUSH_DEBOUNCE_MS = 2_000L
         const val READABLE_CHECK_MS = 1_500L
         const val THUMBS_IN_FLIGHT = 6
         const val THUMBS_PER_WINDOW = 60
@@ -1313,5 +1362,8 @@ internal class TvLibrary(
         const val ANSWERS_PER_WINDOW = 20
         const val ANSWER_WINDOW_MS = 10_000L
         const val DIAL_FAILURES_JOURNALED = 3
+
+        /** `browsing` comes at most once a minute; this holds a TV that sends it faster. */
+        const val VIDEO_LOOK_INTERVAL_MS = 30_000L
     }
 }

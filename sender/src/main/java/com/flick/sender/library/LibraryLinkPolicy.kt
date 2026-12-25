@@ -164,7 +164,10 @@ internal object ServeWakePolicy {
     /** Asked for again at most this often, so every request still gets most of the hold. */
     const val REARM_MS = 2_000L
 
-    /** `browsing` and unknown frames ask for nothing, so they keep nothing awake. */
+    /**
+     * `browsing` and unknown frames ask for nothing, so they keep nothing awake here. A
+     * `browsing` that starts a look at MediaStore takes the hold itself, in [TvLibrary].
+     */
     fun wanted(frame: TvFrame): Boolean = when (frame) {
         is TvFrame.CatWant, is TvFrame.Play, is TvFrame.DetailWant, is TvFrame.SeasonWant,
         is TvFrame.ThumbWant, TvFrame.Refresh -> true

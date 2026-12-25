@@ -1824,7 +1824,14 @@ contract is [library-channel.md](design/library-channel.md); this section says w
   a rewatch keeps the mark), and the catalog
   carries when it was watched (`watchedAt`) and when its checkpoint was written (`playedAt`),
   both optional v1 fields (contract §5.1, §9). While a
-  cast is live it does not rebuild or push; one push follows the cast's end.
+  cast is live it does not rebuild or push; a push follows the cast's end. `CatalogPushTimer`
+  times pushes: ordinary changes batch for 2 s, while the push after a cast ends, after the TV's
+  refresh, or after a re-read the TV's library screen started settles for only 250 ms (`PushPace`,
+  contract §5.2), with a 10 s wake lock behind it so a phone asleep in a pocket cannot stretch
+  the settle. Nothing on the phone watches MediaStore: on `browsing` and on each socket's first
+  `catWant`, at most every 30 s, the phone compares `MediaLibrary.changeStamp` with the stamp its
+  last complete read began at and re-reads quietly (no loading note) only when they differ, so a
+  video added to the phone reaches the TV without opening Flick on the phone (contract §6.5).
 - **The ready window.** Android 14+ freezes a cached app ~10 s after it is cached and kills its
   sockets, which would drop the library the moment a film ends with the phone in a pocket.
   `TvReadyService` is a `connectedDevice` foreground service with a quiet "Ready for <TV>"
