@@ -17,6 +17,7 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.OutgoingContent
 import io.ktor.server.application.Application
 import io.ktor.server.application.ApplicationCall
+import io.ktor.server.application.serverConfig
 import io.ktor.server.cio.CIO
 import io.ktor.server.engine.EmbeddedServer
 import io.ktor.server.engine.applicationEnvironment
@@ -32,6 +33,7 @@ import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
 import io.ktor.utils.io.ByteWriteChannel
 import io.ktor.utils.io.writeFully
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.job
@@ -40,6 +42,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
 import java.io.FileNotFoundException
 import java.io.IOException
+import java.net.BindException
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.security.MessageDigest
@@ -173,25 +176,7 @@ class MediaHttpServer(context: Context, private val onlineSubtitles: OnlineSubti
     }
 
     private fun startEngine(bindHost: String): EmbeddedServer<*, *> {
-        val engine = embeddedServer(
-            CIO,
-            environment = applicationEnvironment { },
-            configure = {
-                connector {
-                    host = bindHost
-                    port = SERVER_PORT
-                }
-                // Reap idle sockets so a client that opens a connection and
-                // then stalls can't hold an engine slot indefinitely.
-                connectionIdleTimeoutSeconds = IDLE_TIMEOUT_SECONDS
-                // Defaults to false in Ktor: a same-port rebind (relisten, or a
-                // re-cast right after one) would throw EADDRINUSE while a connection this
-                // engine closed still lingers in TIME_WAIT.
-                reuseAddress = true
-            },
-        ) {
-            configureRouting()
-        }
+        val engine = mediaEngine(bindHost, SERVER_PORT, IDLE_TIMEOUT_SECONDS) { configureRouting() }
         engine.start(false)
         return engine
     }
@@ -800,6 +785,50 @@ internal object SubtitlePolicy {
             "ass", "ssa" -> SSA
             else -> PLAIN
         }
+    }
+}
+
+/** The phone's Ktor engine as [MediaHttpServer] runs it, not started. */
+internal fun mediaEngine(
+    bindHost: String,
+    bindPort: Int,
+    idleTimeoutSeconds: Int,
+    module: Application.() -> Unit,
+): EmbeddedServer<*, *> = embeddedServer(
+    CIO,
+    rootConfig = serverConfig(applicationEnvironment { }) {
+        parentCoroutineContext = FailedBindHandler
+        this.module { module() }
+    },
+    configure = {
+        connector {
+            host = bindHost
+            port = bindPort
+        }
+        // Reap idle sockets so a client that opens a connection and
+        // then stalls can't hold an engine slot indefinitely.
+        connectionIdleTimeoutSeconds = idleTimeoutSeconds
+        // Defaults to false in Ktor: a same-port rebind (relisten, or a
+        // re-cast right after one) would throw EADDRINUSE while a connection this
+        // engine closed still lingers in TIME_WAIT.
+        reuseAddress = true
+    },
+)
+
+/**
+ * CIO listens from a root coroutine that rethrows a failed bind after start has already thrown
+ * it to the caller. Unhandled, that second copy reaches the thread's uncaught handler and ends
+ * the app, so a port another app holds or an address that went away mid-relisten crashed the
+ * phone, mid-cast for a relisten, instead of failing that one start. Anything else still goes to
+ * the thread's handler.
+ */
+private val FailedBindHandler = CoroutineExceptionHandler { _, error ->
+    if (error is BindException) {
+        // Off a device android.util.Log throws, and a handler that throws crashes after all.
+        runCatching { FlickLog.w("bind", "media listener ended after a failed bind: ${error.message}") }
+    } else {
+        val thread = Thread.currentThread()
+        thread.uncaughtExceptionHandler.uncaughtException(thread, error)
     }
 }
 

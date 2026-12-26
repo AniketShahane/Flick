@@ -3,6 +3,7 @@ package com.flick.receiver.net
 import com.flick.receiver.util.FlickLog
 import io.ktor.server.application.Application
 import io.ktor.server.application.install
+import io.ktor.server.application.serverConfig
 import io.ktor.server.cio.CIO
 import io.ktor.server.cio.CIOApplicationEngine
 import io.ktor.server.engine.EmbeddedServer
@@ -15,8 +16,10 @@ import io.ktor.server.websocket.WebSockets
 import io.ktor.server.websocket.webSocket
 import io.ktor.websocket.FrameTooBigException
 import io.ktor.websocket.ProtocolViolationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.job
 import kotlinx.coroutines.withTimeoutOrNull
+import java.net.BindException
 
 /**
  * The one Ktor engine the TV runs, `/control` and `/library` both, built in one place so the
@@ -32,9 +35,19 @@ internal fun controlEngine(
     val connector = EngineConnectorBuilder()
     connector.host = host
     connector.port = port
+    val config = serverConfig(applicationEnvironment { }) {
+        parentCoroutineContext = FailedBindHandler
+        this.module {
+            install(WebSockets) {
+                maxFrameSize = CONTROL_MAX_FRAME_BYTES.toLong()
+                boundFrameQueues()
+            }
+            module()
+        }
+    }
     return embeddedServer(
         CIO,
-        environment = applicationEnvironment { },
+        rootConfig = config,
         configure = {
             connectors.add(connector)
             // Off by default, and a same-port rebind then throws EADDRINUSE while a prior
@@ -46,12 +59,23 @@ internal fun controlEngine(
             shutdownGracePeriod = ENGINE_STOP_GRACE_MS
             shutdownTimeout = ENGINE_STOP_TIMEOUT_MS
         },
-    ) {
-        install(WebSockets) {
-            maxFrameSize = CONTROL_MAX_FRAME_BYTES.toLong()
-            boundFrameQueues()
-        }
-        module()
+    )
+}
+
+/**
+ * CIO listens from a root coroutine that rethrows a failed bind after startSuspend has already
+ * thrown it to the caller. Unhandled, that second copy reaches the thread's uncaught handler and
+ * ends the app before ControlServer can try the next port, so a port another socket holds (47654
+ * is inside Linux's ephemeral range) or an address that went away mid-relisten crashed the TV.
+ * Anything else still goes to the thread's handler.
+ */
+private val FailedBindHandler = CoroutineExceptionHandler { _, error ->
+    if (error is BindException) {
+        // Off a device android.util.Log throws, and a handler that throws crashes after all.
+        runCatching { FlickLog.w("bind", "listener ended after a failed bind: ${error.message}") }
+    } else {
+        val thread = Thread.currentThread()
+        thread.uncaughtExceptionHandler.uncaughtException(thread, error)
     }
 }
 
