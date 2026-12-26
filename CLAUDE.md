@@ -33,8 +33,9 @@ JAVA_HOME=/opt/homebrew/opt/openjdk@21 ./gradlew :sender:assembleDebug :receiver
   itself compiles: `androidx.benchmark:benchmark-macro-junit4` and its `benchmark-macro` /
   `benchmark-common` / `benchmark-traceprocessor` siblings at `1.5.0-alpha07`,
   `androidx.test.uiautomator:uiautomator:2.4.0`, `androidx.test:rules:1.5.0`, and
-  `com.squareup.wire:wire-runtime:6.4.0` (Maven Central). Once fetched, `--offline` works
-  again.
+  `com.squareup.wire:wire-runtime:6.4.0` (Maven Central). Only when `:e2e` compiles:
+  `androidx.test:runner:1.6.2` and `androidx.test.ext:junit:1.2.1`. Once fetched, `--offline`
+  works again.
 
 ### Build types
 
@@ -111,5 +112,15 @@ committed.
   text file with the phone's and every paired TV's logs (`docs/design/logs-channel.md`). When
   the owner shares one, read it from where he put it (Drive or an upload). Bundles are private:
   never commit them or paste unmasked excerpts into issues or PRs.
+- Releases also wait for the **cast check** (`.github/workflows/cast-check.yml`, a job of Build):
+  a phone emulator and a TV emulator on one shared virtual Wi-Fi cast the release builds end to
+  end (pair, play, seek, skip, subtitles, audio track, stop, resume). The `:e2e` UiAutomator
+  phases find the phone's and TV's controls by their visible and accessibility text, copied from
+  `strings.xml` with the resource named beside each, so a PR that changes one of those strings or
+  labels updates `e2e/` too. `scripts/cast-check.py` checks every step on the TV itself. The
+  "TV" is a phone image in a TV shape (no leanback, touch mode, the emulator's goldfish H.264
+  decoder), so it proves the cast flow, not the real TV's decoders. Its player also stalls about
+  once a second on the shared runner, which the checks allow for, so a rebuffer count alone never
+  fails a run. A red cast check is diagnosed from its log, never re-run blindly.
 - Verified TV hardware: Google TV Streamer (Wi-Fi 5, MediaTek) — decoders `c2.mtk.avc.decoder`,
   `c2.mtk.dvhe.sth.decoder`. Prefer DV Profile 8.1 in MP4; 2.4 GHz cannot sustain 4K VBR peaks.

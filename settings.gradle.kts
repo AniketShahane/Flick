@@ -29,3 +29,6 @@ include(":receiver")
 // two apps need one producer each. Neither is reachable from `assemble*`.
 include(":baselineprofile:sender")
 include(":baselineprofile:receiver")
+
+// Black-box release-gate journeys over the installed release builds of both apps.
+include(":e2e")

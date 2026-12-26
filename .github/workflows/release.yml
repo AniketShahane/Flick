@@ -32,6 +32,7 @@ jobs:
     environment: release
     permissions:
       contents: write
+      actions: read
     env:
       HEAD_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
     steps:
@@ -45,6 +46,19 @@ jobs:
             echo "enabled=false" >> "$GITHUB_OUTPUT"
           else
             echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # A manual run is held to the automatic one's bar: a successful Build of this very commit,
+      # its cast check included.
+      - name: Check that Build passed for this commit
+        if: steps.gate.outputs.enabled == 'true' && github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs?head_sha=$HEAD_SHA&event=push&status=success&per_page=1" --jq '.total_count')
+          if [ "${passed:-0}" -lt 1 ]; then
+            echo "::error title=Build has not passed::No successful Build of $HEAD_SHA on main, so nothing is published."
+            exit 1
           fi
 
       # Build numbers are the commit count (root build.gradle.kts), so a shallow clone would
