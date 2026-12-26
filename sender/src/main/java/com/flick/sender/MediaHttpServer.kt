@@ -34,6 +34,7 @@ import io.ktor.server.routing.routing
 import io.ktor.utils.io.ByteWriteChannel
 import io.ktor.utils.io.writeFully
 import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.job
@@ -177,7 +178,13 @@ class MediaHttpServer(context: Context, private val onlineSubtitles: OnlineSubti
 
     private fun startEngine(bindHost: String): EmbeddedServer<*, *> {
         val engine = mediaEngine(bindHost, SERVER_PORT, IDLE_TIMEOUT_SECONDS) { configureRouting() }
-        engine.start(false)
+        try {
+            engine.start(false)
+        } catch (failure: Throwable) {
+            // A failed start still holds Ktor's JVM shutdown hook until it is stopped.
+            stopEngine(engine)
+            throw failure
+        }
         return engine
     }
 
@@ -797,7 +804,7 @@ internal fun mediaEngine(
 ): EmbeddedServer<*, *> = embeddedServer(
     CIO,
     rootConfig = serverConfig(applicationEnvironment { }) {
-        parentCoroutineContext = FailedBindHandler
+        parentCoroutineContext = EngineFailureHandler
         this.module { module() }
     },
     configure = {
@@ -816,19 +823,22 @@ internal fun mediaEngine(
 )
 
 /**
- * CIO listens from a root coroutine that rethrows a failed bind after start has already thrown
- * it to the caller. Unhandled, that second copy reaches the thread's uncaught handler and ends
- * the app, so a port another app holds or an address that went away mid-relisten crashed the
- * phone, mid-cast for a relisten, instead of failing that one start. Anything else still goes to
- * the thread's handler.
+ * Stands in for Ktor's own handler, which CIO gives every connection when the engine's context
+ * has none, and like it drops cancellations and I/O errors and logs the rest, so a failure inside
+ * one request never ends the app. It also covers the listener's root coroutine, which has no
+ * handler of its own and rethrows a failed bind after start has already thrown it to the caller:
+ * unhandled, that second copy reached the thread's uncaught handler and ended the app, mid-cast
+ * for a relisten, when another app held the port or the address had just gone away.
  */
-private val FailedBindHandler = CoroutineExceptionHandler { _, error ->
-    if (error is BindException) {
-        // Off a device android.util.Log throws, and a handler that throws crashes after all.
-        runCatching { FlickLog.w("bind", "media listener ended after a failed bind: ${error.message}") }
-    } else {
-        val thread = Thread.currentThread()
-        thread.uncaughtExceptionHandler.uncaughtException(thread, error)
+private val EngineFailureHandler = CoroutineExceptionHandler { context, error ->
+    // Off a device android.util.Log throws, and a handler that throws crashes after all.
+    runCatching {
+        when (error) {
+            is CancellationException -> Unit
+            is BindException -> FlickLog.w("bind", "media listener ended after a failed bind: ${error.message}")
+            is IOException -> Unit
+            else -> FlickLog.e("http", "unhandled in ${context[CoroutineName]?.name ?: "engine"}", error)
+        }
     }
 }
 

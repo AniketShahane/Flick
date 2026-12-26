@@ -16,9 +16,12 @@ import io.ktor.server.websocket.WebSockets
 import io.ktor.server.websocket.webSocket
 import io.ktor.websocket.FrameTooBigException
 import io.ktor.websocket.ProtocolViolationException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.job
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.IOException
 import java.net.BindException
 
 /**
@@ -36,7 +39,7 @@ internal fun controlEngine(
     connector.host = host
     connector.port = port
     val config = serverConfig(applicationEnvironment { }) {
-        parentCoroutineContext = FailedBindHandler
+        parentCoroutineContext = EngineFailureHandler
         this.module {
             install(WebSockets) {
                 maxFrameSize = CONTROL_MAX_FRAME_BYTES.toLong()
@@ -63,19 +66,22 @@ internal fun controlEngine(
 }
 
 /**
- * CIO listens from a root coroutine that rethrows a failed bind after startSuspend has already
- * thrown it to the caller. Unhandled, that second copy reaches the thread's uncaught handler and
- * ends the app before ControlServer can try the next port, so a port another socket holds (47654
- * is inside Linux's ephemeral range) or an address that went away mid-relisten crashed the TV.
- * Anything else still goes to the thread's handler.
+ * Stands in for Ktor's own handler, which CIO gives every connection when the engine's context
+ * has none, and like it drops cancellations and I/O errors and logs the rest, so a failure inside
+ * one socket never ends the app. It also covers the listener's root coroutine, which has no
+ * handler of its own and rethrows a failed bind after startSuspend has already thrown it to the
+ * caller: unhandled, that second copy reached the thread's uncaught handler and ended the app
+ * before ControlServer could try the next port (47654 is inside Linux's ephemeral range).
  */
-private val FailedBindHandler = CoroutineExceptionHandler { _, error ->
-    if (error is BindException) {
-        // Off a device android.util.Log throws, and a handler that throws crashes after all.
-        runCatching { FlickLog.w("bind", "listener ended after a failed bind: ${error.message}") }
-    } else {
-        val thread = Thread.currentThread()
-        thread.uncaughtExceptionHandler.uncaughtException(thread, error)
+private val EngineFailureHandler = CoroutineExceptionHandler { context, error ->
+    // Off a device android.util.Log throws, and a handler that throws crashes after all.
+    runCatching {
+        when (error) {
+            is CancellationException -> Unit
+            is BindException -> FlickLog.w("bind", "listener ended after a failed bind: ${error.message}")
+            is IOException -> Unit
+            else -> FlickLog.e("engine", "unhandled in ${context[CoroutineName]?.name ?: "engine"}", error)
+        }
     }
 }
 
