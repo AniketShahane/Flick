@@ -12,6 +12,7 @@ import io.ktor.websocket.close
 import io.ktor.websocket.readText
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
@@ -241,15 +242,19 @@ class ControlEngineTest {
         val ended = CountDownLatch(1)
         val verdict = AtomicReference<Boolean?>()
         val port = serve {
-            webSocket("/library") {
+            tvSocket("/library") {
                 // As LibraryServer arms a proven phone: nothing would be sent for a minute.
                 timeoutMillis = 20_000
                 pingIntervalMillis = 60_000
                 launch { verdict.set(verifyByPing(300, 400, 60_000, 20_000)) }
+                // Ended as LibraryServer ends a lost session. A handler that lets the timeout's
+                // exception escape has its socket cancelled, and that cancel can beat Ktor's
+                // writer to the 1011 it has queued.
                 try {
-                    for (frame in incoming) Unit
+                    while (incoming.receiveCatching().isSuccess) Unit
                 } finally {
                     ended.countDown()
+                    cancel()
                 }
             }
         }

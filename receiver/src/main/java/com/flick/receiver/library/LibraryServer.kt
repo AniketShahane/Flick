@@ -259,6 +259,8 @@ class LibraryServer(
             while (true) {
                 // Only the receive's own failure (a ping timeout, a broken socket) is the
                 // socket's end; anything the loop body throws is a bug and reaches Ktor's log.
+                // That failure must not escape: Ktor cancels the socket of a handler that
+                // throws, which can beat its writer to the ping timeout's queued 1011.
                 val received = incoming.receiveCatching()
                 val frame = received.getOrNull()
                 if (frame == null) {
