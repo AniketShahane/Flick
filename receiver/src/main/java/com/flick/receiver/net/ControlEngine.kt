@@ -3,6 +3,7 @@ package com.flick.receiver.net
 import com.flick.receiver.util.FlickLog
 import io.ktor.server.application.Application
 import io.ktor.server.application.install
+import io.ktor.server.application.serverConfig
 import io.ktor.server.cio.CIO
 import io.ktor.server.cio.CIOApplicationEngine
 import io.ktor.server.engine.EmbeddedServer
@@ -15,8 +16,13 @@ import io.ktor.server.websocket.WebSockets
 import io.ktor.server.websocket.webSocket
 import io.ktor.websocket.FrameTooBigException
 import io.ktor.websocket.ProtocolViolationException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.job
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.IOException
+import java.net.BindException
 
 /**
  * The one Ktor engine the TV runs, `/control` and `/library` both, built in one place so the
@@ -32,9 +38,19 @@ internal fun controlEngine(
     val connector = EngineConnectorBuilder()
     connector.host = host
     connector.port = port
+    val config = serverConfig(applicationEnvironment { }) {
+        parentCoroutineContext = EngineFailureHandler
+        this.module {
+            install(WebSockets) {
+                maxFrameSize = CONTROL_MAX_FRAME_BYTES.toLong()
+                boundFrameQueues()
+            }
+            module()
+        }
+    }
     return embeddedServer(
         CIO,
-        environment = applicationEnvironment { },
+        rootConfig = config,
         configure = {
             connectors.add(connector)
             // Off by default, and a same-port rebind then throws EADDRINUSE while a prior
@@ -46,12 +62,26 @@ internal fun controlEngine(
             shutdownGracePeriod = ENGINE_STOP_GRACE_MS
             shutdownTimeout = ENGINE_STOP_TIMEOUT_MS
         },
-    ) {
-        install(WebSockets) {
-            maxFrameSize = CONTROL_MAX_FRAME_BYTES.toLong()
-            boundFrameQueues()
+    )
+}
+
+/**
+ * Stands in for Ktor's own handler, which CIO gives every connection when the engine's context
+ * has none, and like it drops cancellations and I/O errors and logs the rest, so a failure inside
+ * one socket never ends the app. It also covers the listener's root coroutine, which has no
+ * handler of its own and rethrows a failed bind after startSuspend has already thrown it to the
+ * caller: unhandled, that second copy reached the thread's uncaught handler and ended the app
+ * before ControlServer could try the next port (47654 is inside Linux's ephemeral range).
+ */
+private val EngineFailureHandler = CoroutineExceptionHandler { context, error ->
+    // Off a device android.util.Log throws, and a handler that throws crashes after all.
+    runCatching {
+        when (error) {
+            is CancellationException -> Unit
+            is BindException -> FlickLog.w("bind", "listener ended after a failed bind: ${error.message}")
+            is IOException -> Unit
+            else -> FlickLog.e("engine", "unhandled in ${context[CoroutineName]?.name ?: "engine"}", error)
         }
-        module()
     }
 }
 

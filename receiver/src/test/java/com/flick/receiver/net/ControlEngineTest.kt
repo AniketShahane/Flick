@@ -28,7 +28,10 @@ import java.io.ByteArrayOutputStream
 import java.io.EOFException
 import java.io.File
 import java.io.InputStream
+import java.net.BindException
+import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.ServerSocket
 import java.net.Socket
 import java.security.MessageDigest
 import java.util.Base64
@@ -104,6 +107,66 @@ class ControlEngineTest {
         }
         val taken = settled(written)
         assertTrue("$taken frames were taken from a phone nobody was reading", taken * 1_000L < SPILL_BYTES)
+    }
+
+    /**
+     * A taken port fails the start and nothing else, so ControlServer can go on to the next port
+     * of its ladder. Ktor's CIO engine runs its listener in a root coroutine that rethrows a failed
+     * bind, which on Android ends the whole process unless the engine's context handles it.
+     */
+    @Test fun aTakenPortFailsTheStartWithoutCrashingTheApp() {
+        val uncaught = CopyOnWriteArrayList<Throwable>()
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { _, error -> uncaught.add(error) }
+        val taken = ServerSocket(0, 50, InetAddress.getByName(LOOPBACK))
+        try {
+            val refused = controlEngine(LOOPBACK, taken.localPort) { routing { } }
+            servers.add(refused)
+            val failure = runCatching { runBlocking { refused.startSuspend(false) } }.exceptionOrNull()
+            assertTrue("the start on a taken port did not fail: $failure", generateSequence(failure) { it.cause }.any { it is BindException })
+            // The engine's own coroutine ends after the start has already failed.
+            Thread.sleep(1_000)
+            assertEquals(emptyList<Throwable>(), uncaught.toList())
+
+            val next = serve { webSocket("/control") { } }
+            assertTrue(next > 0)
+            assertEquals(emptyList<Throwable>(), uncaught.toList())
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(previous)
+            taken.close()
+        }
+    }
+
+    /**
+     * The handler that keeps a failed bind from ending the app is also the one CIO gives every
+     * connection, so a coroutine that fails inside one socket must stay as harmless as it was
+     * under Ktor's own handler: logged, never fatal.
+     */
+    @Test fun aFailureInsideOneSocketDoesNotCrashTheApp() {
+        val uncaught = CopyOnWriteArrayList<Throwable>()
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { _, error -> uncaught.add(error) }
+        try {
+            val failed = CountDownLatch(2)
+            // One socket each: the first failure in a socket cancels the rest of it.
+            val port = serve {
+                webSocket("/control") {
+                    launch { failed.countDown(); throw IllegalStateException("a feed failed") }
+                    awaitCancellation()
+                }
+                webSocket("/library") {
+                    launch { failed.countDown(); throw java.io.IOException("a write failed") }
+                    awaitCancellation()
+                }
+            }
+            open(port, "/control")
+            open(port, "/library")
+            assertTrue(failed.await(WAIT_S, TimeUnit.SECONDS))
+            Thread.sleep(500)
+            assertEquals(emptyList<Throwable>(), uncaught.toList())
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(previous)
+        }
     }
 
     @Test fun anOversizeFrameClosesTheSocket() {
