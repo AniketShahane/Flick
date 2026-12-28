@@ -9,6 +9,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -60,6 +61,7 @@ class CastSummarySessionTest {
         assertEquals("2160", summary["height"])
         assertEquals("c2_mtk_dvhe_sth_decoder", summary["decoder"])
         assertEquals("60000", summary["peak_kbps"])
+        assertEquals("1", summary["startups"])
         assertTrue(summary.getValue("cast").startsWith("c"))
     }
 
@@ -116,10 +118,12 @@ class CastSummarySessionTest {
 
         val summary = h.summaries.single()
         assertEquals("cancelled", summary["outcome"])
-        assertEquals("-1", summary["ttff_ms"])
+        assertFalse("no frame, no ttff_ms", summary.containsKey("ttff_ms"))
+        assertFalse(summary.containsKey("height"))
         assertEquals("0", summary["rebuffers"])
         assertEquals("none", summary["video"])
         assertEquals("none", summary["decoder"])
+        assertEquals("0", summary["startups"])
         assertEquals(0, h.player.statsReads)
     }
 
@@ -132,9 +136,73 @@ class CastSummarySessionTest {
 
         val summary = h.summaries.single()
         assertEquals("failed", summary["outcome"])
-        assertEquals("-1", summary["ttff_ms"])
+        assertFalse(summary.containsKey("ttff_ms"))
         assertEquals("true", summary["before_ready"])
         assertTrue(summary.containsKey("code"))
+    }
+
+    @Test fun aHeldFilmItsPhoneLetGoEndsAsDroppedByPhoneOnce() = runTest {
+        val h = active()
+        h.session.onControlLost(LEASE, ControlLossReason.DROPPED, KEY)
+        runCurrent()
+        h.session.onPhoneReturned(KEY, LEASE + 1L)
+        advanceTimeBy(CastReattachPolicy.RETURNED_GRACE_MS + 1L)
+        runCurrent()
+        h.session.forceLocalTeardown()
+        assertEquals(listOf("dropped_by_phone"), h.summaries.map { it["outcome"] })
+        assertEquals("3600", h.summaries.single()["watched_s"])
+    }
+
+    @Test fun aHeldFilmWhosePhoneIsForgottenEndsAsForgottenOnce() = runTest {
+        val h = active()
+        h.session.onControlLost(LEASE, ControlLossReason.DROPPED, KEY)
+        runCurrent()
+        h.session.onPhoneForgotten(KEY)
+        h.session.forceLocalTeardown()
+        assertEquals(listOf("forgotten"), h.summaries.map { it["outcome"] })
+    }
+
+    /** Each start resets the player's counters; the one summary adds the runs up. */
+    @Test fun anOrphanSupersededByTheSameCastAddsBothRunsUp() = runTest {
+        val h = active()
+        h.session.onControlLost(LEASE, ControlLossReason.DROPPED, KEY)
+        runCurrent()
+        h.session.onLoadMedia(LEASE + 1L, CAST, URL, TITLE, DURATION_MS, 0L, null)
+        runCurrent()
+        h.player.stats = LATER
+        advanceTimeBy(500L)
+        h.player.renderFirstFrame()
+        h.session.onStop(CAST)
+
+        val summary = h.summaries.single()
+        assertEquals("stopped", summary["outcome"])
+        assertEquals("2", summary["startups"])
+        assertEquals("the first frame's time is kept", "1200", summary["ttff_ms"])
+        assertEquals("3", summary["rebuffers"])
+        assertEquals("1350", summary["rebuffer_ms"])
+        assertEquals("21", summary["dropped_frames"])
+        assertEquals("3610", summary["watched_s"])
+        assertEquals("1080", summary["height"])
+        assertEquals("hevc", summary["video"])
+    }
+
+    @Test fun aStartupRetryAddsBothAttemptsUp() = runTest {
+        val h = harness()
+        h.session.onLoadMedia(LEASE, CAST, URL, TITLE, DURATION_MS, 0L, null)
+        runCurrent()
+        h.player.stats = STATS.copy(playedMs = 0L)
+        h.player.failStartup(PlaybackException("io", null, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED))
+        advanceTimeBy(5_000L)
+        runCurrent()
+        assertEquals(2, h.player.startups)
+        h.player.stats = LATER
+        h.player.renderFirstFrame()
+        h.session.onStop(CAST)
+
+        val summary = h.summaries.single()
+        assertEquals("2", summary["startups"])
+        assertEquals("3", summary["rebuffers"])
+        assertEquals("10", summary["watched_s"])
     }
 
     private companion object {
@@ -158,6 +226,19 @@ class CastSummarySessionTest {
             height = 2160,
             decoderName = "c2.mtk.dvhe.sth.decoder",
             peakBitrate = 60_000_000,
+        )
+
+        val LATER = CastStats(
+            rebuffers = 1,
+            rebufferMs = 500L,
+            droppedFrames = 7L,
+            playedMs = 10_000L,
+            videoMimeType = "video/hevc",
+            videoCodecs = null,
+            colorTransfer = 6,
+            height = 1080,
+            decoderName = "c2.mtk.hevc.decoder",
+            peakBitrate = 0,
         )
     }
 }

@@ -37,6 +37,12 @@ object SubtitleLoad {
     ): List<Pair<String, Any?>> =
         listOf("source" to source, "step" to step, "format" to format, "result" to result, "cause" to cause) + extra
 
+    /** An exception's simple name cut to the journal's token length, or [NONE]. */
+    fun causeOf(error: Throwable?): String =
+        error?.javaClass?.simpleName?.takeIf { it.isNotEmpty() }?.take(MAX_CAUSE) ?: NONE
+
+    private const val MAX_CAUSE = 40
+
     /** By the label's extension, the only evidence a `/s/` URL leaves. */
     fun formatOfLabel(label: String?): String {
         val name = label?.trimEnd().orEmpty()

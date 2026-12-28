@@ -42,14 +42,14 @@ class InstrumentationState {
     /** RFC 6381 codecs string of the decoded video track (e.g. "dvhe.08.06"), when the container names one. */
     var videoCodecs: String? = null
 
-    /** The video track's declared peak (or else average) bitrate in bits/s; 0 when the container gives none. */
+    /** The video track's declared peak bitrate in bits/s; 0 when the container gives none. */
     var videoPeakBitrate: Int = 0
 
-    /** Time spent actually playing this session, closed windows only; see [playingSinceMs]. */
-    var playedMs: Long = 0L
+    /** The video track's declared average bitrate in bits/s; 0 when the container gives none. */
+    var videoAverageBitrate: Int = 0
 
-    /** elapsedRealtime() when playback last started playing; 0 while not playing. */
-    var playingSinceMs: Long = 0L
+    /** Time spent actually playing this session. */
+    val played = PlayTimeWindow()
 
     /** Sample MIME of the decoded video track (e.g. "video/dolby-vision") — drives the honest HDR badge. */
     var videoMimeType: String? = null
@@ -121,8 +121,8 @@ class InstrumentationState {
         videoMimeType = null
         videoCodecs = null
         videoPeakBitrate = 0
-        playedMs = 0L
-        playingSinceMs = 0L
+        videoAverageBitrate = 0
+        played.reset()
         colorTransfer = Format.NO_VALUE
         subtitleTrackSelected = false
         subtitleTrackMimeType = null

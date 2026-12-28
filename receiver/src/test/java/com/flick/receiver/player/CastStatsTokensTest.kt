@@ -45,3 +45,27 @@ class CastStatsTokensTest {
         assertFalse(CastStatsTokens.fields(CastStats.NONE).toMap().containsKey("peak_kbps"))
     }
 }
+
+class PlayTimeWindowTest {
+    @Test fun windowsAddUpAndTheOpenOneCounts() {
+        val window = PlayTimeWindow()
+        assertEquals(0L, window.totalMs(1_000L))
+        window.onPlaying(true, 0L)
+        window.onPlaying(true, 500L)
+        assertEquals("a repeated play does not restart the window", 1_000L, window.totalMs(1_000L))
+        window.onPlaying(false, 2_000L)
+        assertEquals(2_000L, window.totalMs(9_000L))
+        window.onPlaying(false, 9_500L)
+        window.onPlaying(true, 10_000L)
+        assertEquals(3_000L, window.totalMs(11_000L))
+        window.reset()
+        assertEquals(0L, window.totalMs(20_000L))
+    }
+
+    @Test fun averageAndPeakAreNeverRelabelled() {
+        val avgOnly = CastStats.NONE.copy(averageBitrate = 8_000_000)
+        val fields = CastStatsTokens.fields(avgOnly).toMap()
+        assertFalse(fields.containsKey("peak_kbps"))
+        assertEquals(8_000, fields["avg_kbps"])
+    }
+}

@@ -302,8 +302,11 @@ class SessionController(
     private var summaryCastId: String? = null
     private var summaryAcceptedMs = 0L
     private var summaryFirstFrameMs = NO_FIRST_FRAME
-    /** Whether a player was ever started for it: until then the player's counters are the last cast's. */
-    private var summaryPlayerStarted = false
+    /** Players started for it; until the first, the player's counters are the last cast's. */
+    private var summaryStartups = 0
+
+    /** What the players started before the current one counted: each start resets the player's counters. */
+    private var summaryEarlier = CastStats.NONE
 
     /**
      * The last cast a stop command ended: the phone's Stop or this TV's Back. Set before the
@@ -745,7 +748,10 @@ class SessionController(
             fail(castId, generation, CastFailureCode.UNKNOWN, false, beforeReady = true)
             return
         }
-        if (summaryCastId == castId) summaryPlayerStarted = true
+        if (summaryCastId == castId) {
+            if (summaryStartups > 0) summaryEarlier += runCatching { controller.castStats() }.getOrDefault(CastStats.NONE)
+            summaryStartups++
+        }
         controller.playStartup(
             url = url,
             startMs = startupPositionMs,
@@ -1377,7 +1383,8 @@ class SessionController(
         summaryCastId = castId
         summaryAcceptedMs = clock()
         summaryFirstFrameMs = NO_FIRST_FRAME
-        summaryPlayerStarted = false
+        summaryStartups = 0
+        summaryEarlier = CastStats.NONE
     }
 
     /** Writes [castId]'s `cast_summary` if it is still open: at most once per cast, whichever end comes first. */
@@ -1385,13 +1392,13 @@ class SessionController(
         if (summaryCastId != castId) return
         summaryCastId = null
         runCatching {
-            val stats = if (summaryPlayerStarted) controller.castStats() else CastStats.NONE
-            val ttffMs = if (summaryFirstFrameMs == NO_FIRST_FRAME) -1L else summaryFirstFrameMs - summaryAcceptedMs
-            val fields = ArrayList<Pair<String, Any?>>(16)
+            val stats = if (summaryStartups > 0) summaryEarlier + controller.castStats() else CastStats.NONE
+            val fields = ArrayList<Pair<String, Any?>>(18)
             fields += "cast" to journalId(castId)
             fields += "outcome" to outcome
-            fields += "ttff_ms" to ttffMs
+            if (summaryFirstFrameMs != NO_FIRST_FRAME) fields += "ttff_ms" to summaryFirstFrameMs - summaryAcceptedMs
             fields += CastStatsTokens.fields(stats)
+            fields += "startups" to summaryStartups
             fields += extra
             castSummary(fields)
         }
