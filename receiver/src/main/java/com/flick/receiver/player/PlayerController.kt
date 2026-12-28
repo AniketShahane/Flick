@@ -45,6 +45,7 @@ import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.exoplayer.video.VideoFrameMetadataListener
 import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionResult
+import com.flick.receiver.subtitles.SubtitleLoad
 import com.flick.receiver.net.ExternalSubtitle
 import com.flick.receiver.net.audioTrackWireChannels
 import com.flick.receiver.net.audioTrackWireLang
@@ -289,6 +290,9 @@ class PlayerController(context: Context) : SessionPlayer {
 
     /** The external subtitle merged into the current media item; null when none. */
     private var currentSubtitle: ExternalSubtitle? = null
+
+    /** The external subtitle whose successful load is already journaled; a re-prepare reloads it. */
+    private var subtitleLoadReported: ExternalSubtitle? = null
 
     /** Media id of the current session, so a rebuilt item keeps its first-frame identity. */
     private var currentMediaId: String? = null
@@ -761,6 +765,9 @@ class PlayerController(context: Context) : SessionPlayer {
             instrumentation.subtitleTrackMimeType = selectedMimeType
             if (selectionChanged) instrumentation.subtitleCueKind = SubtitleCueKind.NONE
             // MIME + selection only: never log a cue's text or bitmap payload.
+            if (selectionChanged && selected && !selectedExternal) {
+                SubtitleLoad.record(SubtitleLoad.EMBEDDED, "load", SubtitleLoad.formatOfMime(selectedMimeType), SubtitleLoad.OK)
+            }
             if (selectionChanged) {
                 FlickLog.i(
                     "subtitle",
@@ -893,6 +900,7 @@ class PlayerController(context: Context) : SessionPlayer {
         pendingPlayWhenReady = resumePlayWhenReady
         lastGoodPositionMs = resumePositionMs
         FlickLog.w("subtitle", "$reason; continuing without external subtitle")
+        SubtitleLoad.record(SubtitleLoad.SIDECAR, "load", SubtitleLoad.formatOfLabel(droppedSubtitle.label), SubtitleLoad.FAIL, "dropped")
         exo.setMediaItem(
             mediaItemFor(url, currentMediaId, subtitle = null),
             /* resetPosition = */ false,
@@ -1113,6 +1121,13 @@ class PlayerController(context: Context) : SessionPlayer {
             if (wasCanceled) return
             if (isCurrentExternalSubtitleLoad(loadEventInfo)) {
                 subtitleFailureState.recordLoadFailure()
+                SubtitleLoad.record(
+                    SubtitleLoad.SIDECAR,
+                    "load",
+                    SubtitleLoad.formatOfLabel(currentSubtitle?.label),
+                    SubtitleLoad.FAIL,
+                    error.javaClass.simpleName,
+                )
                 return
             }
             // Every other load error used to be dropped here, which is why nothing could
@@ -1134,6 +1149,11 @@ class PlayerController(context: Context) : SessionPlayer {
             // make a later, unrelated media error drop a now-healthy subtitle.
             if (isCurrentExternalSubtitleLoad(loadEventInfo)) {
                 subtitleFailureState.recordLoadSuccess()
+                val loaded = currentSubtitle
+                if (loaded != null && loaded !== subtitleLoadReported) {
+                    subtitleLoadReported = loaded
+                    SubtitleLoad.record(SubtitleLoad.SIDECAR, "load", SubtitleLoad.formatOfLabel(loaded.label), SubtitleLoad.OK)
+                }
                 // The watchdog still asks which ATTEMPT this was, because that is the one
                 // question a generation gate exists to answer. Attribution above no longer
                 // does, and the two are not the same question.

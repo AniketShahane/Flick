@@ -54,6 +54,8 @@ class OnlineSubtitleSearchTest {
     private val urlA = "http://192.168.1.20:8080/v/AAAAAAAAAAAAAAAAAAAAAA"
     private var cast: OnlineSubtitleCast? = OnlineSubtitleCast("cast-a", urlA)
 
+    private val journal = mutableListOf<Map<String, String>>()
+
     private fun TestScope.holder(source: FakeSource, store: FakeStore = FakeStore(), system: String = "en-US") =
         OnlineSubtitleSearch(
             scope = backgroundScope,
@@ -61,7 +63,36 @@ class OnlineSubtitleSearchTest {
             store = store,
             currentCast = { cast },
             systemLanguage = { system },
+            journal = { fields -> journal += fields.associate { (k, v) -> k to v.toString() } },
         )
+
+    @Test
+    fun everySearchAndDownloadIsJournaledWithItsResult() = runTest(UnconfinedTestDispatcher()) {
+        val source = FakeSource()
+        val search = holder(source)
+        search.open()
+        source.pendingSearches.single().complete(ok("en", "1", "2"))
+        runCurrent()
+        search.pick("1")
+        source.pendingFetches.single().complete(PhoneFetchReply.Attached("Film.en.srt", null))
+        runCurrent()
+        search.retry()
+        source.pendingSearches[1].complete(ok("en"))
+        runCurrent()
+        search.retry()
+        source.pendingSearches[2].complete(PhoneSearchReply.Failed(OnlineSubtitleFailure.Offline))
+        runCurrent()
+
+        assertEquals(
+            listOf(
+                mapOf("source" to "opensubtitles", "step" to "search", "format" to "unknown", "result" to "ok", "cause" to "none", "results" to "2"),
+                mapOf("source" to "opensubtitles", "step" to "download", "format" to "srt", "result" to "ok", "cause" to "none"),
+                mapOf("source" to "opensubtitles", "step" to "search", "format" to "unknown", "result" to "none", "cause" to "none", "results" to "0"),
+                mapOf("source" to "opensubtitles", "step" to "search", "format" to "unknown", "result" to "fail", "cause" to "Offline"),
+            ),
+            journal,
+        )
+    }
 
     @Test
     fun firstUseSearchesInTheSystemLanguageAndCachesTheResults() = runTest(UnconfinedTestDispatcher()) {
