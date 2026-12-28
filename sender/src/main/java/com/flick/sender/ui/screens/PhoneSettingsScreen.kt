@@ -76,6 +76,7 @@ import com.flick.sender.ui.theme.ThemePreference
 import com.flick.sender.ui.theme.flickRipple
 import com.flick.sender.ui.theme.pressScale
 import com.flick.sender.ui.theme.rememberFlickTouchHaptics
+import com.flick.sender.util.ReportUiError
 
 /**
  * S11 as a nav peer of the library and the devices list, not as a modal. Everything on
@@ -453,6 +454,18 @@ private fun TvWakeRow(
         controller.tvWakeStatus(batteryExempt, restricted)
     }
     val title = stringResource(R.string.settings_tv_wake_title)
+    ReportUiError(
+        where = "settings",
+        what = when (status) {
+            TvWakeStatus.LIBRARY_OFF -> R.string.settings_tv_wake_library_off
+            TvWakeStatus.MEDIA_ACCESS -> R.string.settings_tv_wake_media
+            TvWakeStatus.BATTERY -> R.string.settings_tv_wake_battery
+            TvWakeStatus.RESTRICTED -> R.string.settings_tv_wake_restricted
+            TvWakeStatus.NOT_LISTENING -> R.string.settings_tv_wake_not_listening
+            else -> null
+        },
+        cause = status,
+    )
     val summary = stringResource(
         when (status) {
             TvWakeStatus.READY -> R.string.settings_tv_wake_ready

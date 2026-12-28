@@ -61,11 +61,13 @@ import com.flick.sender.ui.theme.LightFlickColors
 import com.flick.sender.ui.theme.LocalThemePreference
 import com.flick.sender.ui.theme.ThemePreference
 import com.flick.sender.ui.theme.ThemeStore
+import com.flick.sender.util.AppStart
 import com.flick.sender.util.FlickLog
 import com.flick.sender.util.IncidentJournal
 import java.io.FileDescriptor
 import java.io.PrintWriter
 import java.util.concurrent.atomic.AtomicLong
+import com.flick.sender.util.UiErrors
 
 /**
  * One counter for the whole process. The QR deep link and the in-app scanner both mint
@@ -141,6 +143,7 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             window.isNavigationBarContrastEnforced = false
         }
+        AppStart.onActivityCreated(this, BuildConfig.VERSION_CODE)
         acceptPromptTap(intent, restored = savedInstanceState != null)
         acceptUpdatesTap(intent, restored = savedInstanceState != null)
         acceptPairIntent(intent)
@@ -395,6 +398,7 @@ private fun FlickRoot(
             onOpenWifiSettings = {
                 runCatching { context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) }
                     .onFailure {
+                        UiErrors.shown(context, "wifi_settings", R.string.error_no_wifi_settings_toast, it)
                         Toast.makeText(context, R.string.error_no_wifi_settings_toast, Toast.LENGTH_SHORT).show()
                     }
             },
@@ -439,9 +443,11 @@ internal fun launchSupportCheckout(
         context.startActivity(
             Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE),
         )
-    } catch (_: ActivityNotFoundException) {
+    } catch (e: ActivityNotFoundException) {
+        UiErrors.shown(context, "support", R.string.support_checkout_unavailable, e)
         Toast.makeText(context, R.string.support_checkout_unavailable, Toast.LENGTH_SHORT).show()
-    } catch (_: RuntimeException) {
+    } catch (e: RuntimeException) {
+        UiErrors.shown(context, "support", R.string.support_checkout_unavailable, e)
         Toast.makeText(context, R.string.support_checkout_unavailable, Toast.LENGTH_SHORT).show()
     }
 }

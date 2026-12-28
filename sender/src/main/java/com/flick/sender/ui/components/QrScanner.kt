@@ -66,6 +66,7 @@ import com.google.mlkit.vision.common.InputImage
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import kotlinx.coroutines.channels.Channel
+import com.flick.sender.util.ReportUiError
 
 /** What the camera permission leaves the scanner able to do. */
 enum class CameraAccess { UNREQUESTED, GRANTED, DENIED, BLOCKED }
@@ -197,10 +198,20 @@ fun QrScannerPanel(
     }
 
     if (cameraFailed) {
+        ReportUiError(where = "scan", what = R.string.scan_unavailable)
         ScannerNotice(message = stringResource(R.string.scan_unavailable), modifier = modifier)
         return
     }
-    when (CameraPermission.state(granted = granted, showRationale = rationale, requested = requested)) {
+    val access = CameraPermission.state(granted = granted, showRationale = rationale, requested = requested)
+    ReportUiError(
+        where = "scan",
+        what = when (access) {
+            CameraAccess.DENIED -> R.string.scan_permission_denied
+            CameraAccess.BLOCKED -> R.string.scan_permission_blocked
+            else -> null
+        },
+    )
+    when (access) {
         CameraAccess.GRANTED -> Viewfinder(
             onPayload = onPayload,
             onFailure = { cameraFailed = true },
@@ -277,6 +288,7 @@ private fun Viewfinder(
         }.getOrNull()
     }
     if (scanner == null) {
+        ReportUiError(where = "scan", what = R.string.scan_reader_unavailable)
         ScannerNotice(message = stringResource(R.string.scan_reader_unavailable), modifier = modifier)
         return
     }
