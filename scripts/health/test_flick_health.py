@@ -1,0 +1,568 @@
+"""Tests for flick_health.py on small synthetic logs (no real data).
+
+Run: python3 -I -m unittest discover -s scripts/health -v
+"""
+
+import datetime as dt
+import gzip
+import json
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import flick_health as fh  # noqa: E402
+
+BASE = dt.datetime(2026, 12, 21, 0, 0, 0, tzinfo=dt.timezone.utc)
+SECRET = "Secret.Film-Title"
+
+
+def t(hours=0.0, seconds=0.0, ms=0):
+    value = BASE + dt.timedelta(hours=hours, seconds=seconds, milliseconds=ms)
+    return value.strftime("%Y-%m-%dT%H:%M:%S.") + "%03dZ" % (value.microsecond // 1000)
+
+
+def st(hours=0.0, seconds=0.0):
+    value = BASE + dt.timedelta(hours=hours, seconds=seconds)
+    return value.strftime("%Y-%m-%d %H:%M:%S.") + "%03d" % (value.microsecond // 1000)
+
+
+def bid(hours):
+    return (BASE + dt.timedelta(hours=hours)).strftime("%Y%m%dT%H%M%SZ")
+
+
+def report(sections):
+    out = []
+    for name in fh.SECTIONS:
+        out.append("== " + name)
+        lines = sections.get(name)
+        out.extend(lines if lines else ["(none)"])
+    return out
+
+
+def batch_text(batch_hours, devices, k=1, n=1, token="2027-06-01", tvs=None, gaps="none",
+               phone_version=("1.0.500", 500)):
+    lines = [
+        "Flick log upload v1",
+        "batch: " + bid(batch_hours),
+        "part: %d/%d" % (k, n),
+        "phone: Flick %s (%d), Android 16, Maker Model" % phone_version,
+        "zone: -05:00",
+        "token_expires: " + token,
+    ]
+    for tv, status in (tvs if tvs is not None else {"TV 1": "live, Flick 1.0.500 (500)"}).items():
+        lines.append("%s: %s" % (tv, status))
+    lines.append("gaps: " + gaps)
+    lines.append("masked: addresses, names, links, paths, tokens")
+    for device, sections in devices.items():
+        lines.append("")
+        lines.append("#### " + device)
+        lines.extend(report(sections))
+    return "\n".join(lines) + "\n"
+
+
+def bundle_text(made_hours, devices):
+    lines = [
+        "Flick logs",
+        "made: %s (phone zone -05:00)" % t(made_hours),
+        "phone: Flick 1.0.500 (500), Android 16, Maker Model",
+        "TV 1: live, Flick 1.0.500 (500), TV clock +2 s vs phone",
+        "masked: addresses, names, links, paths",
+    ]
+    for device, sections in devices.items():
+        lines.append("")
+        lines.append("#### " + device)
+        lines.extend(report(sections))
+    return "\n".join(lines) + "\n"
+
+
+def healthy_week():
+    """Seven daily batches; one clean cast a day; no problems."""
+    batches = []
+    for day in range(7):
+        h = day * 24
+        phone = {
+            "snapshot": ["app: 1.0.500", "version_code: 500", "now: " + t(h + 20)],
+            "journal": [
+                "%s app_start kind=cold first_frame_ms=400 version_code=500" % t(h + 1),
+                "%s cast_start retry=none" % t(h + 2),
+                "%s cast_ready startup_ms=1800" % t(h + 2, 2),
+                "%s cast_end active=true" % t(h + 4),
+                "%s cast_summary outcome=finished start_ms=1900 watched_s=7200 served_mb=900 reconnects=0 longest_drop_ms=0 tv_version=500" % t(h + 4),
+                "%s log_upload result=ok files=1 batch_kb=40 outbox=0 token_days=150" % t(h + 5),
+            ],
+            "log": ["%s I [cast] started %s" % (t(h + 2), SECRET)],
+        }
+        tv = {
+            "snapshot": ["app: 1.0.500", "version_code: 500"],
+            "journal": [
+                "%s cast_start cast=cA%d subtitle=false" % (t(h + 2, 1), day),
+                "%s cast_ready cast=cA%d startup_ms=1200" % (t(h + 2, 2), day),
+                "%s cast_end cast=cA%d reason=stopped" % (t(h + 4), day),
+                "%s cast_summary outcome=stopped ttff_ms=1100 watched_s=7200 rebuffers=0 rebuffer_ms=0 dropped_frames=0 video=hevc hdr=dv height=2160 decoder=c2_mtk_dvhe peak_kbps=60000" % t(h + 4),
+            ],
+            "log": ["%s I [player] ready" % t(h + 2, 2)],
+        }
+        batches.append((h + 6, batch_text(h + 6, {"phone": phone, "TV 1": tv})))
+    return batches
+
+
+class Fixture(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write(self, name, text, gz=None, raw=None):
+        path = os.path.join(self.dir, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if raw is not None:
+            data = raw
+        elif gz if gz is not None else name.endswith(".gz"):
+            data = gzip.compress(text.encode("utf-8"))
+        else:
+            data = text.encode("utf-8")
+        with open(path, "wb") as handle:
+            handle.write(data)
+        return path
+
+    def write_batch(self, hours, text, k=1, n=1):
+        day = (BASE + dt.timedelta(hours=hours)).strftime("%Y/%m/%d")
+        return self.write("logs/%s/%s-p%dof%d.txt.gz" % (day, bid(hours), k, n), text)
+
+    def run_tool(self, since=None, until=None, baseline=None, inputs=None):
+        loaded = fh.load(inputs or [self.dir])
+        s = fh.parse_user_time(since) if since else None
+        u = fh.parse_user_time(until) if until else fh.parse_user_time(t(48))
+        return fh.analyze(loaded, s, u, u, baseline)
+
+    def keys(self, metrics, severity=None):
+        return [f["key"] for f in metrics["findings"] if severity is None or f["severity"] == severity]
+
+
+class ParsingTest(Fixture):
+    def test_every_section_type_is_read(self):
+        phone = {
+            "snapshot": ["app: 1.0.500", "version_code: 500", "battery_unrestricted: true", "wifi_band: 5"],
+            "journal": ["%s cast_start retry=none" % t(1), "%s cast_ready startup_ms=900" % t(1, 1)],
+            "log": ["%s E [ws] control lost EOFException" % t(1, 2), "%s W [ws] slow" % t(1, 3)],
+            "exits": ["%s reason=LOW_MEMORY status=0 importance=400 pss_kb=1 rss_kb=2 description=none" % t(1, 4)],
+            "system": ["--------- beginning of main",
+                       "%s  1234  5678 E SomeTag: something broke" % st(1, 5)],
+        }
+        self.write_batch(6, batch_text(6, {"phone": phone, "TV 1": {"journal": ["%s cast_start cast=c1" % t(1)]}}))
+        m = self.run_tool()
+        self.assertEqual(m["casts"]["phone"]["started"], 1)
+        self.assertEqual(m["casts"]["phone"]["reached_playing"], 1)
+        self.assertEqual(m["flicklog"]["phone"]["E_by_area"], {"ws": 1})
+        self.assertEqual(m["flicklog"]["phone"]["W"], 1)
+        self.assertEqual(m["stability"]["exits_by_reason"]["phone"], {"LOW_MEMORY": 1})
+        self.assertEqual(m["stability"]["system_error_tags"]["phone"], {"SomeTag": 1})
+        self.assertEqual(m["snapshot"]["phone"]["battery_unrestricted"], "true")
+        self.assertEqual(m["devices"], ["phone", "TV 1"])
+        self.assertIn("exit:phone:LOW_MEMORY", self.keys(m, "medium"))
+
+    def test_two_word_tv_events_and_extra_fields(self):
+        tv = {"journal": ["%s update replaced version=501 relaunch=yes" % t(1),
+                          "%s audio_track result=ok codec=eac3 channels=6 extra=1" % t(2)]}
+        self.write_batch(6, batch_text(6, {"phone": {}, "TV 1": tv}))
+        m = self.run_tool()
+        self.assertEqual(m["events"]["TV 1"]["update replaced"], 1)
+        self.assertEqual(m["audio"]["by_result"], {"ok": 1})
+
+    def test_bundle_is_accepted(self):
+        self.write("flick-logs-20261221-1000.txt", bundle_text(10, {
+            "phone": {"journal": ["%s cast_start retry=none" % t(1)]},
+            "TV 1": {"journal": ["%s cast_start cast=c1" % t(1, 1), "%s cast_ready cast=c1 startup_ms=500" % t(1, 2)]},
+        }))
+        m = self.run_tool()
+        self.assertEqual(m["upload"]["bundles"], 1)
+        self.assertEqual(m["casts"]["tv"]["reached_playing"], 1)
+        self.assertEqual(m["tv_links"]["TV 1"]["skew_s"], 2)
+        self.assertIn("upload:no_batches", self.keys(m, "medium"))
+
+
+class ReassemblyAndDedupeTest(Fixture):
+    def test_parts_are_joined_and_a_trace_crosses_them(self):
+        head = ["%s E [crash] uncaught thread=main type=IllegalStateException" % t(3)]
+        p1 = batch_text(6, {"phone": {"journal": ["%s crash thread=main type=IllegalStateException" % t(3)],
+                                      "log": head}}, k=1, n=2)
+        tail = ["%s E [crash] java.lang.IllegalStateException: %s" % (t(3), SECRET),
+                "%s E [crash]     at android.os.Handler.dispatch(Handler.java:1)" % t(3),
+                "%s E [crash]     at com.flick.sender.net.FlickController.cast(FlickController.kt:42)" % t(3)]
+        p2 = batch_text(6, {"phone": {"log": tail}}, k=2, n=2)
+        self.write_batch(6, p1, 1, 2)
+        self.write_batch(6, p2, 2, 2)
+        m = self.run_tool()
+        self.assertEqual(m["upload"]["batches"], 1)
+        self.assertEqual(m["upload"]["incomplete_batches"], [])
+        self.assertEqual(m["stability"]["crashes"], 1)
+        crash = [f for f in m["findings"] if f["key"].startswith("crash:")][0]
+        self.assertEqual(crash["severity"], "high")
+        self.assertEqual(crash["detail"]["top_frame"], "com.flick.sender.net.FlickController.cast(FlickController.kt:42)")
+        self.assertEqual(crash["versions"], ["1.0.500 (500)"])
+
+    def test_missing_part_is_reported(self):
+        self.write_batch(6, batch_text(6, {"phone": {}, "TV 1": {"journal": ["%s knock outcome=ok" % t(1)]}}, k=1, n=3), 1, 3)
+        m = self.run_tool()
+        self.assertEqual(m["upload"]["incomplete_batches"], [bid(6)])
+        self.assertIn("upload:incomplete", self.keys(m))
+
+    def test_overlapping_bundles_and_batches_count_once(self):
+        journal = ["%s rebuffer_start n=1" % t(2), "%s rebuffer_end held_ms=700 n=1" % t(2, 1)]
+        devices = {"phone": {}, "TV 1": {"journal": journal}}
+        self.write_batch(6, batch_text(6, devices))
+        self.write("a/flick-logs-20261221-1000.txt", bundle_text(10, devices))
+        self.write("b/flick-logs-20261221-1100.txt", bundle_text(11, devices))
+        m = self.run_tool()
+        self.assertEqual(m["playback"]["rebuffers"], 1)
+        self.assertEqual(m["playback"]["rebuffer_s"], 0.7)
+
+    def test_identical_lines_within_a_batch_are_kept(self):
+        line = "%s http_busy active=4" % t(2)
+        self.write_batch(6, batch_text(6, {"phone": {"journal": [line, line]}, "TV 1": {"journal": ["%s knock" % t(1)]}}))
+        self.write("flick-logs-20261221-1000.txt", bundle_text(10, {"phone": {"journal": [line, line]}}))
+        self.assertEqual(self.run_tool()["control"]["http_busy"], 2)
+
+    def test_same_batch_file_twice_is_one_batch(self):
+        text = batch_text(6, {"phone": {"journal": ["%s http_busy active=4" % t(2)]}, "TV 1": {}})
+        self.write_batch(6, text)
+        self.write("copy/%s-p1of1.txt.gz" % bid(6), text)
+        m = self.run_tool()
+        self.assertEqual(m["control"]["http_busy"], 1)
+        self.assertEqual(m["upload"]["batches"], 1)
+
+    def test_exits_dedupe_by_timestamp_and_reason(self):
+        exit_line = "%s reason=ANR status=0 importance=100 pss_kb=1 rss_kb=2 description=%s" % (t(5), SECRET)
+        trace = ['  "main" prio=5 tid=1 Blocked', "  at java.lang.Object.wait(Native method)",
+                 "  at com.flick.receiver.player.PlayerController.seek(PlayerController.kt:99)"]
+        self.write("flick-logs-20261221-1000.txt", bundle_text(10, {"TV 1": {"exits": [exit_line] + trace}}))
+        self.write("flick-logs-20261221-1100.txt", bundle_text(11, {"TV 1": {"exits": [exit_line]}}))
+        m = self.run_tool()
+        self.assertEqual(m["stability"]["anrs"], 1)
+        anr = [f for f in m["findings"] if f["key"] == "anr:TV 1"][0]
+        self.assertEqual(anr["detail"]["top_frame"], "com.flick.receiver.player.PlayerController.seek(PlayerController.kt:99)")
+
+
+class WindowTest(Fixture):
+    def test_clipping_uses_each_devices_own_clock(self):
+        phone = {"journal": ["%s cast_start retry=none" % t(-30), "%s cast_start retry=none" % t(10)]}
+        tv = {"journal": ["%s cast_start cast=c1" % t(10, 30), "%s cast_start cast=c2" % t(24 * 7 + 1)]}
+        self.write_batch(30, batch_text(30, {"phone": phone, "TV 1": tv}))
+        m = self.run_tool(since=t(0), until=t(24 * 7))
+        self.assertEqual(m["casts"]["phone"]["started"], 1)
+        self.assertEqual(m["casts"]["tv"]["started"], 1)
+
+
+class MetricsTest(Fixture):
+    def test_casts_latency_and_never_played(self):
+        phone = {"journal": [
+            "%s cast_start retry=none" % t(1),
+            "%s cast_start retry=startup_stall" % t(1, 5),
+            "%s cast_ready startup_ms=2000" % t(1, 8),
+            "%s cast_start retry=none" % t(2),
+            "%s cast_failed code=TV_TIMEOUT origin=tv before_start=true http_status=0" % t(2, 9),
+            "%s cast_start retry=none" % t(3),
+            "%s cast_start retry=none" % t(4),
+            "%s cast_ready startup_ms=4000" % t(4, 4),
+            "%s cast_summary outcome=finished start_ms=2100 watched_s=3600 reconnects=2 longest_drop_ms=5000" % t(5),
+            "%s cast_summary outcome=stopped start_ms=4100 watched_s=1800 reconnects=0 longest_drop_ms=0" % t(6),
+        ]}
+        tv = {"journal": [
+            "%s cast_start cast=c1 subtitle=false" % t(1, 6),
+            "%s cast_ready cast=c1 startup_ms=1500" % t(1, 8),
+            "%s cast_start cast=c2 subtitle=false" % t(2, 1),
+            "%s cast_end cast=c2 reason=cancelled" % t(2, 9),
+            "%s cast_start cast=c3 subtitle=false" % t(3, 1),
+            "%s cast_end cast=c3 reason=replaced" % t(3, 2),
+            "%s cast_summary outcome=finished ttff_ms=1400 watched_s=3600 rebuffers=1 rebuffer_ms=500 dropped_frames=3" % t(5),
+            "%s cast_summary outcome=stopped ttff_ms=2600 watched_s=1800 rebuffers=0 rebuffer_ms=0 dropped_frames=0" % t(6),
+            "%s rebuffer_start n=1" % t(4, 60), "%s rebuffer_end held_ms=900 n=1" % t(4, 61),
+            "%s rebuffer_start n=2" % t(4, 90), "%s rebuffer_end held_ms=600 n=2" % t(4, 91),
+        ]}
+        self.write_batch(8, batch_text(8, {"phone": phone, "TV 1": tv}))
+        m = self.run_tool()
+        p = m["casts"]["phone"]
+        self.assertEqual((p["started"], p["startup_retries"], p["reached_playing"], p["failed"]), (4, 1, 2, 1))
+        self.assertEqual(p["failed_by_code"], {"TV_TIMEOUT": 1})
+        self.assertEqual(p["never_played_by_reason"], {"failed:TV_TIMEOUT": 1, "abandoned": 1})
+        self.assertEqual(m["casts"]["tv"]["never_played_by_reason"], {"cancelled": 1})
+        self.assertEqual(m["casts"]["tv"]["ended_by_reason"], {"cancelled": 1, "replaced": 1})
+        self.assertEqual(m["latency"]["start_ms"]["p50"], 2100)
+        self.assertEqual(m["latency"]["start_ms"]["max"], 4100)
+        self.assertEqual(m["latency"]["start_ms"]["source"], "cast_summary.start_ms")
+        self.assertEqual(m["latency"]["ttff_ms"]["p90"], 2600)
+        self.assertEqual(m["playback"]["watched_hours"], 1.5)
+        self.assertEqual(m["playback"]["rebuffers"], 2)
+        self.assertEqual(m["playback"]["rebuffers_per_hour"], 1.33)
+        self.assertEqual(m["playback"]["rebuffer_s"], 1.5)
+        self.assertEqual(m["playback"]["dropped_frames"], 3)
+        self.assertEqual(m["control"]["reconnects"], 2)
+        self.assertEqual(m["control"]["longest_drop_ms"], 5000)
+        self.assertIn("never_played:phone", self.keys(m, "high"))
+        self.assertIn("never_played:tv", self.keys(m, "high"))
+        self.assertIn("playback:rebuffer", self.keys(m, "medium"))
+
+    def test_latency_falls_back_to_cast_ready(self):
+        self.write_batch(8, batch_text(8, {"phone": {"journal": ["%s cast_ready startup_ms=%d" % (t(1, i), v) for i, v in enumerate([100, 200, 300])]},
+                                           "TV 1": {"journal": ["%s cast_ready cast=c%d startup_ms=50" % (t(1, i), i) for i in range(2)]}}))
+        m = self.run_tool()
+        self.assertEqual(m["latency"]["start_ms"]["source"], "phone cast_ready.startup_ms")
+        self.assertEqual(m["latency"]["start_ms"]["p50"], 200)
+        self.assertEqual(m["latency"]["ttff_ms"]["n"], 2)
+
+    def test_control_drops(self):
+        phone = {"journal": ["%s control_lost serving=true attempt=1 recovering=true reattach=false" % t(1),
+                             "%s control_lost serving=true attempt=1 reattach=true address=invalid" % t(1, 30),
+                             "%s redial outcome=resumed sweep=1" % t(1, 40),
+                             "%s reattach_gave_up reason=window_closed dials=9" % t(2)]}
+        tv = {"journal": ["%s control_lost gen=3 reason=PING_TIMEOUT" % t(1)]}
+        self.write_batch(8, batch_text(8, {"phone": phone, "TV 1": tv}))
+        m = self.run_tool()
+        self.assertEqual(m["control"]["phone_drops"], 2)
+        self.assertEqual(m["control"]["phone_drops_while_serving"], 2)
+        self.assertEqual(m["control"]["tv_drops_by_reason"], {"PING_TIMEOUT": 1})
+        self.assertEqual(m["control"]["reconnects"], 1)
+        self.assertEqual(m["control"]["reattach_gave_up_by_reason"], {"window_closed": 1})
+        self.assertIn("control:gave_up", self.keys(m, "medium"))
+        self.assertIn("control:drops", self.keys(m, "low"))
+
+    def test_new_contract_events(self):
+        phone = {"journal": [
+            "%s ui_error where=library what=subtitle_load_failed cause=IOException" % t(1),
+            "%s ui_error where=library what=subtitle_load_failed cause=none" % t(2),
+            "%s ui_error where=settings what=tv_setup_failed cause=none" % t(3),
+            "%s subtitle_load source=opensubtitles step=download format=srt result=fail cause=HttpError" % t(1),
+            "%s subtitle_load source=sidecar step=send format=srt result=ok cause=none" % t(1, 1),
+            "%s update_result kind=phone_self step=install result=fail from_code=499 to_code=500 cause=SignatureMismatch" % t(4),
+            "%s library_sync step=push items=120 ms=800 result=ok" % t(5),
+            "%s library_sync step=push items=120 ms=9000 result=fail" % t(6),
+            "%s app_start kind=cold first_frame_ms=650 version_code=500" % t(7),
+            "%s log_upload result=ok files=2 batch_kb=88 outbox=0 token_days=10" % t(8),
+        ]}
+        tv = {"journal": [
+            "%s audio_track result=fail codec=truehd channels=8 cause=Unsupported" % t(2),
+            "%s subtitle_load source=opensubtitles step=load format=ass result=fail cause=ParserException" % t(2, 1),
+            "%s app_start kind=cold first_frame_ms=2100 version_code=500" % t(7),
+        ]}
+        self.write_batch(9, batch_text(9, {"phone": phone, "TV 1": tv}))
+        m = self.run_tool()
+        self.assertEqual(m["ui_errors"]["by_what"], {"subtitle_load_failed": 2, "tv_setup_failed": 1})
+        self.assertEqual(m["subtitles"]["fail"], 2)
+        self.assertEqual(m["subtitles"]["fail_by_source_step_cause"],
+                         {"opensubtitles/download/HttpError": 1, "opensubtitles/load/ParserException": 1})
+        self.assertEqual(m["audio"]["fail_by_codec_cause"], {"truehd/Unsupported": 1})
+        self.assertEqual(m["updates"]["fail_by_kind_step_cause"], {"phone_self/install/SignatureMismatch": 1})
+        self.assertEqual(m["library_sync"]["by_step"]["push"]["max"], 9000)
+        self.assertEqual(m["library_sync"]["fail"], 1)
+        self.assertEqual(m["app_start"]["TV 1"]["p50"], 2100)
+        self.assertEqual(m["log_upload_runs"]["last_token_days"], 10)
+        self.assertIn("ui_error:phone:subtitle_load_failed:library", self.keys(m, "high"))
+        self.assertIn("ui_error:phone:tv_setup_failed:settings", self.keys(m, "medium"))
+        for key in ("subtitle:opensubtitles:download", "subtitle:opensubtitles:load", "audio:fail",
+                    "update:phone_self", "library:fail"):
+            self.assertIn(key, self.keys(m, "medium"))
+
+    def test_volume_and_versions(self):
+        for day, version in ((0, 499), (1, 500)):
+            phone = {"journal": ["%s app_start kind=cold first_frame_ms=500 version_code=%d" % (t(day * 24 + 1), version),
+                                 "%s crash thread=other type=NullPointerException" % t(day * 24 + 2)]}
+            self.write_batch(day * 24 + 6, batch_text(day * 24 + 6, {"phone": phone, "TV 1": {"journal": ["%s knock" % t(day * 24)]}},
+                                                      phone_version=("1.0.%d" % version, version)))
+        m = self.run_tool()
+        self.assertEqual([r["code"] for r in m["versions"]["phone"]], [499, 500])
+        self.assertEqual(m["volume"]["phone"]["2026-12-21"]["journal"], 2)
+        crash = [f for f in m["findings"] if f["key"] == "crash:phone:NullPointerException"][0]
+        self.assertEqual(crash["count"], 2)
+        self.assertEqual(crash["versions"], ["1.0.499 (499)", "1.0.500 (500)"])
+        self.assertEqual(len(crash["pointers"]), 2)
+
+    def test_system_fatal_without_journal_crash(self):
+        system = ["%s  100  100 E AndroidRuntime: FATAL EXCEPTION: main" % st(3),
+                  "%s  100  100 E ActivityManager: ANR in com.flick.receiver" % st(4)]
+        self.write_batch(6, batch_text(6, {"phone": {}, "TV 1": {"system": system}}))
+        m = self.run_tool()
+        self.assertIn("system_fatal:TV 1", self.keys(m, "high"))
+        self.assertIn("anr:TV 1", self.keys(m, "high"))
+
+
+class UploadHealthTest(Fixture):
+    def test_healthy_week_is_all_good(self):
+        for hours, text in healthy_week():
+            self.write_batch(hours, text)
+        m = self.run_tool(since=t(0), until=t(7 * 24))
+        self.assertEqual(m["headline"], "All good", m["findings"])
+        self.assertEqual(m["upload"]["days_with_batches"], 7)
+        self.assertEqual(m["upload"]["missing_days"], [])
+        self.assertEqual(m["casts"]["phone"]["started"], 7)
+        self.assertEqual(m["playback"]["watched_hours"], 14.0)
+
+    def test_stalled_upload_and_expiring_token(self):
+        for hours, text in healthy_week()[:3]:
+            self.write_batch(hours, text.replace("token_expires: 2027-06-01", "token_expires: 2027-01-05"))
+        m = self.run_tool(since=t(0), until=t(7 * 24))
+        self.assertEqual(m["upload"]["missing_days"], ["2026-12-24", "2026-12-25", "2026-12-26", "2026-12-27"])
+        self.assertEqual(m["upload"]["token_days_left"], 8)
+        self.assertIn("upload:gap", self.keys(m, "high"))
+        self.assertIn("upload:token", self.keys(m, "high"))
+
+    def test_token_refused_and_gaps(self):
+        phone = {"journal": ["%s log_upload result=token_refused files=0 batch_kb=0 outbox=3 token_days=-1" % t(2)]}
+        gaps = "TV 1 log %s to %s; outbox dropped something" % (t(1), t(2))
+        self.write_batch(6, batch_text(6, {"phone": phone, "TV 1": {"journal": ["%s knock" % t(1)]}}, gaps=gaps))
+        m = self.run_tool()
+        self.assertIn("upload:refused", self.keys(m, "high"))
+        self.assertIn("gap:TV 1:log", self.keys(m, "medium"))
+        self.assertEqual(m["upload"]["unparsed_gap_notes"], 1)
+
+    def test_missing_tv_logs(self):
+        self.write_batch(6, batch_text(6, {"phone": {"journal": ["%s knock" % t(1)]}}, tvs={"TV 1": "no copy yet"}))
+        m = self.run_tool()
+        self.assertIn("tv:missing", self.keys(m, "high"))
+        self.assertIn("tv:state:TV 1", self.keys(m, "high"))
+
+    def test_stale_tv_copy(self):
+        status = "copy from %s (60 h ago), Flick 1.0.498 (498)" % t(-54)
+        self.write_batch(6, batch_text(6, {"phone": {}, "TV 1": {"journal": ["%s knock" % t(1)]}}, tvs={"TV 1": status}))
+        m = self.run_tool()
+        self.assertIn("tv:stale:TV 1", self.keys(m, "medium"))
+        self.assertEqual(m["versions"]["TV 1"][0]["code"], 498)
+
+
+class BaselineTest(Fixture):
+    def test_regression_and_new_vocabulary(self):
+        for hours, text in healthy_week():
+            self.write_batch(hours, text)
+        previous = self.run_tool(since=t(0), until=t(7 * 24))
+        self.tmp.cleanup()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+        for hours, text in healthy_week():
+            failures = "".join(
+                "%s cast_start retry=none\n%s cast_failed code=NEW_CODE origin=tv before_start=true http_status=0\n"
+                % (t(hours - 1, i * 2), t(hours - 1, i * 2 + 1)) for i in range(2))
+            text = text.replace("== log\n", failures + "== log\n", 1)
+            self.write_batch(hours, text)
+        now = self.run_tool(since=t(0), until=t(7 * 24), baseline=json.loads(json.dumps(previous)))
+        self.assertIn("never_played", now["regressions"])
+        self.assertIn("regression:never_played", self.keys(now, "high"))
+        self.assertEqual(now["new_vocabulary"]["cast_failed_codes"], ["NEW_CODE"])
+        self.assertIn("new:cast_failed_codes", self.keys(now, "low"))
+        markdown = fh.render_markdown(now)
+        self.assertIn("(worse)", markdown)
+
+    def test_no_regression_on_same_week(self):
+        for hours, text in healthy_week():
+            self.write_batch(hours, text)
+        first = self.run_tool(since=t(0), until=t(7 * 24))
+        second = self.run_tool(since=t(0), until=t(7 * 24), baseline=first)
+        self.assertEqual(second["regressions"], {})
+        self.assertEqual(second["new_vocabulary"], {})
+
+
+class PrivacyTest(Fixture):
+    def test_markdown_and_json_never_hold_raw_lines(self):
+        raw = []
+        phone = {
+            "snapshot": ["app: 1.0.500", "device: %s Phone" % SECRET],
+            "journal": ["%s ui_error where=%s what=x_failed cause=none" % (t(1), SECRET),
+                        "%s ui_error where=%s what=x_failed cause=none" % (t(2), SECRET),
+                        "%s cast_failed code=a.b.c origin=tv before_start=true http_status=0" % t(3),
+                        "%s crash thread=main type=Boom" % t(4)],
+            "log": ["%s E [crash] uncaught thread=main type=Boom" % t(4),
+                    "%s E [crash] java.lang.RuntimeException: %s at /storage/x" % (t(4), SECRET),
+                    "%s E [%s] open <path> failed" % (t(5), SECRET)],
+            "exits": ["%s reason=CRASH status=1 importance=100 pss_kb=1 rss_kb=1 description=%s" % (t(4), SECRET)],
+            "system": ["%s  1  1 F %s: %s" % (st(6), SECRET, SECRET)],
+        }
+        for section in phone.values():
+            raw.extend(section)
+        self.write_batch(8, batch_text(8, {"phone": phone, "TV 1": {"journal": ["%s knock" % t(1)]}}))
+        m = self.run_tool()
+        markdown = fh.render_markdown(m)
+        blob = json.dumps(m)
+        for text in (markdown, blob):
+            self.assertNotIn(SECRET, text)
+            for line in raw:
+                self.assertNotIn(line, text)
+        self.assertNotIn("a.b.c", markdown)
+        self.assertIn(fh.REDACTED, markdown)
+
+    def test_scrub_drops_log_shaped_lines(self):
+        text = "ok\n- %s E [ws] boom\n| %s cast_start retry=none |\n" % (t(1), t(2))
+        scrubbed = fh.scrub_markdown(text)
+        self.assertNotIn("boom", scrubbed)
+        self.assertNotIn("cast_start retry", scrubbed)
+
+
+class MalformedInputTest(Fixture):
+    def test_garbage_never_crashes(self):
+        good = batch_text(6, {"phone": {"journal": [
+            "%s cast_start retry=none" % t(1),
+            "not a line",
+            "%s BadEvent x=1" % t(1),
+            "%s weird_event =x lonely" % t(2),
+            "2026-13-45T99:99:99.999Z cast_start retry=none",
+        ], "log": ["orphan continuation", "(unavailable: SecurityException)"],
+            "system": ["(unavailable: logcat timed out)"]},
+            "TV 1": {"journal": ["(… 12 older lines cut)", "%s knock" % t(1)]}, "Bedroom": {"journal": ["x"]}})
+        data = gzip.compress(good.encode("utf-8"))
+        self.write("logs/2026/12/21/%s-p1of1.txt.gz" % bid(6), None, raw=data[: len(data) - 7])
+        self.write("logs/2026/12/21/%s-p1of1.txt.gz" % bid(30), None, raw=b"\x1f\x8bnot really gzip")
+        self.write("logs/2026/12/21/random.txt.gz", None, raw=os.urandom(200))
+        self.write("logs/2026/12/21/flick-logs-20261221-1000.txt", None, raw=b"\xff\xfe\x00garbage")
+        self.write("logs/2026/12/21/empty.txt", "")
+        self.write("logs/2026/12/21/%s-p1of1.txt.gz" % bid(54), batch_text(54, {}))
+        m = self.run_tool()
+        problems = {p["problem"] for p in m["input"]["problems"]}
+        self.assertIn("truncated_gzip", problems)
+        self.assertIn("not_a_flick_log", problems)
+        self.assertIn("input:unreadable", self.keys(m, "medium"))
+        self.assertGreaterEqual(m["input"]["malformed_journal_lines"].get("phone", 0), 2)
+        self.assertEqual(m["input"]["unknown_devices"], 1)
+        self.assertIn("input:unavailable:phone/log", self.keys(m, "medium"))
+        self.assertIn("input:cut:TV 1/journal", self.keys(m, "low"))
+        fh.render_markdown(m)
+        json.dumps(m)
+
+    def test_bad_baseline_and_cli(self):
+        for hours, text in healthy_week()[:2]:
+            self.write_batch(hours, text)
+        bad = self.write("baseline.json", "{not json")
+        out_json = os.path.join(self.dir, "out.json")
+        out_md = os.path.join(self.dir, "out.md")
+        code = fh.main([os.path.join(self.dir, "logs"), "--since", t(0), "--until", t(48), "--baseline", bad,
+                        "--json", out_json, "--markdown", out_md])
+        self.assertEqual(code, 0)
+        with open(out_json, encoding="utf-8") as handle:
+            data = json.load(handle)
+        self.assertEqual(data["casts"]["phone"]["started"], 2)
+        with open(out_md, encoding="utf-8") as handle:
+            self.assertTrue(handle.read().startswith("# Flick weekly health"))
+        code = fh.main([os.path.join(self.dir, "logs"), "--until", t(48), "--baseline", out_json, "--json", out_json])
+        self.assertEqual(code, 0)
+
+
+class RankingTest(Fixture):
+    def test_high_before_medium_before_low_then_count(self):
+        phone = {"journal": ["%s crash thread=main type=A" % t(1),
+                             "%s crash thread=main type=B" % t(2), "%s crash thread=main type=B" % t(3),
+                             "%s reattach_gave_up reason=x dials=1" % t(4),
+                             "%s control_lost serving=true attempt=1 reattach=true" % t(5)]}
+        self.write_batch(8, batch_text(8, {"phone": phone, "TV 1": {"journal": ["%s knock" % t(1)]}}))
+        m = self.run_tool()
+        ranks = [fh.SEVERITY_RANK[f["severity"]] for f in m["findings"]]
+        self.assertEqual(ranks, sorted(ranks))
+        self.assertEqual(m["findings"][0]["key"], "crash:phone:B")
+        self.assertTrue(m["headline"].startswith("2 high"))
+
+    def test_percentiles_nearest_rank(self):
+        self.assertEqual(fh.percentiles(list(range(1, 11))), {"n": 10, "p50": 5, "p90": 9, "max": 10})
+        self.assertEqual(fh.percentiles([None]), {"n": 0, "p50": None, "p90": None, "max": None})
+
+
+if __name__ == "__main__":
+    unittest.main()
