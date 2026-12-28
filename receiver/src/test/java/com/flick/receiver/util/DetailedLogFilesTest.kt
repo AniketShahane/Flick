@@ -12,6 +12,10 @@ class DetailedLogFilesTest {
 
     private val dir: File = Files.createTempDirectory("flick-log").toFile()
 
+    private companion object {
+        const val DAY = 24L * 3600 * 1000
+    }
+
     @After fun tearDown() {
         dir.deleteRecursively()
     }
@@ -34,19 +38,97 @@ class DetailedLogFilesTest {
     }
 
     @Test
-    fun passingTheLimitRotatesCurrentIntoPrevious() {
-        val files = DetailedLogFiles(dir, rotateAboveBytes = 100)
+    fun theContractNumbers() {
+        assertEquals(1024L * 1024, DetailedLogFiles.ROTATE_ABOVE_BYTES)
+        assertEquals(12L * 1024 * 1024, DetailedLogFiles.CAP_BYTES)
+        assertEquals(9L * 24 * 3600 * 1000, DetailedLogFiles.MAX_AGE_MS)
+        assertEquals(4L * 1024 * 1024, DetailedLogFiles.REPORT_READ_BYTES)
+        assertEquals("old-20251209T021503120.log", DetailedLogFiles.segmentName(1_765_246_503_120))
+    }
+
+    @Test
+    fun passingTheLimitRotatesCurrentIntoAStampedSegment() {
+        var now = 1_765_246_503_120L
+        val files = DetailedLogFiles(dir, rotateAboveBytes = 100, now = { now++ })
         val lines = (1..30).map { "line %03d".format(it) } // 9 bytes each
         lines.forEach(files::append)
-        val previous = File(dir, "previous.log")
-        val current = File(dir, "current.log")
-        assertTrue(previous.exists())
-        assertTrue("previous holds at most one rotation's worth", previous.length() in 100L..109L)
-        assertTrue(current.length() <= 109L)
+        val segments = files.segments()
+        assertEquals("30 x 9 bytes rotate twice past 100", 2, segments.size)
+        segments.forEach { assertTrue(it.name, Regex("""old-\d{8}T\d{9}\.log""").matches(it.name)) }
+        segments.forEach { assertTrue("a segment holds one rotation's worth", it.length() in 100L..109L) }
+        assertFalse(File(dir, "previous.log").exists())
+        assertEquals("nothing is lost under the cap", lines, files.lines())
+    }
+
+    @Test
+    fun twoRotationsInOneMillisecondGetTwoSegments() {
+        val files = DetailedLogFiles(dir, rotateAboveBytes = 10, now = { 1_000L })
+        repeat(4) { files.append("0123456789") }
+        assertEquals(4, files.segments().size)
+        assertEquals(List(4) { "0123456789" }, files.lines())
+    }
+
+    @Test
+    fun theOldestSegmentsGoWhileTheDirectoryIsOverTheCap() {
+        var now = 1_765_246_503_120L
+        val files = DetailedLogFiles(dir, rotateAboveBytes = 100, capBytes = 350, now = { now += 1_000; now })
+        val lines = (1..200).map { "line %03d".format(it) }
+        lines.forEach(files::append)
+        files.flush()
+        val total = dir.listFiles()!!.sumOf { it.length() }
+        assertTrue("directory is $total bytes", total <= 350 + 109)
         val read = files.lines()
+        assertEquals("the newest lines are kept, in order", lines.takeLast(read.size), read)
+        assertTrue("about the cap's worth is kept: ${read.size}", read.size >= 24)
+    }
+
+    @Test
+    fun aSegmentOlderThanNineDaysGoesAtTheNextRotation() {
+        val now = 2_000_000_000_000L
+        dir.mkdirs()
+        val stale = File(dir, DetailedLogFiles.segmentName(now - 10 * DAY)).apply {
+            writeText("stale\n")
+            setLastModified(now - 10 * DAY)
+        }
+        val fresh = File(dir, DetailedLogFiles.segmentName(now - 8 * DAY)).apply {
+            writeText("fresh\n")
+            setLastModified(now - 8 * DAY)
+        }
+        val files = DetailedLogFiles(dir, rotateAboveBytes = 100, now = { now })
+        files.append("x")
+        assertFalse("the first open already prunes", stale.exists())
+        assertTrue(fresh.exists())
+        assertEquals(listOf("fresh", "x"), files.lines())
+    }
+
+    @Test
+    fun anOlderBuildsPreviousLogBecomesASegmentStampedWithItsMtime() {
+        dir.mkdirs()
+        val mtime = System.currentTimeMillis() - 3_600_000L
+        File(dir, "previous.log").apply {
+            writeText("from previous\n")
+            setLastModified(mtime / 1000 * 1000)
+        }
+        File(dir, "current.log").writeText("from current\n")
+        val files = DetailedLogFiles(dir)
+        files.append("new")
+        assertFalse(File(dir, "previous.log").exists())
+        assertEquals(listOf(DetailedLogFiles.segmentName(mtime / 1000 * 1000)), files.segments().map { it.name })
+        assertEquals(listOf("from previous", "from current", "new"), files.lines())
+    }
+
+    @Test
+    fun aReportReadStopsAtItsLimitNewestFirstAndReturnsOldestFirst() {
+        var now = 1_765_246_503_120L
+        val files = DetailedLogFiles(dir, rotateAboveBytes = 100, capBytes = 1_000_000, now = { now++ })
+        val lines = (1..300).map { "line %03d".format(it) } // 9 bytes each with the newline
+        lines.forEach(files::append)
+        assertTrue(files.segments().size > 20)
+        val read = files.lines(maxBytes = 250)
+        assertEquals(250 / 9, read.size)
         assertEquals(lines.takeLast(read.size), read)
-        assertEquals("line 030", read.last())
-        assertTrue("at most about two files are kept", read.size < 25)
+        assertEquals("line 300", read.last())
+        assertEquals(lines, files.lines())
     }
 
     @Test
@@ -57,7 +139,7 @@ class DetailedLogFilesTest {
         }
         val again = DetailedLogFiles(dir, rotateAboveBytes = 100)
         repeat(3) { again.append("new %03d".format(it)) }
-        assertTrue("80 + 24 bytes passed the limit", File(dir, "previous.log").exists())
+        assertEquals("80 + 24 bytes passed the limit", 1, again.segments().size)
         assertEquals("new 002", again.lines().last())
     }
 

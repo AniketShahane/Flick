@@ -31,26 +31,23 @@ object IncidentJournal {
     const val TAG = "FlickJournal"
 
     private const val FILE_NAME = "incident-journal.log"
-    private const val KEEP_LINES = 600
-    private const val REWRITE_ABOVE_LINES = 800
     private const val REPLAY_LINES = 100
     private const val DUMP_WAIT_MS = 500L
 
     private val writer = Executors.newSingleThreadExecutor { Thread(it, "flick-journal").apply { isDaemon = true } }
     private val installed = AtomicBoolean(false)
 
-    // Both touched only on [writer].
-    private var file: File? = null
-    private var lineCount = 0
+    // Touched only on [writer].
+    private var file: JournalFile? = null
 
     fun install(context: Context) {
         if (!installed.compareAndSet(false, true)) return
         val dir = runCatching { context.applicationContext.noBackupFilesDir }.getOrNull()
         submit {
-            val target = File(dir ?: return@submit, FILE_NAME)
-            val existing = storedLines(target)
-            file = target
-            lineCount = existing.size
+            val opened = JournalFile(File(dir ?: return@submit, FILE_NAME))
+            val existing = opened.lines()
+            opened.knownCount(existing.size)
+            file = opened
             for (line in existing.takeLast(REPLAY_LINES)) Log.i(TAG, "replay $line")
         }
         record("process_start", "version_code" to BuildConfig.VERSION_CODE)
@@ -72,7 +69,7 @@ object IncidentJournal {
      */
     fun dump(out: PrintWriter) {
         val lines = runCatching {
-            writer.submit(Callable { file?.let { storedLines(it) }.orEmpty() }).get(DUMP_WAIT_MS, TimeUnit.MILLISECONDS)
+            writer.submit(Callable { file?.lines().orEmpty() }).get(DUMP_WAIT_MS, TimeUnit.MILLISECONDS)
         }.getOrElse { emptyList() }
         out.println("$TAG lines=${lines.size}")
         for (line in lines) out.println(line)
@@ -81,7 +78,7 @@ object IncidentJournal {
 
     /** Every stored line, oldest first; null when the writer is busy past [timeoutMs]. */
     fun lines(timeoutMs: Long): List<String>? = runCatching {
-        writer.submit(Callable { file?.let { storedLines(it) }.orEmpty() }).get(timeoutMs, TimeUnit.MILLISECONDS)
+        writer.submit(Callable { file?.lines().orEmpty() }).get(timeoutMs, TimeUnit.MILLISECONDS)
     }.getOrNull()
 
     /** Waits at most [timeoutMs] for the lines already recorded to reach the file. */
@@ -94,12 +91,32 @@ object IncidentJournal {
     }
 
     private fun append(line: String) {
-        val target = file ?: return
+        file?.append(line)
+    }
+}
+
+/**
+ * The journal file: keeps [keepLines], trimmed back to that when it reaches [trimAtLines]
+ * (log-upload §2). Not thread-safe: [IncidentJournal] calls it from its one writer.
+ */
+internal class JournalFile(
+    private val target: File,
+    private val keepLines: Int = KEEP_LINES,
+    private val trimAtLines: Int = TRIM_AT_LINES,
+) {
+    private var lineCount = -1
+
+    fun knownCount(count: Int) {
+        lineCount = count
+    }
+
+    fun append(line: String) {
+        if (lineCount < 0) lineCount = lines().size
         target.appendText(line + "\n")
         lineCount++
-        if (lineCount <= REWRITE_ABOVE_LINES) return
-        val kept = storedLines(target).takeLast(KEEP_LINES)
-        val staging = File(target.parentFile, "$FILE_NAME.tmp")
+        if (lineCount < trimAtLines) return
+        val kept = lines().takeLast(keepLines)
+        val staging = File(target.parentFile, target.name + ".tmp")
         staging.writeText(kept.joinToString(separator = "\n", postfix = "\n"))
         if (!staging.renameTo(target)) {
             staging.delete()
@@ -108,7 +125,12 @@ object IncidentJournal {
         lineCount = kept.size
     }
 
-    private fun storedLines(target: File): List<String> =
+    fun lines(): List<String> =
         runCatching { if (target.exists()) target.readLines().filter { it.isNotEmpty() } else emptyList() }
             .getOrElse { emptyList() }
+
+    companion object {
+        const val KEEP_LINES = 4_000
+        const val TRIM_AT_LINES = 5_000
+    }
 }
