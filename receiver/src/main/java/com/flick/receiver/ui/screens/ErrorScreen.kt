@@ -88,7 +88,7 @@ fun ErrorScreen(
     // whatever is arriving.
     val retained = LocalShellRetained.current
     LaunchedEffect(face) { if (!retained) runCatching { actionFocus.requestFocus() } }
-    LogUiError(where = "error_screen", what = errorTitleRes(face, beforeReady))
+    if (!retained) LogUiError(where = "error_screen", what = errorTitleRes(face, beforeReady))
 
     // The whole entrance: one fade, no geometry. Read inside the layer block so
     // even that costs no recomposition. The card shows [shownFace], not [face]: a
