@@ -1,5 +1,6 @@
 package com.flick.receiver.ui.screens
 
+import com.flick.receiver.util.LogUiError
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -333,7 +334,10 @@ private fun statusLine(state: OnlineSubtitleState): String? = when (val phase = 
     } else {
         null
     }
-    is OnlineSubtitlePhase.Failed -> stringResource(failureSentence(phase.reason))
+    is OnlineSubtitlePhase.Failed -> {
+        LogUiError(where = "find_subtitles", what = failureSentence(phase.reason), cause = phase.reason.name)
+        stringResource(failureSentence(phase.reason))
+    }
     is OnlineSubtitlePhase.Downloading, is OnlineSubtitlePhase.Attached -> null
 }
 

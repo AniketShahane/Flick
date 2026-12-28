@@ -1,5 +1,7 @@
 package com.flick.receiver.ui.screens
 
+import com.flick.receiver.util.LogUiError
+import com.flick.receiver.util.UiError
 import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -157,6 +159,7 @@ private fun ProgressCard(detail: String, fraction: Float, modifier: Modifier = M
 
 @Composable
 private fun FailureCard(reason: UpdateFailure?, modifier: Modifier = Modifier) {
+    LogUiError(where = "update", what = failureText(reason), cause = reason?.name ?: UiError.NONE)
     GlassPanel(
         modifier = modifier
             .padding(bottom = FlickSpace.Sm)
@@ -199,6 +202,8 @@ private fun BlockedCard(
     val openFocus = remember { FocusRequester() }
     var unresolved by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { landTvFocus(openFocus, openFocus) { false } }
+    LogUiError(where = "update", what = R.string.update_blocked_title)
+    if (unresolved) LogUiError(where = "update", what = R.string.update_settings_fallback)
     BackHandler(onBack = onDismiss)
     GlassPanel(
         modifier = modifier.width(520.dp),

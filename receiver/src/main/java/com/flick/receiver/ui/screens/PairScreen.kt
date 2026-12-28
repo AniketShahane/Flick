@@ -1,5 +1,6 @@
 package com.flick.receiver.ui.screens
 
+import com.flick.receiver.util.LogUiError
 import android.os.SystemClock
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -782,6 +783,7 @@ private fun ManualEntryCard(
             label = "pairSaveFailed",
         ) {
             (saveFailedLabel ?: retainedSaveFailed)?.let { label ->
+                LogUiError(where = "pair", what = R.string.pair_save_failed_title)
                 Column(verticalArrangement = Arrangement.spacedBy(FlickSpace.Sm)) {
                     Text(
                         text = stringResource(R.string.pair_save_failed_title),
@@ -838,6 +840,7 @@ private fun ManualEntryCard(
             label = "pairFooter",
         ) { footer ->
             if (footer.locked) {
+                LogUiError(where = "pair", what = R.string.pair_locked)
                 // The countdown renders against the lockout's own real deadline, on the
                 // same timebase [rotationLine] already uses — so this obeys the screen's
                 // rule rather than bending it. The flat line stands in only when there is
@@ -945,6 +948,7 @@ private fun PairingSealedCard(resumeFailed: Boolean, modifier: Modifier = Modifi
                 tint = FlickRoom.Caution,
                 modifier = Modifier.size(FlickDimens.GlyphMedium),
             )
+            LogUiError(where = "pair", what = R.string.pair_sealed_title)
             Text(
                 text = stringResource(R.string.pair_sealed_title),
                 style = FlickType.display(sizeSp = 22),
@@ -966,6 +970,7 @@ private fun PairingSealedCard(resumeFailed: Boolean, modifier: Modifier = Modifi
             exit = flickRevealExit(),
             label = "pairResumeFailed",
         ) {
+            LogUiError(where = "pair", what = R.string.pair_resume_failed_title)
             Column(verticalArrangement = Arrangement.spacedBy(FlickSpace.Sm)) {
                 Text(
                     text = stringResource(R.string.pair_resume_failed_title),
@@ -1086,6 +1091,11 @@ private fun PairNetworkCard(face: PairNetworkFace, modifier: Modifier = Modifier
                 tint = FlickRoom.Caution,
                 modifier = Modifier.size(FlickDimens.GlyphMedium),
             )
+            when (face) {
+                PairNetworkFace.NO_BIND -> LogUiError(where = "pair", what = R.string.pair_bind_failed_title)
+                PairNetworkFace.NOT_SITE_LOCAL -> LogUiError(where = "pair", what = R.string.pair_not_site_local_title)
+                else -> Unit
+            }
             Text(
                 text = stringResource(
                     when (face) {
@@ -1188,6 +1198,7 @@ private fun QrColumn(
             exit = flickRevealExit(),
             label = "pairNotDiscoverable",
         ) {
+            LogUiError(where = "pair", what = R.string.pair_not_discoverable)
             Text(
                 text = stringResource(R.string.pair_not_discoverable),
                 style = FlickType.body(sizeSp = 14),

@@ -1,5 +1,6 @@
 package com.flick.receiver.ui.library
 
+import com.flick.receiver.util.LogUiError
 import android.os.SystemClock
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -157,6 +158,7 @@ fun UpNextCard(
                     if (!offer.stillWatching && autoplayAt != null) CountdownRing(autoplayAt)
                 }
                 if (failure != null) {
+                    LogUiError(where = "up_next", what = failureText(LibraryFormat.failureCopy(failure)), cause = failure.name)
                     Text(
                         text = stringResource(failureText(LibraryFormat.failureCopy(failure))),
                         style = FlickType.body(sizeSp = 14, weight = FontWeight.Medium),

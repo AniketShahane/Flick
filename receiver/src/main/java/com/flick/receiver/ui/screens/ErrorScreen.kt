@@ -1,5 +1,7 @@
 package com.flick.receiver.ui.screens
 
+import androidx.annotation.StringRes
+import com.flick.receiver.util.LogUiError
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
@@ -86,6 +88,7 @@ fun ErrorScreen(
     // whatever is arriving.
     val retained = LocalShellRetained.current
     LaunchedEffect(face) { if (!retained) runCatching { actionFocus.requestFocus() } }
+    LogUiError(where = "error_screen", what = errorTitleRes(face, beforeReady))
 
     // The whole entrance: one fade, no geometry. Read inside the layer block so
     // even that costs no recomposition. The card shows [shownFace], not [face]: a
@@ -170,6 +173,28 @@ fun ErrorScreen(
             }
         }
     }
+}
+
+/** The title [errorCopyFor] shows for [face], as `ui_error` names it. */
+@StringRes
+internal fun errorTitleRes(face: ReceiverErrorFace, beforeReady: Boolean): Int = when (face) {
+    ReceiverErrorFace.VIDEO_CODEC_UNSUPPORTED -> R.string.error_video_codec_title
+    ReceiverErrorFace.VIDEO_FORMAT_UNSUPPORTED -> R.string.error_video_format_title
+    ReceiverErrorFace.HDR_PROFILE_UNSUPPORTED -> R.string.error_hdr_title
+    ReceiverErrorFace.CONTAINER_UNSUPPORTED -> R.string.error_container_title
+    ReceiverErrorFace.MEDIA_MALFORMED -> R.string.error_malformed_title
+    ReceiverErrorFace.DECODER_UNAVAILABLE -> R.string.error_decoder_title
+    ReceiverErrorFace.DECODER_TAKEN -> R.string.error_decoder_taken_title
+    ReceiverErrorFace.AUDIO_OUTPUT_REFUSED -> R.string.error_audio_output_title
+    ReceiverErrorFace.STARTUP_TIMEOUT -> R.string.error_startup_title
+    ReceiverErrorFace.SENDER_REFUSED -> R.string.error_refused_title
+    ReceiverErrorFace.SENDER_NOT_SERVING -> R.string.error_not_serving_title
+    ReceiverErrorFace.PHONE_UNREACHABLE ->
+        if (beforeReady) R.string.error_unreachable_title_beforestart else R.string.error_unreachable_title
+    ReceiverErrorFace.LINK_LOST -> R.string.error_link_lost_title
+    ReceiverErrorFace.TV_NETWORK_CHANGED -> R.string.error_tv_network_title
+    ReceiverErrorFace.PICTURE_STOPPED -> R.string.error_picture_stopped_title
+    ReceiverErrorFace.PLAYBACK_STOPPED -> R.string.error_stopped_title
 }
 
 /** The two lines a face puts on screen, resolved together so neither can be orphaned. */

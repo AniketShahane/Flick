@@ -1,5 +1,6 @@
 package com.flick.receiver.ui.library
 
+import com.flick.receiver.util.LogUiError
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
@@ -194,6 +195,8 @@ fun LibraryScreen(
     val state = hub.state.collectAsState()
     val epoch = remember(state) { derivedStateOf { state.value.epoch } }
     val ui = remember(hub, loader, thumbnails, epoch) { LibraryUi(hub, loader, thumbnails, epoch) }
+    val linkLost by remember(state) { derivedStateOf { state.value.link == LibraryLink.LOST } }
+    if (linkLost) LogUiError(where = "library", what = R.string.libui_reconnecting)
     val modal = remember { LibraryModal() }
     CompositionLocalProvider(
         LocalHouseLit provides false,
@@ -601,6 +604,12 @@ private fun PlayStatus(state: LibraryState, modifier: Modifier = Modifier) {
             )
         }
         if (play is LibraryPlay.Failed) {
+            LogUiError(
+                where = "library",
+                what = failureText(LibraryFormat.failureCopy(play.reason)),
+                cause = play.reason.name,
+                key = play,
+            )
             Text(
                 text = stringResource(failureText(LibraryFormat.failureCopy(play.reason))),
                 style = FlickType.body(sizeSp = 14, weight = FontWeight.Medium),
