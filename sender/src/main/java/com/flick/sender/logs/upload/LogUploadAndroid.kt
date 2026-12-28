@@ -26,6 +26,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.ZoneId
+import java.util.concurrent.atomic.AtomicReference
 
 private const val AREA = "upload"
 
@@ -89,8 +90,17 @@ internal class AndroidUploadHost(
         // Main only for the TV logs' own state; their copies are read on IO inside.
         val collected = withContext(Dispatchers.Main) { tvLogs.collect(live = !phone.busy()) }
         val now = System.currentTimeMillis()
-        // Not cancellable while the segments open, so a cancel can never drop them unclosed.
-        val own = withContext(NonCancellable + Dispatchers.IO) { PhoneLogs.uploadSections(context, collected.app) }
+        // The block always finishes, but withContext drops its result when the caller is cancelled
+        // on the way back, so the segments are held here to be closed then.
+        val opened = AtomicReference<PhoneLogs.UploadSections?>(null)
+        val own = try {
+            withContext(NonCancellable + Dispatchers.IO) {
+                PhoneLogs.uploadSections(context, collected.app).also { opened.set(it) }
+            }
+        } catch (e: Throwable) {
+            opened.getAndSet(null)?.close()
+            throw e
+        }
         try {
             currentCoroutineContext().ensureActive()
             return withContext(Dispatchers.Default) {
