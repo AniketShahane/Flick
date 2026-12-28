@@ -2985,12 +2985,14 @@ class PlayerController(context: Context) : SessionPlayer {
     override fun selectAudioTrack(index: Int, via: String): AudioTrackPick {
         val exo = player ?: return AudioTrackPick.NO_PLAYER.also {
             FlickLog.i("player", "audioTrack drop reason=${it.wire} index=$index via=$via")
+            AudioTrackJournal.record(it.wire, via, null)
         }
         val (pick, track) = pickAudioTrack(exo, index)
         // A pick of the track already playing becomes the choice too; see above.
         if ((pick == AudioTrackPick.APPLY || pick == AudioTrackPick.ALREADY_SELECTED) && track != null) {
             audioChoice = AudioTrackChoice(index, track.language)
         }
+        AudioTrackJournal.record(pick.wire, via, track)
         if (pick != AudioTrackPick.APPLY || track == null) {
             FlickLog.i("player", "audioTrack drop reason=${pick.wire} index=$index via=$via")
             return pick

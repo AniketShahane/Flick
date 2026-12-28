@@ -54,7 +54,10 @@ class TvLibraryTest {
         scope = scope,
         workDispatcher = dispatcher,
         creditsStorage = credits,
+        syncJournal = { fields -> sync += fields.associate { (k, v) -> k to v.toString() } },
     )
+
+    private val sync = mutableListOf<Map<String, String>>()
 
     private fun connect(keyId: String = KEY_A, valid: Boolean = true): FakeLink {
         val link = FakeLink()
@@ -67,6 +70,27 @@ class TvLibraryTest {
         assertEquals(TvLibrary.Verdict.CONTINUE, hub.onFrame(link, PhoneFrame.CatPart(rev, 0, items)))
         assertEquals(TvLibrary.Verdict.CONTINUE, hub.onFrame(link, PhoneFrame.CatEnd(rev)))
         scope.runCurrent()
+    }
+
+    @Test
+    fun catalogsPatchesRefreshesAndAppliesAreJournaled() {
+        val link = connect()
+        deliver(link, listOf(E1, E2))
+        hub.onFrame(link, PhoneFrame.CatPatch(REV2, REV1, emptyList(), emptyList()))
+        hub.refresh()
+        dispatcher.scheduler.advanceTimeBy(700L)
+        deliver(link, listOf(E1), REV2)
+        assertEquals(
+            listOf(
+                mapOf("step" to "catalog", "items" to "2", "ms" to "0", "result" to "ok"),
+                mapOf("step" to "apply", "items" to "2", "ms" to "0", "result" to "ok"),
+                mapOf("step" to "patch", "items" to "-1", "ms" to "0", "result" to "need_full"),
+                mapOf("step" to "catalog", "items" to "1", "ms" to "0", "result" to "ok"),
+                mapOf("step" to "refresh", "items" to "1", "ms" to "700", "result" to "ok"),
+                mapOf("step" to "apply", "items" to "1", "ms" to "0", "result" to "ok"),
+            ),
+            sync,
+        )
     }
 
     @Test

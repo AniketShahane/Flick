@@ -13,6 +13,7 @@ import com.flick.receiver.net.ExternalSubtitle
 import com.flick.receiver.net.PreflightProbe
 import com.flick.receiver.net.ProbeResult
 import com.flick.receiver.player.AudioTrackInfo
+import com.flick.receiver.player.AudioTrackJournal
 import com.flick.receiver.player.AudioTrackPick
 import com.flick.receiver.player.CastStats
 import com.flick.receiver.player.CastStatsTokens
@@ -985,6 +986,7 @@ class SessionController(
             if (owedAudioTrack == null || !current(castId)) return@launch
             owedAudioTrack = null
             FlickLog.i("cast", "audioTrack answer reason=unconfirmed castIdFp=${FlickLog.fp(castId)}")
+            AudioTrackJournal.record("unconfirmed", "phone", latestAudioTracks.getOrNull(index))
             emitAudioTracks(castId, forced = true)
         }
     }
