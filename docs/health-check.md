@@ -11,8 +11,9 @@ standing choices; nothing private belongs in this file.
    `<batch>-p<k>of<n>.txt.gz`; earlier weekly results live under `health/`.
 2. The window is the 7 days before the run, in UTC: `--since` = run time − 7 d, `--until` = run
    time.
-3. Run the tool on the whole `logs/` tree (it clips to the window and dedupes overlaps), with last
-   week's metrics as the baseline:
+3. Run the tool on the whole `logs/` tree (it clips to the window, reads every gzip member and
+   counts a line once however many batches or bundles repeat it), with last week's metrics as
+   the baseline:
 
    ```sh
    python3 -I scripts/health/flick_health.py <logs-repo>/logs \
@@ -30,7 +31,8 @@ standing choices; nothing private belongs in this file.
   device, app versions and up to three pointer timestamps.
 - For each finding open the raw batches around its pointers (`zcat`, or Python's `gzip`, which
   reads every gzip member) and read the journal, the detailed log and the system log of **both**
-  devices around that time. The two clocks differ: the batch header gives the TV's skew.
+  devices around that time. The two clocks differ: a `TV n: live` header line gives the TV's
+  skew; for a copied TV, line up the two devices by shared events (a cast start on both).
 - Tie it to code: find the call site that wrote the line, then the path that led there. A finding
   is a bug only once the code shows how it happened. "Expected" outcomes (the person stopped a
   cast, the TV was switched off) are not bugs; say so in the report.

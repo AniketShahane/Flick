@@ -39,23 +39,29 @@ fuller logging are in every build.
 ## 3. Fuller logging (both apps)
 
 New journal events, in `IncidentLine` / `JournalLine` grammar (values are booleans, numbers
-or tokens; never a name, title, path, address, id or key). Each module may add fields; none
-may remove one. Existing events stay as they are.
+or tokens; never a name, title, path, address, id or key). Fields may be added; none may be
+removed or renamed, and the weekly tool (`scripts/health/flick_health.py`) reads exactly the
+vocabulary below, so a change here changes the tool too. A number that was never measured is
+**left out**, never written as `-1` (exceptions: `tv_version`, `from_code`, `to_code` and
+`token_days` use `-1` for "unknown"). Existing events stay as they are.
 
-| Event | App | When | Fields (at least) |
+| Event | App | When | Fields |
 | --- | --- | --- | --- |
-| `app_start` | both | first frame after a cold process start | `kind=cold`, `first_frame_ms` (process start → first frame), `version_code` |
-| `ui_error` | both | every error or failure the person is shown: snackbar, toast, dialog, inline error state, failure notification | `where` (screen token), `what` (the string resource's entry name, e.g. `subtitle_load_failed`), `cause` (exception simple name or `none`) |
-| `cast_summary` | both | once per cast, when it ends for any reason | phone: `outcome`, `start_ms` (tap → TV playing), `watched_s`, `served_mb`, `reconnects`, `longest_drop_ms`, `tv_version`; TV: `outcome`, `ttff_ms`, `watched_s`, `rebuffers`, `rebuffer_ms`, `dropped_frames`, `video` (codec token), `hdr` (`none`/`hdr10`/`hdr10plus`/`hlg`/`dv`), `height`, `decoder` (dots → `_`), `peak_kbps` where known |
-| `subtitle_load` | both | a subtitle is searched, downloaded, picked, sent or loaded | `source` (`sidecar`/`embedded`/`opensubtitles`), `step` (`search`/`download`/`pick`/`send`/`load`), `format` (`srt`/`vtt`/`ass`/`ssa`/`ttml`/`unknown`), `result` (`ok`/`none`/`fail`), `cause` |
-| `audio_track` | TV | a track is chosen or switching fails | `result`, `codec` token, `channels` |
-| `update_result` | both | phone self-update, phone→TV update, TV self-install finish or fail | `kind` (`phone_self`/`tv_push`/`tv_install`), `step`, `result`, `from_code`, `to_code`, `cause` |
-| `library_sync` | both | phone pushes the catalog / TV applies it / TV refresh finishes | `step`, `items`, `ms`, `result` |
-| `log_upload` | phone | each upload run (§7) | `result`, `files`, `batch_kb`, `outbox`, `token_days` (`-1` unknown) |
+| `app_start` | both | first frame of MainActivity, once per process | `kind` (`cold` / `process_reused`), `first_frame_ms` (process start → first frame, **cold only**), `create_to_frame_ms` (always), `version_code`; TV adds `first` (`service`/`wake_activity`/`install_receiver`/`replaced_receiver`) when reused |
+| `ui_error` | both | every error or failure the person is shown, once per appearance | `where` (screen token), `what` (string resource entry name), `cause` (`none`, an exception simple name ≤ 40 chars, an enum name, or a fixed token) |
+| `cast_summary` | phone | once per cast, whichever way it ends | `outcome` (`failed` `stopped` `finished` `tv_stopped` `cancelled` `replaced` `retried` `recovered` `superseded` `abandoned` `ended`), `code`, `start_ms` (person's tap → TV playing; absent if it never played), `watched_s` (time the TV reported playing, not counting control-link outages), `served_mb`, `reconnects`, `longest_drop_ms`, `tv_version` |
+| `cast_summary` | TV | once per cast, whichever way it ends | `cast`, `outcome` (`replaced` `dropped_by_phone` `forgotten` `cancelled` `stopped` `control_lost` `local_teardown` `failed`), `ttff_ms` (absent if no frame), `watched_s`, `rebuffers`, `rebuffer_ms`, `dropped_frames`, `video` (codec token; Dolby Vision as its `d???` profile token), `hdr` (`none`/`hdr10`/`hlg`/`dv`; HDR10+ reads as `hdr10`), `height`, `decoder` (`.` → `_`), `peak_kbps` and `avg_kbps` (each only if the file declares it), `startups` (players started, summed); `failed` adds `code`, `before_ready` |
+| `subtitle_load` | phone | search, download, pick, send | `source` (`opensubtitles`/`sidecar`/`remembered`), `step` (`search`/`download`/`pick`/`send`), `format` (`srt`/`vtt`/`ass`/`ssa`/`ttml`/`unknown`), `result` (`ok`/`none`/`fail`/`owed`), `cause`; `via` (`phone`/`tv`: `tv` rows repeat work the TV journals itself) |
+| `subtitle_load` | TV | search, download, load | `source` (`sidecar`/`embedded`/`opensubtitles`), `step` (`search`/`download`/`load`), `format`, `result` (`ok`/`none`/`fail`, one `fail` per subtitle), `cause` |
+| `audio_track` | TV | a track is chosen or switching fails | `result` (`apply`/`already_selected` succeed; `unknown_index`/`unsupported`/`no_player`/`unconfirmed` fail), `via`, `codec`, `channels` |
+| `update_result` | both | phone self-update, phone→TV update, TV install | `kind` (`phone_self`/`tv_push`/`tv_install`), `step`, `result` (only `fail` is a failure; `ok` `none` `available` `committed` `superseded` `stale` are not), `from_code`, `to_code`, `cause` |
+| `library_sync` | both | phone pushes / TV applies the catalog / TV refresh | `step`, `items`, `ms`, `result` (`ok`; `need_full` is a normal recovery; `fail`/`violation` are failures) |
+| `log_upload` | phone | each upload run (§7) | `result`, `files`, `batch_kb`, `outbox`, `token_days`, `metered` |
 
 `ui_error` is written by one helper per app that takes the `@StringRes` id and the screen,
 so a new error message cannot be shown without its line. Detailed-log (`FlickLog`) lines may
-add context, still masked later.
+add context, still masked later. The detailed log's crash head is `[crash] uncaught thread=…
+type=…` on the phone and `[crash] thread=… type=…` on the TV.
 
 ## 4. Settings (phone, Diagnostics sheet)
 
@@ -71,7 +77,11 @@ Below **Share logs**, a **Daily upload** block:
   starts at once.
 - **On:** "Uploading daily to `owner/name`", the last result ("Last upload 3 h ago", "Not
   uploaded yet", or the last failure), "Token expires in N days" once N ≤ 21, **Upload now**
-  and **Turn off**. Turn off deletes the token, the outbox and the cursors.
+  and **Turn off**. Turn off deletes the token, the repository name and the outbox (named as
+  `outbox batch … deleted unsent` in the next batch); it keeps the cursors, so setting up
+  again never re-sends lines already sent.
+- **Stopped** (token refused, repository missing, public, moved, or the token cannot write):
+  the reason, **Try again** (same token), **Set up** and **Turn off**.
 
 All text in `strings.xml`.
 
@@ -82,7 +92,7 @@ All text in `strings.xml`.
   `noBackupFilesDir/log-upload/token.bin`. The repository name sits beside it in plain text.
   If the key is gone or decryption fails, the state is **needs setup**.
 - Never in a build, a log line, the journal, a batch, an exception message or the UI after
-  saving. `LogMasker` gains a rule, applied first: `github_pat_[A-Za-z0-9_]{20,}` and
+  saving. Store and schedule are one non-cancellable step, so the sheet and storage agree. `LogMasker` gains a rule, applied first: `github_pat_[A-Za-z0-9_]{20,}` and
   `gh[pousr]_[A-Za-z0-9]{30,}` become `<token>`.
 - Expiry: every GitHub response's `GitHub-Authentication-Token-Expiration` header (e.g.
   `2027-12-28 19:00:00 UTC`) is stored from every answer in 200–499 except `401`; absent
@@ -108,8 +118,14 @@ and keeps the result as the copy. Extra refresh (amends `logs-channel.md` §6): 
 cast ends**, if control v2 is still authenticated, the TV is not busy and the copy is older
 than 2 minutes, the phone fetches a copy, so playback lines reach the phone soon after a film.
 
-**Gaps.** If a section's oldest line on hand is stamped after its cursor (the device rotated
-lines away before they were copied), the batch header names the gap. The first batch after
+**Gaps.** If a `journal` or `log` section's oldest line on hand is stamped after its cursor
+(the device rotated lines away before they were copied), the batch header names the gap.
+`system` and `exits` are rolling windows and never report gaps. A section that says
+`(unavailable: …)` keeps that line under a cursor. Lines stamped before the cursor (a clock
+stepped back) are not sent again.
+
+**Names.** Besides the TVs paired now, the masker gets every TV name the phone saw in the
+last 30 days (`tv-names.txt`, phone only, never uploaded); those become `TV (former)`. The first batch after
 setup has no cursor and holds everything kept.
 
 ### 6.2 Layout
@@ -166,28 +182,36 @@ section.
   headers `Authorization: Bearer <token>`, `Accept: application/vnd.github+json`,
   `X-GitHub-Api-Version: 2022-11-28`, `User-Agent: Flick/<versionName>`. HTTPS only, no
   redirects followed, 30 s per request.
-- **Outcomes:** `201` → delete the outbox file. `422` whose message says the file exists →
-  already delivered, delete. `401` → **token refused**: stop uploading until the person sets
-  up again (batches keep collecting). `404` → **repository not found**: same. `403`/`429`
-  with rate limiting → stop this run. `409`, `5xx`, network → next run. Any other `4xx`
-  (e.g. a `403` because the token lacks Contents: write, or a `422` that is not "file exists")
-  is **rejected** and retried next run. At most 20 files per run; sending stops 2 minutes
-  after the run started (building the batch is not time-limited, but gives way to a cast).
-- **When:** a `JobScheduler` periodic job (id 7302) every 24 h (flex 4 h), unmetered network,
-  battery not low, persisted across reboots. A run builds a batch if the last batch is at
-  least 20 h old, then drains the outbox. Also: **Upload now** and a successful setup (always
-  build a batch), and once per process, 15 s after the app comes to the foreground or 90 s
-  after a cast ends, when the last successful run is over 30 h old and the network is
-  unmetered.
+- **Before sending:** each run first calls `GET /repos/{owner}/{name}`; unless it answers
+  `200` with `"private": true` nothing is sent (`repo_public` stops; an unreadable `200` or a
+  `5xx` is retried later).
+- **Outcomes:** `201`/`200` → delete the outbox file. `422` whose message says the file exists
+  → already delivered, delete. `401`/`404` → confirmed with `GET /repos`; only if that also
+  refuses does uploading stop (**token refused** / **repository not found**), otherwise the
+  file counts as refused. `403` with rate limiting or `429` → stop this run. Any other `403`
+  → **no permission** (stops). `3xx` → **repository moved** (stops). `409`, `5xx`, network →
+  next run. Any other `4xx` is a per-file refusal; later files still go, and a file refused 5
+  times is deleted and named in the next batch (`outbox part <file> deleted after 5
+  refusals`). A stop lasts until **Save** or **Try again**; batches keep collecting. At most
+  20 files per run; sending stops 2 minutes after the run started (building the batch is not
+  time-limited, but gives way to a cast). Each delivered file is recorded as it lands.
+- **When:** a `JobScheduler` periodic job (id 7302) every 24 h (flex 4 h), any connected
+  non-roaming network, battery not low, persisted across reboots. A run builds a batch if the
+  last batch is at least 20 h old, then drains the outbox. On a metered network (or one that
+  cannot be read) a run sends at most 1 MiB of gzip; a VPN usually reports itself metered, and
+  daily batches are far smaller. **Upload now**, **Try again** and a successful setup build a
+  batch at once and send everything. Also once per process, 15 s after the app comes to the
+  foreground or 90 s after a cast ends, when the last successful run is over 30 h old.
 - **Never while busy:** a cast is starting or playing, or a TV update, TV setup or phone
   self-update holds the TV or the network (incl. a self-update download). A busy run ends at
   once and the job retries with backoff (30 min, linear); a cast that starts mid-run cancels
-  it.
-- **Recorded:** one `log_upload` journal line per run (§3) and `[upload]` detailed-log lines;
-  never the token, never the repository name. `result` is one of `ok`, `partial` (file or time
-  limit left files), `busy`, `token_refused`, `repo_not_found`, `rate_limited`, `conflict`,
+  it. All parsing, masking, gzip and request building run off the main thread.
+- **Recorded:** one `log_upload` journal line per run and `[upload]` detailed-log lines;
+  never the token, never the repository name. `result` is one of `ok`, `partial` (file, time
+  or metered limit left files), `busy`, `token_refused`, `repo_not_found`, `repo_public`,
+  `no_permission`, `repo_moved` (these five stop uploading), `rate_limited`, `conflict`,
   `server`, `network`, `rejected`, `stopped`, `needs_setup`, `failed`; `token_days` is `-1`
-  for unknown or no expiry.
+  for unknown or no expiry; `metered` is `true`/`false`.
 
 ## 8. Tests
 
