@@ -14,6 +14,8 @@ import com.flick.receiver.net.PreflightProbe
 import com.flick.receiver.net.ProbeResult
 import com.flick.receiver.player.AudioTrackInfo
 import com.flick.receiver.player.AudioTrackPick
+import com.flick.receiver.player.CastStats
+import com.flick.receiver.player.CastStatsTokens
 import com.flick.receiver.player.PlaybackFailureClassifier
 import com.flick.receiver.player.PlaybackPhase
 import com.flick.receiver.player.SessionPlayer
@@ -199,6 +201,8 @@ class SessionController(
     private val directLink: DirectLinkGuard = DirectLinkGuard.None,
     /** Where each film's picture last stopped on this TV; in memory only unless given a store. */
     private val resumePoints: ResumePoints = ResumePoints(),
+    /** Where each cast's one `cast_summary` goes (log-upload §3). */
+    private val castSummary: (List<Pair<String, Any?>>) -> Unit = { IncidentJournal.record("cast_summary", *it.toTypedArray()) },
 ) : ControlCommands {
     var stage by mutableStateOf<MediaStage>(MediaStage.None)
         private set
@@ -292,6 +296,13 @@ class SessionController(
     /** The phone's applied pick that no listing has confirmed yet, and its fallback answer. */
     private var owedAudioTrack: Int? = null
     private var owedAudioAnswerJob: Job? = null
+
+    /** The cast the open `cast_summary` is about; null once it has been written. */
+    private var summaryCastId: String? = null
+    private var summaryAcceptedMs = 0L
+    private var summaryFirstFrameMs = NO_FIRST_FRAME
+    /** Whether a player was ever started for it: until then the player's counters are the last cast's. */
+    private var summaryPlayerStarted = false
 
     /**
      * The last cast a stop command ended: the phone's Stop or this TV's Back. Set before the
@@ -459,8 +470,10 @@ class SessionController(
         keyId: String?,
     ): ControlCastResult {
         this.castId?.takeIf { it != castId }?.let {
+            closeSummary(it, "replaced")
             IncidentJournal.record("cast_end", "cast" to journalId(it), "reason" to "replaced")
         }
+        openSummary(castId)
         // Before the invalidate, and before the lookup below: the film this load replaces
         // may be the very one it is picking back up.
         rememberStop()
@@ -692,6 +705,7 @@ class SessionController(
             delay(CastReattachPolicy.RETURNED_GRACE_MS)
             if (returnedLease != leaseGeneration || orphan?.castId != held.castId || castId != held.castId) return@launch
             FlickLog.w("cast", "orphan dropped by its phone castIdFp=${FlickLog.fp(held.castId)}")
+            closeSummary(held.castId, "dropped_by_phone")
             IncidentJournal.record("cast_end", "cast" to journalId(held.castId), "reason" to "dropped_by_phone")
             invalidateToNone(clearRetained = true)
         }
@@ -714,6 +728,7 @@ class SessionController(
         val held = orphan ?: return
         if (keyId != null && held.keyId != keyId) return
         FlickLog.i("cast", "orphan forgotten castIdFp=${FlickLog.fp(held.castId)}")
+        closeSummary(held.castId, "forgotten")
         IncidentJournal.record("cast_end", "cast" to journalId(held.castId), "reason" to "forgotten")
         invalidateToNone(clearRetained = true, keepPoint = false)
     }
@@ -729,6 +744,7 @@ class SessionController(
             fail(castId, generation, CastFailureCode.UNKNOWN, false, beforeReady = true)
             return
         }
+        if (summaryCastId == castId) summaryPlayerStarted = true
         controller.playStartup(
             url = url,
             startMs = startupPositionMs,
@@ -738,6 +754,7 @@ class SessionController(
                 if (!gate.isCurrent(castId, generation)) return@firstFrame
                 startupDeadlineJob?.cancel()
                 startupDeadlineJob = null
+                if (summaryCastId == castId && summaryFirstFrameMs == NO_FIRST_FRAME) summaryFirstFrameMs = clock()
                 // The live lease, not the one captured at prepare: a takeover can have
                 // moved the cast to the phone's new socket while it was still starting.
                 stage = MediaStage.Active(castId, controlLeaseGeneration ?: lease)
@@ -871,6 +888,7 @@ class SessionController(
             "before_ready" to beforeReady,
             "status" to (status ?: -1),
         )
+        closeSummary(id, "failed", "code" to code, "before_ready" to beforeReady)
         // Safe from inside the probe coroutine itself: nothing suspends after fail() there,
         // and its finally still releases the hold.
         probeJob?.cancel(); probeJob = null
@@ -1002,12 +1020,14 @@ class SessionController(
 
     override fun onCancelLoad(castId: String): Boolean {
         if (!current(castId)) return false
+        closeSummary(castId, "cancelled")
         IncidentJournal.record("cast_end", "cast" to journalId(castId), "reason" to "cancelled")
         invalidateToNone()
         return true
     }
     override fun onStop(castId: String): Boolean {
         if (!current(castId)) return false
+        closeSummary(castId, "stopped")
         IncidentJournal.record("cast_end", "cast" to journalId(castId), "reason" to "stopped")
         lastStoppedCastId = castId
         retainedResult = ControlCastResult.Stopped(castId)
@@ -1059,7 +1079,10 @@ class SessionController(
         }
         val explains = reason.announces && id != null && stage !is MediaStage.None
         if (!explains) {
-            id?.let { IncidentJournal.record("cast_end", "cast" to journalId(it), "reason" to "control_lost", "lost" to reason) }
+            id?.let {
+                closeSummary(it, "control_lost")
+                IncidentJournal.record("cast_end", "cast" to journalId(it), "reason" to "control_lost", "lost" to reason)
+            }
             // A forgotten phone is owed no memory of what it was watching.
             invalidateToNone(clearRetained = true, keepPoint = reason != ControlLossReason.FORGOTTEN)
             return
@@ -1132,6 +1155,7 @@ class SessionController(
     private fun announceControlLoss(id: String) {
         val beforeReady = TerminalPhase.beforeReady(stage)
         val lease = controlLeaseGeneration
+        closeSummary(id, "control_lost")
         rememberStop()
         invalidate(clearRetained = true)
         controller.stop()
@@ -1179,7 +1203,10 @@ class SessionController(
     fun forceLocalTeardown(leftAs: CastFailureCode? = null): LocalTeardown {
         val result = LocalTeardown(castId, TerminalPhase.beforeReady(stage))
         val failed = retainedResult as? ControlCastResult.Failed
-        result.castId?.let { IncidentJournal.record("cast_end", "cast" to journalId(it), "reason" to "local_teardown") }
+        result.castId?.let {
+            closeSummary(it, "local_teardown")
+            IncidentJournal.record("cast_end", "cast" to journalId(it), "reason" to "local_teardown")
+        }
         invalidateToNone(clearRetained = true)
         if (leftAs != null) {
             retainedResult = when {
@@ -1342,6 +1369,32 @@ class SessionController(
 
     private fun mediaIdFor(castId: String, generation: Long) = "flick:$castId:$generation"
 
+    /** A reload that falls back to a full load is the same cast, and keeps its summary. */
+    private fun openSummary(castId: String) {
+        if (summaryCastId == castId) return
+        summaryCastId = castId
+        summaryAcceptedMs = clock()
+        summaryFirstFrameMs = NO_FIRST_FRAME
+        summaryPlayerStarted = false
+    }
+
+    /** Writes [castId]'s `cast_summary` if it is still open: at most once per cast, whichever end comes first. */
+    private fun closeSummary(castId: String, outcome: String, vararg extra: Pair<String, Any?>) {
+        if (summaryCastId != castId) return
+        summaryCastId = null
+        runCatching {
+            val stats = if (summaryPlayerStarted) controller.castStats() else CastStats.NONE
+            val ttffMs = if (summaryFirstFrameMs == NO_FIRST_FRAME) -1L else summaryFirstFrameMs - summaryAcceptedMs
+            val fields = ArrayList<Pair<String, Any?>>(16)
+            fields += "cast" to journalId(castId)
+            fields += "outcome" to outcome
+            fields += "ttff_ms" to ttffMs
+            fields += CastStatsTokens.fields(stats)
+            fields += extra
+            castSummary(fields)
+        }
+    }
+
     /** The cast's log fingerprint, spelled so the journal's token grammar accepts it. */
     private fun journalId(castId: String) = "c" + FlickLog.fp(castId)
 
@@ -1362,6 +1415,7 @@ class SessionController(
          */
         const val AUDIO_TRACK_ANSWER_MS = 1_500L
         const val NO_SCRUB_TICK = -1L
+        const val NO_FIRST_FRAME = -1L
 
         /**
          * Waits before each pre-flight after a cast-start link repair, on top of the

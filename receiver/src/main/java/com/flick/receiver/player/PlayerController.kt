@@ -171,6 +171,9 @@ interface SessionPlayer {
     /** Forget the cast's audio choice; the next film starts on its own default. */
     fun clearAudioTrackChoice()
     fun readPlaybackState(): PlaybackFrame
+
+    /** The counters behind a cast's `cast_summary` (log-upload §3), read once as it ends. */
+    fun castStats(): CastStats = CastStats.NONE
 }
 
 /**
@@ -652,6 +655,13 @@ class PlayerController(context: Context) : SessionPlayer {
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             instrumentation.isPlaying = isPlaying
+            val now = SystemClock.elapsedRealtime()
+            if (isPlaying) {
+                if (instrumentation.playingSinceMs == 0L) instrumentation.playingSinceMs = now
+            } else if (instrumentation.playingSinceMs != 0L) {
+                instrumentation.playedMs += now - instrumentation.playingSinceMs
+                instrumentation.playingSinceMs = 0L
+            }
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
@@ -1043,6 +1053,9 @@ class PlayerController(context: Context) : SessionPlayer {
             // Capture the real decoded format so the on-screen quality badge is
             // honest (DV vs HDR10 vs SDR) instead of a hardcoded "DOLBY VISION".
             format.sampleMimeType?.let { instrumentation.videoMimeType = it }
+            instrumentation.videoCodecs = format.codecs?.takeIf { it.isNotBlank() }
+            val declared = if (format.peakBitrate > 0) format.peakBitrate else format.averageBitrate
+            if (declared > 0) instrumentation.videoPeakBitrate = declared
             format.colorInfo?.colorTransfer?.takeIf { it != Format.NO_VALUE }?.let {
                 instrumentation.colorTransfer = it
             }
@@ -2634,6 +2647,24 @@ class PlayerController(context: Context) : SessionPlayer {
         loadErrorStreak.clear()
         subtitleLoads.clear()
         updateWantsData()
+    }
+
+    override fun castStats(): CastStats {
+        val now = SystemClock.elapsedRealtime()
+        val openStall = if (instrumentation.currentRebufferStartMs != 0L) now - instrumentation.currentRebufferStartMs else 0L
+        val openPlay = if (instrumentation.playingSinceMs != 0L) now - instrumentation.playingSinceMs else 0L
+        return CastStats(
+            rebuffers = instrumentation.rebufferCount,
+            rebufferMs = instrumentation.cumulativeRebufferMs + openStall,
+            droppedFrames = instrumentation.droppedFrames,
+            playedMs = instrumentation.playedMs + openPlay,
+            videoMimeType = instrumentation.videoMimeType,
+            videoCodecs = instrumentation.videoCodecs,
+            colorTransfer = instrumentation.colorTransfer,
+            height = instrumentation.videoHeight,
+            decoderName = instrumentation.decoderName,
+            peakBitrate = instrumentation.videoPeakBitrate,
+        )
     }
 
     /** Record the pre-flight probe round-trip so the overlay can surface it. */
