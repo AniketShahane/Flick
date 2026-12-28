@@ -67,6 +67,7 @@ import com.flick.sender.ui.theme.FlickText
 import com.flick.sender.ui.theme.LocalFlickColors
 import com.flick.sender.ui.theme.PillMorphShape
 import com.flick.sender.ui.theme.PressedPillShape
+import com.flick.sender.util.ReportUiError
 
 /** The chosen or typed TV, kept across a retry so the person does not pick or type it twice. */
 private class SetupForm {
@@ -302,6 +303,7 @@ private fun ChoosingContent(state: TvSetupState, form: SetupForm, actions: TvSet
         noTarget -> R.string.tv_setup_error_choose
         else -> error?.let(::setupInputErrorMessage)
     }
+    ReportUiError(where = "tv_setup", what = message, cause = error)
     message?.let { Text(stringResource(it), style = FlickText.bodyMedium.copy(color = colors.caution)) }
     PrimaryButton(text = stringResource(R.string.tv_setup_start), onClick = ::submit)
 }
@@ -371,6 +373,7 @@ private fun ProgressContent(phase: TvSetupPhase, actions: TvSetupActions) {
         }
     }
     if (phase is TvSetupPhase.WaitingForConnectPort) {
+        ReportUiError(where = "tv_setup", what = phase.retry?.let(::connectRetryMessage), cause = phase.retry)
         phase.retry?.let {
             Text(stringResource(connectRetryMessage(it)), style = FlickText.bodyMedium.copy(color = colors.caution))
         }
@@ -400,6 +403,7 @@ private fun ConnectPortEntry(onConnectPort: (String) -> TvSetupInputError?) {
         shape = RoundedCornerShape(FlickCorners.tuneBtn),
         modifier = Modifier.fillMaxWidth(),
     )
+    ReportUiError(where = "tv_setup", what = error?.let(::setupInputErrorMessage), cause = error)
     error?.let { Text(stringResource(setupInputErrorMessage(it)), style = FlickText.bodyMedium.copy(color = colors.caution)) }
     PrimaryButton(text = stringResource(R.string.tv_setup_connect_port_action), onClick = ::submit)
 }
@@ -412,6 +416,7 @@ private fun DoneContent(result: TvSetupResult, onClose: () -> Unit) {
             if (result.installed) stringResource(R.string.tv_setup_done_installed, result.versionName)
             else stringResource(R.string.tv_setup_done_current, result.versionName),
         )
+        if (!result.permissionsGranted) ReportUiError(where = "tv_setup", what = R.string.tv_setup_done_permissions_missing)
         add(
             stringResource(
                 if (result.permissionsGranted) R.string.tv_setup_done_permissions_ok
@@ -438,6 +443,7 @@ private fun DoneContent(result: TvSetupResult, onClose: () -> Unit) {
 @Composable
 private fun FailedContent(failed: TvSetupPhase.Failed, onRetry: () -> Unit) {
     val colors = LocalFlickColors.current
+    ReportUiError(where = "tv_setup", what = setupProblemMessage(failed.problem), cause = failed.problem)
     Text(stringResource(setupProblemMessage(failed.problem)), style = FlickText.bodyLarge.copy(color = colors.onSurface))
     if (failed.wirelessDebuggingOn) {
         Text(stringResource(R.string.tv_setup_done_not_off), style = FlickText.bodyMedium.copy(color = colors.onSurfaceDim))

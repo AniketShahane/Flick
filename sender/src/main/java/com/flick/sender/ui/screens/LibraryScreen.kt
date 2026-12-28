@@ -187,6 +187,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.roundToInt
+import com.flick.sender.util.ReportUiError
 
 /**
  * Everything about the grid that is a POSITION in it rather than a fact about the library.
@@ -589,6 +590,7 @@ internal fun LibraryScreen(
                 // a folder could look empty in the first place.
                 if (libraryComplete == false && !loading && library.items.isNotEmpty()) {
                     fullWidth {
+                        ReportUiError(where = "library", what = R.string.library_partial_title)
                         AdvisoryCard(
                             icon = FlickIcons.Warning,
                             title = stringResource(R.string.library_partial_title),
@@ -1543,6 +1545,7 @@ private fun SearchEmpty() {
  */
 @Composable
 private fun FolderMissing(name: String, onShowAll: () -> Unit) {
+    ReportUiError(where = "library", what = R.string.library_folder_missing_title)
     AdvisoryCard(
         icon = FlickIcons.Warning,
         title = stringResource(R.string.library_folder_missing_title, name),
@@ -1764,6 +1767,10 @@ private fun EmptyState(
         face == LibraryEmptyFace.NOTHING_SELECTED -> R.string.empty_partial_body
         else -> R.string.empty_body
     }
+    ReportUiError(
+        where = "library",
+        what = titleRes.takeIf { blocked || face == LibraryEmptyFace.UNREADABLE },
+    )
     // Mirrors MediaLibraryActionPolicy: a granted permission already sees every video, so
     // the only honest action left is to look again — re-asking for it opens no system UI
     // at all, which is exactly the dead button the BLOCKED arm exists to replace.

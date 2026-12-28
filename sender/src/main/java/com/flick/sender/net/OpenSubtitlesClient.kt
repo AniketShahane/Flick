@@ -196,6 +196,37 @@ class OpenSubtitlesClient private constructor(
         episode: Int?,
         movieFingerprint: MovieHash.Fingerprint? = null,
         language: OpenSubtitlesLanguage = OpenSubtitlesSearchPolicy.DefaultLanguage,
+        via: String = SubtitleLoads.VIA_PHONE,
+    ): SubtitleSearchOutcome {
+        val startedAt = System.nanoTime()
+        val outcome = searchUnrecorded(query, year, season, episode, movieFingerprint, language)
+        val found = (outcome as? SubtitleSearchOutcome.Found)?.results
+        SubtitleLoads.record(
+            source = SubtitleLoads.OPENSUBTITLES,
+            step = SubtitleLoads.SEARCH,
+            format = SubtitleLoads.UNKNOWN,
+            result = when {
+                found == null -> SubtitleLoads.FAIL
+                found.isEmpty() -> SubtitleLoads.NONE
+                else -> SubtitleLoads.OK
+            },
+            cause = if (found != null) SubtitleLoads.NONE else outcome.javaClass.simpleName,
+            "results" to (found?.size ?: 0),
+            "hash" to (movieFingerprint != null),
+            "language" to SubtitleLoads.languageToken(language.code),
+            "via" to via,
+            "ms" to (System.nanoTime() - startedAt) / 1_000_000L,
+        )
+        return outcome
+    }
+
+    private suspend fun searchUnrecorded(
+        query: String,
+        year: Int?,
+        season: Int?,
+        episode: Int?,
+        movieFingerprint: MovieHash.Fingerprint?,
+        language: OpenSubtitlesLanguage,
     ): SubtitleSearchOutcome = withContext(Dispatchers.IO) {
         val key = keys.resolved() ?: return@withContext SubtitleSearchOutcome.NoKey
         val term = OpenSubtitlesSearchPolicy.textQuery(query)
@@ -255,7 +286,24 @@ class OpenSubtitlesClient private constructor(
      * cache. The returned Uri is a `file://` inside `cacheDir` — the media server reads
      * it through the same ContentResolver it reads a picked document with.
      */
-    suspend fun download(subtitle: OnlineSubtitle): SubtitleFetchOutcome = withContext(Dispatchers.IO) {
+    suspend fun download(subtitle: OnlineSubtitle, via: String = SubtitleLoads.VIA_PHONE): SubtitleFetchOutcome {
+        val startedAt = System.nanoTime()
+        val outcome = downloadUnrecorded(subtitle)
+        val ready = outcome as? SubtitleFetchOutcome.Ready
+        SubtitleLoads.record(
+            source = SubtitleLoads.OPENSUBTITLES,
+            step = SubtitleLoads.DOWNLOAD,
+            format = SubtitleLoads.formatOf(ready?.displayName ?: subtitle.fileName),
+            result = if (ready != null) SubtitleLoads.OK else SubtitleLoads.FAIL,
+            cause = if (ready != null) SubtitleLoads.NONE else outcome.javaClass.simpleName,
+            "language" to SubtitleLoads.languageToken(subtitle.language),
+            "via" to via,
+            "ms" to (System.nanoTime() - startedAt) / 1_000_000L,
+        )
+        return outcome
+    }
+
+    private suspend fun downloadUnrecorded(subtitle: OnlineSubtitle): SubtitleFetchOutcome = withContext(Dispatchers.IO) {
         val key = keys.resolved() ?: return@withContext SubtitleFetchOutcome.NoKey
         val response = attempt {
             http.post("$API/download") {

@@ -147,6 +147,8 @@ import com.flick.sender.ui.theme.flickRipple
 import com.flick.sender.ui.theme.pressScale
 import com.flick.sender.ui.theme.rememberReduceMotion
 import kotlinx.coroutines.CancellationException
+import com.flick.sender.util.UiErrors
+import com.flick.sender.util.ReportUiError
 
 /**
  * S4 — detail / "cast this". A dark cinema page in every palette: the film's backdrop, blurred
@@ -294,6 +296,7 @@ fun DetailScreen(
     val onSwitchNetwork = {
         runCatching { context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) }
             .onFailure {
+                UiErrors.shown(context, "detail", R.string.error_no_wifi_settings_toast, it)
                 Toast.makeText(context, R.string.error_no_wifi_settings_toast, Toast.LENGTH_SHORT).show()
             }
         Unit
@@ -951,6 +954,7 @@ private const val NoticeAccentWash = 0.16f
 @Composable
 private fun RefusalCard(code: String, modifier: Modifier = Modifier) {
     val colors = LocalFlickColors.current
+    ReportUiError(where = "detail", what = refusalBody(code), cause = code)
     GlassNotice(icon = FlickIcons.Warning, accent = colors.caution, modifier = modifier) {
         Text(
             text = stringResource(R.string.detail_unplayable_title),

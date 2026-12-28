@@ -457,6 +457,7 @@ internal class TvLibrary(
                 held = empty
                 sentItems = emptyMap()
                 FlickLog.i("library", "catalog sent=opt_out")
+                recordSync(SYNC_OPT_OUT, items = 0, startedAtNs = System.nanoTime(), result = SYNC_OK, kind = "full")
             } else {
                 link.close(reason)
             }
@@ -490,9 +491,10 @@ internal class TvLibrary(
         val socket = generation
         catalogLock.withLock {
             if (socket != generation || phone.castLive()) return@withLock
+            val startedAtNs = System.nanoTime()
             val current = currentCatalog() ?: return@withLock
             if (socket != generation) return@withLock
-            deliver(CatalogDelivery.push(current.catalog, held), current)
+            deliver(CatalogDelivery.push(current.catalog, held), current, SYNC_PUSH, startedAtNs)
         }
         return socket == generation
     }
@@ -528,10 +530,11 @@ internal class TvLibrary(
         val first = !catalogAsked
         scope.launch {
             catalogLock.withLock {
+                val startedAtNs = System.nanoTime()
                 val current = currentCatalog() ?: return@withLock
                 if (socket != generation) return@withLock
                 catalogAsked = true
-                deliver(CatalogDelivery.answer(have, current.catalog, held), current)
+                deliver(CatalogDelivery.answer(have, current.catalog, held), current, SYNC_ANSWER, startedAtNs)
             }
             if (socket != generation) return@launch
             pushes.schedule()
@@ -541,11 +544,24 @@ internal class TvLibrary(
         }
     }
 
-    private fun deliver(answer: CatalogAnswer, current: Built) {
+    /**
+     * [step] is [SYNC_PUSH] for a change this phone pushed and [SYNC_ANSWER] for the TV asking;
+     * [startedAtNs] is before the catalog was read, so `ms` includes building it.
+     */
+    private fun deliver(answer: CatalogAnswer, current: Built, step: String, startedAtNs: Long) {
         val sent = when (answer) {
             CatalogAnswer.None -> true
             is CatalogAnswer.Patch -> link.sendText(answer.frame)
             is CatalogAnswer.Full -> link.sendBatch(answer.frames)
+        }
+        val kindToken = when (answer) {
+            CatalogAnswer.None -> "none"
+            is CatalogAnswer.Patch -> "patch"
+            is CatalogAnswer.Full -> "full"
+        }
+        // A push that found nothing new to send is the timer doing its job, not a sync.
+        if (!sent || answer != CatalogAnswer.None || step == SYNC_ANSWER) {
+            recordSync(step, current.catalog.size, startedAtNs, if (sent) SYNC_OK else SYNC_FAIL, kindToken)
         }
         if (!sent) return
         // A knock's wake lock covers the MediaStore read and the build, up to this first delivery.
@@ -561,6 +577,17 @@ internal class TvLibrary(
         casting.afterDelivery()?.let { (castId, id) ->
             if (phone.castLive() && held?.json(id) != null) link.sendText(LibraryFrames.casting(castId, id))
         }
+    }
+
+    private fun recordSync(step: String, items: Int, startedAtNs: Long, result: String, kind: String) {
+        IncidentJournal.record(
+            "library_sync",
+            "step" to step,
+            "items" to items,
+            "ms" to (System.nanoTime() - startedAtNs) / 1_000_000L,
+            "result" to result,
+            "kind" to kind,
+        )
     }
 
     /** The catalog as the phone's state stands, rebuilt only when something it reads has moved. */
@@ -1351,6 +1378,11 @@ internal class TvLibrary(
     private fun now(): Long = SystemClock.elapsedRealtime()
 
     private companion object {
+        const val SYNC_PUSH = "push"
+        const val SYNC_ANSWER = "answer"
+        const val SYNC_OPT_OUT = "opt_out"
+        const val SYNC_OK = "ok"
+        const val SYNC_FAIL = "fail"
         const val READABLE_CHECK_MS = 1_500L
         const val THUMBS_IN_FLIGHT = 6
         const val THUMBS_PER_WINDOW = 60

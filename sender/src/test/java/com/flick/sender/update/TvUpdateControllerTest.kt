@@ -13,6 +13,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.flick.sender.util.UpdateResults
 import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.io.InputStream
@@ -584,5 +585,71 @@ class TvUpdateControllerTest {
     @Test
     fun aStalledSendReadsAsTooSlow() = runTest {
         assertEquals(TvUpdateProblem.TIMEOUT, TvUpdateProblem.ofBroken("stalled"))
+    }
+
+    private suspend fun TestScope.results(block: suspend TestScope.() -> Unit): List<Map<String, Any?>> {
+        val lines = mutableListOf<Map<String, Any?>>()
+        val original = UpdateResults.sink
+        UpdateResults.sink = { event, fields ->
+            assertEquals(UpdateResults.EVENT, event)
+            lines += fields.toMap()
+        }
+        try {
+            block()
+        } finally {
+            UpdateResults.sink = original
+        }
+        return lines
+    }
+
+    @Test
+    fun aDeliveredUpdateRecordsItsSendAndItsConfirmation() = runTest {
+        val lines = results {
+            val rig = rig()
+            startUpdate(rig)
+            rig.dialer.installAnswer.complete(UpdateOutcome.Restarting)
+            runCurrent()
+            rig.controller.onControl(false)
+            rig.controller.onControl(true)
+            runCurrent()
+            rig.dialer.statusAnswer.complete(UpdateOutcome.Status(status(1244)))
+            runCurrent()
+        }
+        assertEquals(
+            listOf(
+                mapOf("kind" to "tv_push", "step" to "send", "result" to "ok", "from_code" to 1240L, "to_code" to 1244L, "cause" to "none"),
+                mapOf(
+                    "kind" to "tv_push", "step" to "confirm", "result" to "ok", "from_code" to 1240L, "to_code" to 1244L,
+                    "cause" to "none", "running_code" to 1244,
+                ),
+            ),
+            lines,
+        )
+    }
+
+    @Test
+    fun aRefusedOrFailedUpdateNamesWhy() = runTest {
+        val lines = results {
+            val rig = rig()
+            startUpdate(rig)
+            rig.dialer.installAnswer.complete(UpdateOutcome.Refused(UpdateRefusal.BUSY))
+            runCurrent()
+            rig.dialer.installAnswer = CompletableDeferred()
+            rig.controller.updateTv()
+            runCurrent()
+            rig.dialer.installAnswer.complete(UpdateOutcome.Broken("denied"))
+            runCurrent()
+        }
+        assertEquals(listOf("refused_busy", "denied"), lines.map { it["cause"] })
+        assertTrue(lines.all { it["result"] == "fail" && it["step"] == "send" })
+    }
+
+    @Test
+    fun aStatusReadWithNothingOfferedRecordsNothing() = runTest {
+        val lines = results {
+            val rig = rig()
+            openWithTv(rig, 1240)
+        }
+        assertTrue(lines.isEmpty())
     }
 }

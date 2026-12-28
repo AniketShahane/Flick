@@ -62,6 +62,7 @@ import com.flick.sender.ui.theme.PillShape
 import com.flick.sender.ui.theme.flickRipple
 import com.flick.sender.ui.theme.pressScale
 import java.util.Locale
+import com.flick.sender.util.ReportUiError
 
 /** Alternating fact-row tint. A one-off wash, deliberately not a palette role. */
 private val FactRowTint = Color.White.copy(alpha = 0.05f)
@@ -262,6 +263,7 @@ private fun QualityContent(
 @Composable
 private fun StarvedNote(measuredBps: Long, requiredBps: Long) {
     val colors = LocalFlickColors.current
+    ReportUiError(where = "quality", what = R.string.buffering_title_starved)
     Row(
         Modifier
             .fillMaxWidth()

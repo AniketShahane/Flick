@@ -86,6 +86,7 @@ import com.flick.sender.ui.theme.LocalFlickColors
 import com.flick.sender.ui.theme.rememberFlickTouchHaptics
 import com.flick.sender.ui.theme.rememberIsResumed
 import com.flick.sender.ui.theme.rememberReduceMotion
+import com.flick.sender.util.UiErrors
 
 private enum class StepState { DONE, ACTIVE, PENDING }
 
@@ -149,6 +150,7 @@ fun ConnectingScreen(
                 // Silence here would leave the escape hatch from a stalling cast looking
                 // like a button that simply does not work.
                 .onFailure {
+                    UiErrors.shown(context, "connecting", R.string.error_no_player_toast, it)
                     Toast.makeText(context, R.string.error_no_player_toast, Toast.LENGTH_SHORT).show()
                 }
         }

@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import com.flick.sender.util.UpdateResults
 
 sealed interface SelfUpdatePhase {
     /** Nothing checked yet in this process. */
@@ -167,6 +168,11 @@ internal class SelfUpdateController(
             pending == null -> backend.discard()
             pending.versionCode <= backend.runningVersionCode -> {
                 log("installed versionCode=${backend.runningVersionCode} cleared=${pending.versionCode}")
+                // The build that ran before this one is not kept, only the one it fetched.
+                UpdateResults.record(
+                    UpdateResults.PHONE_SELF, STEP_INSTALL, UpdateResults.OK,
+                    fromCode = -1L, toCode = backend.runningVersionCode,
+                )
                 store.pending = null
                 backend.discard()
             }
@@ -268,6 +274,7 @@ internal class SelfUpdateController(
             is SelfInstallEvent.Confirming -> SelfUpdatePhase.Confirm
             is SelfInstallEvent.Failed -> {
                 committedSession = null
+                recordResult(STEP_INSTALL, UpdateResults.FAIL, SelfUpdateProblem.INSTALL.name.lowercase(), "android_refused" to true)
                 SelfUpdatePhase.Failed(SelfUpdateProblem.INSTALL)
             }
         }
@@ -323,6 +330,7 @@ internal class SelfUpdateController(
                 backend.discard()
             }
             phase = SelfUpdatePhase.UpToDate
+            recordResult(STEP_CHECK, UpdateResults.NONE, "up_to_date", "trigger" to trigger.name.lowercase())
             publish()
             return
         }
@@ -331,6 +339,7 @@ internal class SelfUpdateController(
             if (!signedDifferentlyLogged) {
                 signedDifferentlyLogged = true
                 log("signed differently latest=${manifest.versionCode}")
+                recordResult(STEP_CHECK, UpdateResults.FAIL, "signed_differently", "trigger" to trigger.name.lowercase())
             }
             if (store.pending != null) {
                 store.pending = null
@@ -346,6 +355,7 @@ internal class SelfUpdateController(
             val rejected = store.rejected
             if (SelfUpdatePolicy.skipsRejected(trigger, rejected, manifest)) {
                 log("skipped rejected versionCode=${manifest.versionCode}")
+                recordResult(STEP_CHECK, UpdateResults.FAIL, "rejected_before", "trigger" to trigger.name.lowercase())
                 backend.discard()
                 phase = SelfUpdatePhase.Failed(rejected!!.problem)
                 publish()
@@ -354,6 +364,7 @@ internal class SelfUpdateController(
             if (!SelfUpdatePolicy.mayDownload(trigger, backend.unmetered(), autoBusy())) {
                 backend.discard()
                 phase = SelfUpdatePhase.Available
+                recordResult(STEP_CHECK, RESULT_AVAILABLE, "metered_or_busy", "trigger" to trigger.name.lowercase())
                 publish()
                 return
             }
@@ -386,6 +397,7 @@ internal class SelfUpdateController(
             return false
         }
         store.pending = manifest
+        recordResult(STEP_DOWNLOAD, UpdateResults.OK, UpdateResults.NONE, "size_mb" to manifest.size / 1_000_000L)
         if (store.rejected?.let { it.versionCode == manifest.versionCode && it.sha256 == manifest.sha256 } == true) {
             store.rejected = null
         }
@@ -449,6 +461,7 @@ internal class SelfUpdateController(
         val stillMay = if (auto) autoHold() == null else SelfUpdatePolicy.manualInstallAllowed(phone.busy())
         if (!stillMay) {
             log("install abandoned before commit auto=$auto")
+            recordResult(STEP_INSTALL, UpdateResults.NONE, "held", "auto" to auto)
             abandonedSessions += sessionId
             backend.abandon(sessionId)
             phase = SelfUpdatePhase.Ready
@@ -465,6 +478,9 @@ internal class SelfUpdateController(
         }
         committedSession = sessionId
         log("install committed versionCode=${manifest.versionCode} auto=$auto")
+        // Not the finish: a successful install replaces this process, and the next one
+        // records it from restore().
+        recordResult(STEP_INSTALL, RESULT_COMMITTED, UpdateResults.NONE, "auto" to auto)
         watchInstall(sessionId)
     }
 
@@ -487,6 +503,12 @@ internal class SelfUpdateController(
     }
 
     private fun fail(problem: SelfUpdateProblem) {
+        val step = when (phase) {
+            is SelfUpdatePhase.Downloading -> STEP_DOWNLOAD
+            SelfUpdatePhase.Installing, SelfUpdatePhase.Ready, SelfUpdatePhase.Confirm -> STEP_INSTALL
+            else -> STEP_CHECK
+        }
+        recordResult(step, UpdateResults.FAIL, problem.name.lowercase())
         phase = SelfUpdatePhase.Failed(problem)
         log("failed problem=${problem.name.lowercase()}")
         publish()
@@ -512,8 +534,25 @@ internal class SelfUpdateController(
         return offerable && SelfUpdatePolicy.manualInstallAllowed(phone.busy())
     }
 
+    private fun recordResult(step: String, result: String, cause: String, vararg extra: Pair<String, Any?>) {
+        UpdateResults.record(
+            UpdateResults.PHONE_SELF,
+            step,
+            result,
+            fromCode = backend.runningVersionCode,
+            toCode = latest?.versionCode ?: store.pending?.versionCode ?: -1L,
+            cause = cause,
+            *extra,
+        )
+    }
+
     companion object {
         const val INSTALL_WATCHDOG_MS = 10L * 60 * 1000
+        const val STEP_CHECK = "check"
+        const val STEP_DOWNLOAD = "download"
+        const val STEP_INSTALL = "install"
+        const val RESULT_AVAILABLE = "available"
+        const val RESULT_COMMITTED = "committed"
     }
 
     private fun publish() {

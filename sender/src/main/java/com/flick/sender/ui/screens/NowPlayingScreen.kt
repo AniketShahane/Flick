@@ -134,6 +134,7 @@ import com.flick.sender.ui.theme.rememberFlickTouchHaptics
 import com.flick.sender.ui.theme.rememberIsResumed
 import com.flick.sender.ui.theme.rememberReduceMotion
 import kotlin.math.roundToInt
+import com.flick.sender.util.ReportUiError
 
 /** S6/S7/S8/S9 — the remote. Everything that matters is under the thumb. */
 @Composable
@@ -1156,6 +1157,7 @@ private fun ColumnScope.BufferingContent(signal: State<SignalInfo>, link: State<
             )
         }
         Spacer(Modifier.height(20.dp))
+        ReportUiError(where = "now_playing", what = R.string.buffering_title_starved.takeIf { starved != null })
         Text(
             stringResource(
                 if (starved != null) R.string.buffering_title_starved else R.string.buffering_title,
