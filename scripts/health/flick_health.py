@@ -39,6 +39,12 @@ LOG_RE = re.compile(r"^\S+ ([IWEDVF]) \[([^\]\s]{1,40})\] ?(.*)$", re.S)
 SYS_LINE_RE = re.compile(r"^\S+ \S+\s+\d+\s+\d+\s+([VDIWEFA]) (.*?)\s*: (.*)$", re.S)
 FRAME_RE = re.compile(r"\bat (com\.flick\.[A-Za-z0-9_.$]{1,160}\([A-Za-z0-9_]{1,60}\.(?:kt|java):\d{1,6}\))")
 GAP_RE = re.compile(r"^(phone|TV \d{1,3}) (snapshot|journal|log|exits|system) (\S+) to (\S+)$")
+# Detailed-log crash head: phone `uncaught thread=main type=X`, TV `thread=main type=X`.
+CRASH_HEAD_RE = re.compile(r"^(?:uncaught )?thread=\S+ type=\S+")
+OUTBOX_RE = re.compile(r"^outbox (batch|part) (\S+) deleted (unsent|after \d+ refusals)$")
+# BatchParts.MAX_LINE_CHARS: a batch cuts a longer line there and adds CUT_SUFFIX; a bundle keeps it whole.
+MAX_LINE_CHARS = 16 * 1024
+CUT_SUFFIX = " (cut)"
 
 TOKEN_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,39}(?::[a-z][a-z0-9_]{0,23})?$")
 NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}(?: [a-z][a-z0-9_]{0,31})?$")
@@ -54,8 +60,21 @@ NORMAL_EXITS = {
 }
 HIGH_EXITS = {"ANR", "CRASH", "CRASH_NATIVE"}
 MEDIUM_EXITS = {"LOW_MEMORY", "EXCESSIVE_RESOURCE_USAGE", "INITIALIZATION_FAILURE", "DEPENDENCY_DIED"}
-OK_RESULTS = {"ok", "none", "success", "installed", "done", "skipped", "busy", "nothing", "current", "up_to_date"}
-UPLOAD_BROKEN = {"token_refused", "repo_not_found", "refused", "unauthorized", "not_found", "needs_setup"}
+# Per-event vocabularies, read from the emitters (see the module docstring of each list).
+# audio_track result (receiver AudioTrackPick + "unconfirmed"): only these are failures.
+AUDIO_OK = {"apply", "already_selected", "ok"}
+AUDIO_FAIL = {"unknown_index", "unsupported", "no_player", "unconfirmed", "fail", "failed"}
+# update_result result: ok, none, fail, available, committed, superseded, owed, stale; only fail fails.
+UPDATE_FAIL = {"fail", "failed"}
+# library_sync result: ok, fail (phone), need_full (TV asks for a full catalog: recovery), violation.
+LIBRARY_FAIL = {"fail", "failed", "violation"}
+# log_upload result (log-upload.md §7).
+UPLOAD_OK = {"ok", "partial", "busy"}
+UPLOAD_BROKEN = {"token_refused", "repo_not_found", "stopped", "needs_setup", "repo_public", "no_permission",
+                 "repo_moved"}
+UPLOAD_TRANSIENT = {"rate_limited", "conflict", "server", "network", "rejected", "failed"}
+# cast_summary outcomes that are not a failure to play, whatever the timing fields say.
+NOT_A_FAILURE = {"cancelled", "replaced", "superseded"}
 SEVERITY_RANK = {"high": 0, "medium": 1, "low": 2}
 
 DAY_MS = 86_400_000
@@ -187,18 +206,23 @@ def read_text(path: str, problems: list) -> str | None:
         out = []
         rest = data
         try:
+            # One member at a time over the whole remaining buffer: a member's tail and the
+            # next member's head may share a chunk, and the rest of the file follows it.
             while rest:
                 inflater = zlib.decompressobj(16 + zlib.MAX_WBITS)
-                for start in range(0, len(rest), 65536):
-                    out.append(inflater.decompress(rest[start:start + 65536]))
-                    if inflater.eof:
-                        break
+                pos = 0
+                while pos < len(rest) and not inflater.eof:
+                    chunk = rest[pos:pos + 65536]
+                    pos += len(chunk)
+                    out.append(inflater.decompress(chunk))
                 if not inflater.eof:
                     out.append(inflater.flush())
                     truncated = True
                     break
-                rest = inflater.unused_data
+                rest = inflater.unused_data + rest[pos:]
                 if rest[:2] != b"\x1f\x8b":
+                    if rest.strip(b"\x00"):
+                        problems.append({"file": safe_file(path), "problem": "trailing_garbage"})
                     break
         except zlib.error:
             truncated = True
@@ -238,7 +262,8 @@ class Doc:
         self.header = {}
         self.tv_status = {}  # "TV 1" -> dict
         self.gaps = []
-        self.gap_notes = 0
+        self.gap_notes = []  # unparsed gap notes, kept only to be counted
+        self.lost = []  # outbox notes: {"kind", "name", "how"}
         self.segments = []  # [device, section, lines]
         self.stray = 0
         self.unknown_devices = 0
@@ -336,8 +361,12 @@ def parse_header_line(doc: Doc, line: str):
                         "device": m.group(1), "section": m.group(2),
                         "from_ms": parse_loose_time(m.group(3)), "to_ms": parse_loose_time(m.group(4)),
                     })
+                    continue
+                m = OUTBOX_RE.match(item)
+                if m:
+                    doc.lost.append({"kind": m.group(1), "name": m.group(2), "how": m.group(3)})
                 else:
-                    doc.gap_notes += 1
+                    doc.gap_notes.append(item)
     elif key in ("batch", "part", "phone", "zone", "token_expires", "made", "masked"):
         doc.header[key] = value
 
@@ -348,6 +377,15 @@ def parse_header_line(doc: Doc, line: str):
 SPECIAL_RE = re.compile(r"^\((none|unavailable: .*|… (\d+) older lines cut|\.\.\. (\d+) older lines cut)\)$")
 
 
+def normalize_line(line: str) -> str:
+    """The same line as a batch and a bundle carry it: cut where a batch cuts, without the suffix."""
+    if line.endswith(CUT_SUFFIX) and len(line) == MAX_LINE_CHARS + len(CUT_SUFFIX):
+        return line[:MAX_LINE_CHARS]
+    if len(line) > MAX_LINE_CHARS:
+        return line[:MAX_LINE_CHARS]
+    return line
+
+
 def group_records(section: str, lines: list[str], marks: dict):
     """Yields (ts, text). [marks] collects `(none)`, unavailable, cut and malformed counts."""
     stamp = sys_ms if section == "system" else iso_ms
@@ -355,6 +393,7 @@ def group_records(section: str, lines: list[str], marks: dict):
     for line in lines:
         if not line.strip():
             continue
+        line = normalize_line(line)
         special = SPECIAL_RE.match(line.strip())
         if special:
             body = special.group(1)
@@ -384,12 +423,13 @@ def group_records(section: str, lines: list[str], marks: dict):
 class Store:
     """Every record across sources, deduplicated.
 
-    A record's count is max(sum over batches, max over bundles): batches hold each line once
-    (cursors), while bundles overlap each other and the batches.
+    A record's count is the most times it occurs within any one source (a batch, all its parts
+    together, or a bundle): bundles overlap each other and the batches, and after a re-setup a
+    new batch re-sends what earlier ones held, so occurrences are never summed across sources.
     """
 
     def __init__(self):
-        self.records = defaultdict(dict)  # (device, section) -> text -> [ts, order, batch_sum, bundle_max]
+        self.records = defaultdict(dict)  # (device, section) -> text -> [ts, order, max_in_one_source]
         self.order = 0
         self.marks = defaultdict(Counter)  # (device, section) -> Counter
         self.snapshots = []  # (device, dict, source_ms)
@@ -418,20 +458,17 @@ class Store:
                 entry = bucket.get(text)
                 if entry is None:
                     self.order += 1
-                    entry = bucket[text] = [stamps[text], self.order, 0, 0]
-                if kind == "batch":
-                    entry[2] += count
-                else:
-                    entry[3] = max(entry[3], count)
+                    entry = bucket[text] = [stamps[text], self.order, 0]
+                entry[2] = max(entry[2], count)
 
     def section(self, device: str, section: str, since: int | None, until: int | None) -> list:
         out = []
-        for text, (ts, order, batch_sum, bundle_max) in self.records.get((device, section), {}).items():
+        for text, (ts, order, count) in self.records.get((device, section), {}).items():
             if since is not None and ts < since:
                 continue
             if until is not None and ts >= until:
                 continue
-            for i in range(max(batch_sum, bundle_max)):
+            for i in range(count):
                 out.append((ts, order, i, text))
         out.sort()
         return [(ts, text) for ts, _, _, text in out]
@@ -460,7 +497,8 @@ class Loaded:
         self.header_versions = []  # (device, ms, code, name)
         self.tv_states = []  # (ms, tv, status)
         self.gaps = []
-        self.gap_notes = 0
+        self.gap_notes = set()  # every part repeats its batch's gaps line
+        self.lost = {}  # outbox name -> how
         self.token_expires = []  # (batch_ms, raw)
         self.stray = 0
         self.unknown_devices = 0
@@ -536,7 +574,9 @@ def note_headers(loaded: Loaded, doc: Doc, ms: int | None):
     for gap in doc.gaps:
         if gap not in loaded.gaps:
             loaded.gaps.append(gap)
-    loaded.gap_notes += doc.gap_notes
+    loaded.gap_notes.update(doc.gap_notes)
+    for note in doc.lost:
+        loaded.lost.setdefault(note["name"], note)
 
 
 # --------------------------------------------------------------------------------------------
@@ -552,13 +592,15 @@ class Event:
         return self.f.get(key, default)
 
     def num(self, key):
+        """The field as a number; None when absent, not a number, or negative (an app's "never")."""
         value = self.f.get(key)
         if value is None:
             return None
         try:
-            return float(value) if "." in value else int(value)
+            number = float(value) if "." in value else int(value)
         except ValueError:
             return None
+        return number if number >= 0 else None
 
 
 def parse_journal(ts: int, text: str, device: str, bad: Counter) -> Event | None:
@@ -582,7 +624,8 @@ def parse_journal(ts: int, text: str, device: str, bad: Counter) -> Event | None
 
 
 def percentiles(values: list) -> dict:
-    values = sorted(v for v in values if v is not None)
+    """Nearest rank. Negative values are the apps' "never" (-1) and are left out."""
+    values = sorted(v for v in values if v is not None and v >= 0)
     if not values:
         return {"n": 0, "p50": None, "p90": None, "max": None}
 
@@ -683,10 +726,33 @@ def by(events, *keys):
     return dict(counter.most_common())
 
 
-def failed(value: str | None) -> bool:
-    if value is None:
-        return False
-    return value.split(":")[0] not in OK_RESULTS
+def update_attempts(results: list, offers: list) -> list:
+    """Failed update rows grouped into attempts.
+
+    One failed TV update writes the phone's `update_result kind=tv_push`, the TV's
+    `kind=tv_install` and the TV's legacy `update outcome=failed:*`. Rows aim at the same build
+    (`to_code`, legacy `offer`) on the same side within 30 minutes are one attempt.
+    """
+    rows = []
+    for e in results:
+        target = "phone" if e.get("kind") == "phone_self" else "tv"
+        rows.append((target, e.get("to_code"), e))
+    for e in offers:
+        rows.append(("tv", e.get("offer"), e))
+    rows.sort(key=lambda r: r[2].ts)
+    attempts = []
+    for target, code, e in rows:
+        for attempt in reversed(attempts):
+            if attempt["target"] == target and e.ts - attempt["last"] <= 30 * 60_000 and (
+                    code in (None, "-1") or attempt["code"] in (None, "-1") or code == attempt["code"]):
+                attempt["rows"].append(e)
+                attempt["last"] = e.ts
+                if attempt["code"] in (None, "-1"):
+                    attempt["code"] = code
+                break
+        else:
+            attempts.append({"target": target, "code": code, "last": e.ts, "rows": [e]})
+    return attempts
 
 
 def analyze(loaded: Loaded, since: int | None, until: int | None, ref_ms: int, baseline: dict | None,
@@ -748,54 +814,99 @@ def analyze(loaded: Loaded, since: int | None, until: int | None, ref_ms: int, b
     phone_new = [e for e in phone_starts if e.get("retry", "none") == "none"]
     phone_ready = on("phone", "cast_ready")
     phone_failed = on("phone", "cast_failed")
-    never_phone = []
+    summaries_phone = on("phone", "cast_summary")
+    summaries_tv = on("tv", "cast_summary")
+    tv_ends = on("tv", "cast_end")
+
+    def reason_of(outcome, code):
+        outcome = str(safe(outcome or "ended"))
+        code = code if code not in (None, "none") else None
+        return outcome + (":" + str(safe(code)) if code else "")
+
+    # Phone view first: one cast_summary per cast id (log-upload §3). A start_ms that is
+    # absent or negative means the TV never reported a first frame.
+    never_phone = []  # (event, reason)
     unresolved_phone = 0
-    timeline = sorted(phone_new + phone_ready + phone_failed, key=lambda e: e.ts)
-    open_start = None
-    for e in timeline:
-        if e.name == "cast_start":
-            if open_start is not None:
-                never_phone.append((open_start, "abandoned"))
-            open_start = e
-        elif e.name == "cast_ready":
-            open_start = None
-        elif e.name == "cast_failed":
-            never_phone.append((e, "failed:" + str(safe(e.get("code", "none")))))
-            open_start = None
-    if open_start is not None:
-        unresolved_phone = 1
+    if summaries_phone:
+        phone_view = "cast_summary"
+        for index, e in enumerate(summaries_phone):
+            outcome = e.get("outcome", "ended")
+            if e.num("start_ms") is not None or outcome in NOT_A_FAILURE:
+                continue
+            if outcome == "retried":
+                following = summaries_phone[index + 1] if index + 1 < len(summaries_phone) else None
+                if following is not None and following.ts - e.ts <= 10 * 60_000:
+                    continue  # The retry's own summary carries the verdict.
+            never_phone.append((e, reason_of(outcome, e.get("code"))))
+    else:
+        phone_view = "cast_start/cast_ready/cast_failed"
+        timeline = sorted(phone_new + phone_ready + phone_failed, key=lambda e: e.ts)
+        open_start = None
+        for e in timeline:
+            if e.name == "cast_start":
+                if open_start is not None:
+                    never_phone.append((open_start, "abandoned"))
+                open_start = e
+            elif e.name == "cast_ready":
+                open_start = None
+            elif e.name == "cast_failed":
+                never_phone.append((e, "failed:" + str(safe(e.get("code", "none")))))
+                open_start = None
+        if open_start is not None:
+            unresolved_phone = 1
 
     tv_cast = defaultdict(dict)
     for d in devices:
         if not d.startswith("TV"):
             continue
-        for name in ("cast_start", "cast_ready", "cast_end", "cast_orphaned"):
+        for name in ("cast_start", "cast_ready", "cast_end", "cast_orphaned", "cast_fail", "cast_summary"):
             for e in ev.get((d, name), []):
-                cid = (d, e.get("cast", "none"))
-                slot = tv_cast[cid]
-                if name == "cast_start":
-                    slot.setdefault("start", e)
-                elif name == "cast_ready":
-                    slot.setdefault("ready", e)
-                elif name == "cast_end":
-                    slot.setdefault("end", e)
-                else:
+                slot = tv_cast[(d, e.get("cast", "none"))]
+                if name == "cast_orphaned":
                     slot["orphaned"] = slot.get("orphaned", 0) + 1
-    never_tv = []
-    for cid, slot in tv_cast.items():
-        if "start" in slot and "ready" not in slot:
-            end = slot.get("end")
-            reason = end.get("reason", "none") if end else "unresolved"
-            if reason in ("replaced",):
-                continue
-            never_tv.append((slot["start"], str(safe(reason))))
+                else:
+                    slot.setdefault(name, e)
+    phone_marks = sorted(e.ts for e in phone_starts + phone_ready + phone_failed + summaries_phone)
+    tv_last = {d: max((e.ts for e in events if e.device == d), default=None) for d in devices}
 
-    summaries_phone = on("phone", "cast_summary")
-    summaries_tv = on("tv", "cast_summary")
-    tv_ends = on("tv", "cast_end")
+    def phone_saw(start_ts, end_ts):
+        i = bisect.bisect_left(phone_marks, start_ts - 120_000)
+        return i < len(phone_marks) and phone_marks[i] <= end_ts + 120_000
+
+    never_tv_all = []  # every TV start that never played, for the TV's own metrics
+    never_tv = []  # those the phone has no record of: the only ones added to the phone's count
+    for (device, cid), slot in tv_cast.items():
+        start = slot.get("cast_start")
+        if start is None:
+            continue
+        summary = slot.get("cast_summary")
+        if "cast_ready" in slot or (summary is not None and summary.num("ttff_ms") is not None):
+            continue
+        end = summary or slot.get("cast_end")
+        if summary is not None:
+            outcome = summary.get("outcome", "ended")
+        elif slot.get("cast_end") is not None:
+            outcome = slot["cast_end"].get("reason", "ended")
+        else:
+            last = tv_last.get(device)
+            if last is not None and last - start.ts < 30 * 60_000:
+                continue  # Still starting when the logs end.
+            outcome = "unresolved"
+        if outcome in NOT_A_FAILURE:
+            continue
+        fail = slot.get("cast_fail")
+        code = (fail.get("code") if fail is not None else None) or (summary.get("code") if summary is not None else None)
+        reason = reason_of(outcome, code)
+        never_tv_all.append((start, reason))
+        end_ts = end.ts if end is not None else start.ts + 60_000
+        if not phone_saw(start.ts, end_ts):
+            never_tv.append((start, reason))
+
+    phone_started = len(phone_new) or len(summaries_phone)
+    never_total = len(never_phone) + len(never_tv)
     metrics["casts"] = {
         "phone": {
-            "started": len(phone_new),
+            "started": phone_started,
             "startup_retries": len(phone_starts) - len(phone_new),
             "reached_playing": len(phone_ready),
             "failed": len(phone_failed),
@@ -803,6 +914,7 @@ def analyze(loaded: Loaded, since: int | None, until: int | None, ref_ms: int, b
             "failed_by_origin": by(phone_failed, "origin"),
             "never_played": len(never_phone),
             "never_played_by_reason": dict(Counter(r for _, r in never_phone).most_common()),
+            "never_played_source": phone_view,
             "unresolved_at_end": unresolved_phone,
             "summary_outcomes": by(summaries_phone, "outcome"),
             "finished_timeouts": len(on("phone", "cast_finished_timeout")),
@@ -811,17 +923,19 @@ def analyze(loaded: Loaded, since: int | None, until: int | None, ref_ms: int, b
             "started": len(on("tv", "cast_start")),
             "reached_playing": len(on("tv", "cast_ready")),
             "ended_by_reason": by(tv_ends, "reason"),
-            "never_played": len(never_tv),
-            "never_played_by_reason": dict(Counter(r for _, r in never_tv).most_common()),
+            "failed_by_code": by(on("tv", "cast_fail"), "code"),
+            "never_played": len(never_tv_all),
+            "never_played_by_reason": dict(Counter(r for _, r in never_tv_all).most_common()),
+            "never_played_unseen_by_phone": len(never_tv),
             "orphaned": len(on("tv", "cast_orphaned")),
             "summary_outcomes": by(summaries_tv, "outcome"),
             "by_hdr": by(summaries_tv, "hdr"),
             "by_decoder": by(summaries_tv, "decoder"),
         },
+        "never_played": never_total,
     }
-    started = metrics["casts"]["phone"]["started"] or metrics["casts"]["tv"]["started"]
-    metrics["casts"]["never_played_rate"] = (
-        round((len(never_phone) if phone_new else len(never_tv)) / started, 3) if started else None)
+    started = phone_started or metrics["casts"]["tv"]["started"]
+    metrics["casts"]["never_played_rate"] = round(never_total / started, 3) if started else None
 
     # ---- latency
     start_summary = [e.num("start_ms") for e in summaries_phone]
@@ -849,8 +963,9 @@ def analyze(loaded: Loaded, since: int | None, until: int | None, ref_ms: int, b
     else:
         watched_s = 0
         for cid, slot in tv_cast.items():
-            if "ready" in slot and "end" in slot and slot["end"].ts >= slot["ready"].ts:
-                watched_s += (slot["end"].ts - slot["ready"].ts) / 1000
+            ready, end = slot.get("cast_ready"), slot.get("cast_end")
+            if ready is not None and end is not None and end.ts >= ready.ts:
+                watched_s += (end.ts - ready.ts) / 1000
         watch_source = "TV cast_ready to cast_end"
     hours = watched_s / 3600
     rebuffer_starts = on("tv", "rebuffer_start")
@@ -909,14 +1024,14 @@ def analyze(loaded: Loaded, since: int | None, until: int | None, ref_ms: int, b
                 level, area, message = m.group(1), m.group(2), m.group(3)
                 if level in "WEF":
                     log_levels[device][(level, area)] += 1
-                if area == "crash" and message.startswith("uncaught "):
+                if area == "crash" and CRASH_HEAD_RE.match(message):
                     info = dict(re.findall(r"(\w+)=(\S+)", message.split("\n")[0]))
                     frame = None
                     look = index + 1
                     while look < len(rows) and rows[look][0] - ts <= 2000 and look - index < 400:
                         mm = LOG_RE.match(rows[look][1])
                         if mm and mm.group(2) == "crash":
-                            if mm.group(3).startswith("uncaught "):
+                            if CRASH_HEAD_RE.match(mm.group(3)):
                                 break
                             if frame is None:
                                 frame = safe_frame(mm.group(3).strip())
@@ -998,43 +1113,54 @@ def analyze(loaded: Loaded, since: int | None, until: int | None, ref_ms: int, b
         "by_where": by(ui, "where"),
         "by_device_what_where": dict(Counter("%s/%s/%s" % (e.device, safe(e.get("what", "none")), safe(e.get("where", "none"))) for e in ui).most_common()),
     }
-    subs = on("all", "subtitle_load")
+    subs_all = on("all", "subtitle_load")
+    # A search or download the TV asks for is journaled on the phone with via=tv and again on the TV.
+    subs = [e for e in subs_all if not (e.device == "phone" and e.get("via") == "tv")]
     sub_fail = [e for e in subs if e.get("result") == "fail"]
     metrics["subtitles"] = {
         "events": len(subs),
+        "phone_rows_for_tv": len(subs_all) - len(subs),
         "by_result": by(subs, "result"),
         "fail": len(sub_fail),
         "fail_by_source_step_cause": by(sub_fail, "source", "step", "cause"),
         "fail_by_format": by(sub_fail, "format"),
     }
     audio = on("all", "audio_track")
-    audio_fail = [e for e in audio if failed(e.get("result"))]
+    audio_fail = [e for e in audio if e.get("result") in AUDIO_FAIL]
     metrics["audio"] = {
         "events": len(audio), "by_result": by(audio, "result"), "fail": len(audio_fail),
-        "fail_by_codec_cause": by(audio_fail, "codec", "cause"),
+        "fail_by_result_codec": by(audio_fail, "result", "codec"),
+        "by_via": by(audio, "via"),
     }
     updates = on("all", "update_result")
-    update_fail = [e for e in updates if failed(e.get("result"))]
+    update_fail = [e for e in updates if e.get("result") in UPDATE_FAIL]
     legacy = on("all", "update")
-    legacy_fail = [e for e in legacy if re.search(r"fail|refus|error|denied|invalid|broken", e.get("outcome", ""))]
+    legacy_fail = [e for e in legacy if (e.get("outcome") or "").startswith("failed")]
+    attempts = update_attempts(update_fail, legacy_fail)
     metrics["updates"] = {
         "results": by(updates, "kind", "result"),
-        "fail": len(update_fail),
+        "fail": len(attempts),
+        "fail_rows": len(update_fail) + len(legacy_fail),
         "fail_by_kind_step_cause": by(update_fail, "kind", "step", "cause"),
         "tv_offers_by_outcome": by(legacy, "outcome"),
     }
     sync = on("all", "library_sync")
     metrics["library_sync"] = {
         "events": len(sync),
-        "by_step": {step: dict(percentiles([e.num("ms") for e in sync if e.get("step") == step]),
-                               fail=sum(1 for e in sync if e.get("step") == step and failed(e.get("result"))))
+        "by_result": by(sync, "result"),
+        "by_step": {step: dict(percentiles([e.num("ms") for e in sync if e.get("step") == step and e.get("result") == "ok"]),
+                               fail=sum(1 for e in sync if e.get("step") == step and e.get("result") in LIBRARY_FAIL))
                     for step in sorted({str(safe(e.get("step", "none"))) for e in sync})},
-        "fail": sum(1 for e in sync if failed(e.get("result"))),
+        "fail": sum(1 for e in sync if e.get("result") in LIBRARY_FAIL),
     }
     starts = on("all", "app_start")
+    # first_frame_ms is process start to first frame and means something only for kind=cold;
+    # create_to_frame_ms (TV) is written for every kind.
     metrics["app_start"] = {
-        d: dict(percentiles([e.num("first_frame_ms") for e in starts if e.device == d]),
-                cold_starts=sum(1 for e in starts if e.device == d))
+        d: dict(percentiles([e.num("first_frame_ms") for e in starts if e.device == d and e.get("kind") == "cold"]),
+                cold_starts=sum(1 for e in starts if e.device == d and e.get("kind") == "cold"),
+                by_kind=by([e for e in starts if e.device == d], "kind"),
+                create_to_frame_ms=percentiles([e.num("create_to_frame_ms") for e in starts if e.device == d]))
         for d in devices
     }
     uploads = on("phone", "log_upload")
@@ -1042,6 +1168,7 @@ def analyze(loaded: Loaded, since: int | None, until: int | None, ref_ms: int, b
     metrics["log_upload_runs"] = {
         "runs": len(uploads), "by_result": by(uploads, "result"),
         "last_result": str(safe(uploads[-1].get("result"))) if uploads else None,
+        "by_metered": by(uploads, "metered"),
         "last_token_days": token_days[-1] if token_days else None,
     }
 
@@ -1073,12 +1200,20 @@ def analyze(loaded: Loaded, since: int | None, until: int | None, ref_ms: int, b
     window_start = since if since is not None else (min(all_ts) if all_ts else None)
     window_end = until if until is not None else ref_ms
     days_with = sorted({day_of(ms) for ms in in_window})
+    # A day is covered by any batch made that UTC day, inside the window or not (the window's
+    # first day starts at the run's time of day). Days before the first batch ever, and a last
+    # day whose batch may simply not be due yet, are not missing.
+    any_day = {day_of(ms) for ms in batch_ms}
     missing_days = []
-    if window_start is not None and window_end is not None and loaded.batches:
-        day = window_start - window_start % DAY_MS
-        while day < window_end:
-            if day_of(day) not in days_with:
-                missing_days.append(day_of(day))
+    if window_start is not None and window_end is not None and batch_ms:
+        first = max(window_start, batch_ms[0])
+        day = first - first % DAY_MS
+        last_day = window_end - 1 - (window_end - 1) % DAY_MS
+        while day <= last_day:
+            name = day_of(day)
+            partial_end = day == last_day and window_end - day < DAY_MS
+            if name not in any_day and not partial_end:
+                missing_days.append(name)
             day += DAY_MS
     intervals = []
     # The window's start counts only when uploads were already running before it: a first
@@ -1096,6 +1231,7 @@ def analyze(loaded: Loaded, since: int | None, until: int | None, ref_ms: int, b
     token_days_left = (token_ms - ref_ms) // DAY_MS if token_ms is not None else None
     incomplete = sorted(bid for bid, info in loaded.batches.items() if info["missing_parts"])
     gaps_in = [g for g in loaded.gaps if g["to_ms"] is None or since is None or g["to_ms"] >= since]
+    lost = loaded.lost
     metrics["upload"] = {
         "batches": len(in_window),
         "batches_total": len(loaded.batches),
@@ -1106,7 +1242,9 @@ def analyze(loaded: Loaded, since: int | None, until: int | None, ref_ms: int, b
         "last_batch": fmt_ms(batch_ms[-1]) if batch_ms else None,
         "incomplete_batches": [b if BATCH_STAMP_RE.match(b) else REDACTED for b in incomplete],
         "gaps": [{"device": g["device"], "section": g["section"], "from": fmt_ms(g["from_ms"]), "to": fmt_ms(g["to_ms"])} for g in gaps_in],
-        "unparsed_gap_notes": loaded.gap_notes,
+        "unparsed_gap_notes": len(loaded.gap_notes),
+        "outbox_lost": {"batches": sum(1 for n in loaded.lost.values() if n["kind"] == "batch"),
+                        "parts": sum(1 for n in loaded.lost.values() if n["kind"] == "part")},
         "token_expires": fmt_ms(token_ms)[:10] if token_ms else (token if token in ("none", "unknown") else (REDACTED if token else None)),
         "token_days_left": token_days_left,
     }
@@ -1207,23 +1345,22 @@ def analyze(loaded: Loaded, since: int | None, until: int | None, ref_ms: int, b
             "Abnormal exit %s (%s)" % (safe(reason), device)
         add(Finding(severity, "exit:%s:%s" % (device, reason), title, [(x["device"], x["ts"]) for x in items], versions))
     # casts that never played
-    if never_phone:
-        add(Finding("high", "never_played:phone", "Casts that never reached playing (phone)",
-                    [(e.device, e.ts) for e, _ in never_phone], versions,
-                    {"by_reason": metrics["casts"]["phone"]["never_played_by_reason"],
-                     "of_started": metrics["casts"]["phone"]["started"]}))
-    if never_tv:
-        add(Finding("high", "never_played:tv", "Casts the TV started but never played",
-                    [(e.device, e.ts) for e, _ in never_tv], versions,
-                    {"by_reason": metrics["casts"]["tv"]["never_played_by_reason"],
-                     "of_started": metrics["casts"]["tv"]["started"]}))
+    # Each cast once: the phone's view, plus TV starts the phone has no record of.
+    if never_phone or never_tv:
+        reasons = Counter(["phone:" + r for _, r in never_phone] + ["tv:" + r for _, r in never_tv])
+        add(Finding("high", "never_played", "Casts that never reached playing",
+                    [(e.device, e.ts) for e, _ in never_phone + never_tv], versions,
+                    {"by_reason": dict(reasons.most_common()), "of_started": started,
+                     "tv_only": len(never_tv)}))
     # ui errors
     ui_groups = defaultdict(list)
     for e in ui:
         ui_groups[(e.device, str(safe(e.get("what", "none"))), str(safe(e.get("where", "none"))))].append(e)
     for (device, what, where), items in ui_groups.items():
         causes = by(items, "cause")
-        add(Finding("high" if len(items) >= 2 else "medium", "ui_error:%s:%s:%s" % (device, what, where),
+        # A cast or playback error face (error_*_title) is high at once; any other message when seen often.
+        severity = "high" if len(items) >= 5 or re.match(r"^error_[a-z0-9_]+_title$", what) else "medium"
+        add(Finding(severity, "ui_error:%s:%s:%s" % (device, what, where),
                     "Error shown: %s on %s (%s)" % (what, where, device), hit(items), versions, {"causes": causes}))
     # upload health
     if not loaded.batches and not loaded.bundles:
@@ -1243,34 +1380,49 @@ def analyze(loaded: Loaded, since: int | None, until: int | None, ref_ms: int, b
             add(Finding("medium", "upload:incomplete", "Batches with missing parts", [], versions,
                         {"batches": metrics["upload"]["incomplete_batches"]}))
     if token_days_left is not None and token_days_left <= 21:
-        add(Finding("high", "upload:token", "Upload token expires in %d days (%s)" % (token_days_left, metrics["upload"]["token_expires"])
+        add(Finding("high" if token_days_left <= 7 else "medium", "upload:token", "Upload token expires in %d days (%s)" % (token_days_left, metrics["upload"]["token_expires"])
                     if token_days_left >= 0 else "Upload token expired (%s)" % metrics["upload"]["token_expires"], [], versions))
     upload_bad = [e for e in uploads if (e.get("result") or "").split(":")[0] in UPLOAD_BROKEN]
     if upload_bad:
-        add(Finding("high", "upload:refused", "Upload refused by GitHub (token or repository)", hit(upload_bad), versions,
+        add(Finding("high", "upload:refused", "Upload stopped: token, repository or setup", hit(upload_bad), versions,
                     {"results": by(upload_bad, "result")}))
-    upload_fail = [e for e in uploads if failed(e.get("result")) and e not in upload_bad]
+    upload_fail = [e for e in uploads if (e.get("result") or "").split(":")[0] not in UPLOAD_OK and e not in upload_bad]
     if len(upload_fail) >= 3:
         add(Finding("medium", "upload:failing", "Upload runs failing", hit(upload_fail), versions, {"results": by(upload_fail, "result")}))
     # missing TV logs
     if loaded.batches or loaded.bundles:
-        if not tvs:
+        if not tvs and not any(info["state"] == "too_old" for info in metrics["tv_links"].values()):
             add(Finding("high", "tv:missing", "No TV logs at all in the input", [], versions,
                         {"tv_states": {tv: s["state"] for tv, s in metrics["tv_links"].items()}}))
+        too_old = {tv for tv, info in metrics["tv_links"].items() if info["state"] == "too_old"}
         for tv in tvs:
-            if not sections[(tv, "journal")] and not sections[(tv, "log")]:
+            if tv not in too_old and not sections[(tv, "journal")] and not sections[(tv, "log")]:
                 add(Finding("high", "tv:empty:%s" % tv, "No TV journal or log lines in the window (%s)" % tv, [], versions))
         for tv, info in metrics["tv_links"].items():
-            if info["state"] in ("no_copy", "too_old"):
+            if info["state"] == "too_old":
+                add(Finding("medium", "tv:too_old:%s" % tv, "Update Flick on the TV: too old to send logs (%s)" % tv, [], versions))
+            elif info["state"] == "no_copy":
                 add(Finding("high", "tv:state:%s" % tv, "Latest batch has no TV logs: %s (%s)" % (info["state"], tv), [], versions))
             elif info["copy_age_h"] is not None and info["copy_age_h"] > 48:
                 add(Finding("medium", "tv:stale:%s" % tv, "TV log copy %s h old in the latest batch (%s)" % (info["copy_age_h"], tv), [], versions))
             if info["skew_s"] is not None and abs(info["skew_s"]) > 120:
                 add(Finding("low", "tv:skew:%s" % tv, "TV clock %+d s off the phone (%s)" % (info["skew_s"], tv), [], versions))
+    gap_groups = defaultdict(list)
     for g in gaps_in:
-        add(Finding("medium", "gap:%s:%s" % (g["device"], g["section"]),
-                    "Lines lost before upload: %s %s" % (g["device"], g["section"]),
-                    [(g["device"], g["from_ms"]), (g["device"], g["to_ms"])], versions))
+        gap_groups[(g["device"], g["section"])].append(g)
+    for (device, section), items in gap_groups.items():
+        # system and exits are read fresh from Android each time; a gap there loses nothing Flick kept.
+        severity = "low" if section in ("system", "exits") else "medium"
+        add(Finding(severity, "gap:%s:%s" % (device, section),
+                    "Lines lost before upload: %s %s (%d gaps)" % (device, section, len(items)),
+                    [(device, g["from_ms"]) for g in items] + [(device, g["to_ms"]) for g in items], versions,
+                    {"gaps": len(items)}))
+    if lost:
+        add(Finding("medium", "upload:lost", "Upload lost data: outbox files deleted unsent", [], versions,
+                    {"batches": sum(1 for n in lost.values() if n["kind"] == "batch"),
+                     "parts": sum(1 for n in lost.values() if n["kind"] == "part"),
+                     "names": [name for name in sorted(lost)
+                               if BATCH_STAMP_RE.match(name) or re.fullmatch(r"\d{8}T\d{6}Z-p\d+of\d+\.txt\.gz", name)][:8]}))
     # control link
     gave_up = on("phone", "reattach_gave_up")
     if gave_up:
@@ -1301,26 +1453,28 @@ def analyze(loaded: Loaded, since: int | None, until: int | None, ref_ms: int, b
         add(Finding("medium", "subtitle:%s:%s" % (source, step), "Subtitle %s failed (%s)" % (step, source), hit(items), versions,
                     {"causes": by(items, "cause"), "formats": by(items, "format")}))
     if audio_fail:
-        add(Finding("medium", "audio:fail", "Audio track switch failed", hit(audio_fail), versions, {"by": by(audio_fail, "codec", "cause")}))
+        add(Finding("medium", "audio:fail", "Audio track switch failed", hit(audio_fail), versions,
+                    {"by": by(audio_fail, "result", "codec")}))
     upd_groups = defaultdict(list)
-    for e in update_fail:
-        upd_groups[str(safe(e.get("kind", "none")))].append(e)
-    for kind, items in upd_groups.items():
-        add(Finding("medium", "update:%s" % kind, "Update failed (%s)" % kind, hit(items), versions,
-                    {"by_step_cause": by(items, "step", "cause")}))
-    if legacy_fail:
-        add(Finding("medium", "update:tv_offer", "TV update offer failed", hit(legacy_fail), versions, {"by": by(legacy_fail, "outcome")}))
-    sync_fail = [e for e in sync if failed(e.get("result"))]
+    for attempt in attempts:
+        upd_groups[attempt["target"]].append(attempt)
+    for target, items in upd_groups.items():
+        rows = [e for a in items for e in a["rows"]]
+        add(Finding("medium", "update:%s" % target, "Update failed (%s)" % target,
+                    [(a["rows"][0].device, a["rows"][0].ts) for a in items], versions,
+                    {"by_kind_step_cause": by([e for e in rows if e.name == "update_result"], "kind", "step", "cause"),
+                     "tv_offer_outcomes": by([e for e in rows if e.name == "update"], "outcome")}))
+    sync_fail = [e for e in sync if e.get("result") in LIBRARY_FAIL]
     if sync_fail:
         add(Finding("medium", "library:fail", "Library sync failed", hit(sync_fail), versions, {"by": by(sync_fail, "step", "result")}))
     for step, stats in metrics["library_sync"]["by_step"].items():
         if stats["p90"] is not None and stats["p90"] > 5000 and stats["n"] >= 3:
-            slow = [e for e in sync if str(safe(e.get("step"))) == step and (e.num("ms") or 0) > 5000]
+            slow = [e for e in sync if str(safe(e.get("step"))) == step and e.get("result") == "ok" and (e.num("ms") or 0) > 5000]
             add(Finding("low", "library:slow:%s" % step, "Library sync slow at %s (p90 %d ms)" % (step, stats["p90"]), hit(slow), versions))
     for d, stats in metrics["app_start"].items():
         limit = 1500 if d == "phone" else 3000
         if stats["p90"] is not None and stats["p90"] > limit and stats["n"] >= 3:
-            slow = [e for e in starts if e.device == d and (e.num("first_frame_ms") or 0) > limit]
+            slow = [e for e in starts if e.device == d and e.get("kind") == "cold" and (e.num("first_frame_ms") or 0) > limit]
             add(Finding("low", "app_start:%s" % d, "Slow cold start on %s (p90 %d ms)" % (d, stats["p90"]), hit(slow), versions))
     # input problems
     unreadable = [p for p in loaded.problems if p["problem"] in ("unreadable", "truncated_gzip", "not_a_flick_log", "batch_without_id", "missing")]
@@ -1347,7 +1501,8 @@ def analyze(loaded: Loaded, since: int | None, until: int | None, ref_ms: int, b
         for f in compare(metrics, baseline):
             add(f)
 
-    findings.sort(key=lambda f: (SEVERITY_RANK[f.severity], -f.count, -(parse_loose_time(f.last or "") or 0), f.key))
+    findings.sort(key=lambda f: (SEVERITY_RANK[f.severity], not f.key.startswith(("crash:", "anr:", "system_fatal:", "exit:")),
+                                 -f.count, -(parse_loose_time(f.last or "") or 0), f.key))
     metrics["findings"] = [f.as_json() for f in findings]
     high = sum(1 for f in findings if f.severity == "high")
     medium = sum(1 for f in findings if f.severity == "medium")
@@ -1369,7 +1524,7 @@ def key_metrics(m: dict) -> dict:
         "anrs": m["stability"]["anrs"],
         "abnormal_exits": m["stability"]["abnormal_exits"],
         "never_played_rate": m["casts"]["never_played_rate"],
-        "never_played": casts_phone["never_played"] + casts_tv["never_played"],
+        "never_played": m["casts"]["never_played"],
         "rebuffers_per_hour": m["playback"]["rebuffers_per_hour"],
         "rebuffer_s_per_hour": m["playback"]["rebuffer_s_per_hour"],
         "start_ms_p90": m["latency"]["start_ms"]["p90"],
