@@ -42,8 +42,9 @@ New journal events, in `IncidentLine` / `JournalLine` grammar (values are boolea
 or tokens; never a name, title, path, address, id or key). Fields may be added; none may be
 removed or renamed, and the weekly tool (`scripts/health/flick_health.py`) reads exactly the
 vocabulary below, so a change here changes the tool too. A number that was never measured is
-**left out**, never written as `-1` (exceptions: `tv_version`, `from_code`, `to_code` and
-`token_days` use `-1` for "unknown"). Existing events stay as they are.
+**left out**, never written as `-1` (exceptions: `tv_version` and `token_days` use `-1` for
+"unknown"; `from_code`/`to_code` are `-1` on the phone and left out on the TV when unknown,
+and readers take both as unknown). Existing events stay as they are.
 
 | Event | App | When | Fields |
 | --- | --- | --- | --- |
@@ -122,11 +123,11 @@ than 2 minutes, the phone fetches a copy, so playback lines reach the phone soon
 (the device rotated lines away before they were copied), the batch header names the gap.
 `system` and `exits` are rolling windows and never report gaps. A section that says
 `(unavailable: …)` keeps that line under a cursor. Lines stamped before the cursor (a clock
-stepped back) are not sent again.
+stepped back) are not sent again. The very first batch has no cursor and holds everything
+kept; cursors survive Turn off (§4), so setting up again sends only what is new.
 
 **Names.** Besides the TVs paired now, the masker gets every TV name the phone saw in the
-last 30 days (`tv-names.txt`, phone only, never uploaded); those become `TV (former)`. The first batch after
-setup has no cursor and holds everything kept.
+last 30 days (`tv-names.txt`, phone only, never uploaded); those become `TV (former)`.
 
 ### 6.2 Layout
 
@@ -182,9 +183,11 @@ section.
   headers `Authorization: Bearer <token>`, `Accept: application/vnd.github+json`,
   `X-GitHub-Api-Version: 2022-11-28`, `User-Agent: Flick/<versionName>`. HTTPS only, no
   redirects followed, 30 s per request.
-- **Before sending:** each run first calls `GET /repos/{owner}/{name}`; unless it answers
-  `200` with `"private": true` nothing is sent (`repo_public` stops; an unreadable `200` or a
-  `5xx` is retried later).
+- **Before sending:** each run, on every path (Upload now included), first calls
+  `GET /repos/{owner}/{name}`; unless it answers `200` with `"private": true` nothing is sent.
+  A public repository stops as `repo_public`; `401`/`404` are asked twice before stopping as
+  `token_refused`/`repo_not_found`; a `3xx` stops as `repo_moved`; an unreadable `200` or a
+  `5xx` is retried later.
 - **Outcomes:** `201`/`200` → delete the outbox file. `422` whose message says the file exists
   → already delivered, delete. `401`/`404` → confirmed with `GET /repos`; only if that also
   refuses does uploading stop (**token refused** / **repository not found**), otherwise the
@@ -197,11 +200,12 @@ section.
   time-limited, but gives way to a cast). Each delivered file is recorded as it lands.
 - **When:** a `JobScheduler` periodic job (id 7302) every 24 h (flex 4 h), any connected
   non-roaming network, battery not low, persisted across reboots. A run builds a batch if the
-  last batch is at least 20 h old, then drains the outbox. On a metered network (or one that
-  cannot be read) a run sends at most 1 MiB of gzip; a VPN usually reports itself metered, and
-  daily batches are far smaller. **Upload now**, **Try again** and a successful setup build a
+  last batch is at least 20 h old, then drains the outbox. The network is checked before each
+  file: bytes sent over a metered network (or one that cannot be read) are capped at 1 MiB of
+  gzip per run; a VPN usually reports itself metered, and daily batches are far smaller. **Upload now**, **Try again** and a successful setup build a
   batch at once and send everything. Also once per process, 15 s after the app comes to the
-  foreground or 90 s after a cast ends, when the last successful run is over 30 h old.
+  foreground or 90 s after a cast ends, when the last successful run (one that ended `ok` with
+  the outbox empty) is over 30 h old and the network is not roaming.
 - **Never while busy:** a cast is starting or playing, or a TV update, TV setup or phone
   self-update holds the TV or the network (incl. a self-update download). A busy run ends at
   once and the job retries with backoff (30 min, linear); a cast that starts mid-run cancels
