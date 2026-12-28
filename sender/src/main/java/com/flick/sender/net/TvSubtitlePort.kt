@@ -51,10 +51,11 @@ internal class AppTvSubtitlePort(
         episode = query.episode,
         movieFingerprint = query.fingerprint,
         language = query.language,
+        via = SubtitleLoads.VIA_TV,
     )
 
     override suspend fun download(subtitle: OnlineSubtitle): TvSubtitleDownload<SubtitleFetchOutcome.Ready> =
-        when (val outcome = client().download(subtitle)) {
+        when (val outcome = client().download(subtitle, SubtitleLoads.VIA_TV)) {
             is SubtitleFetchOutcome.Ready ->
                 TvSubtitleDownload.Ready(outcome, outcome.language, outcome.quota?.remaining)
             else -> TvSubtitleDownload.Failed(TvSubtitleStatus.of(outcome))

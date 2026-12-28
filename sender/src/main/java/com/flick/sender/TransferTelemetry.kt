@@ -49,6 +49,8 @@ data class TransferStats(
 object TransferTelemetry {
 
     private val totalBytes = AtomicLong(0L)
+    // Never reset: a cast's share is the difference across it, whatever sessions it spanned.
+    private val processBytes = AtomicLong(0L)
     private val lastRequestAtMs = AtomicLong(0L)
     private val inFlight = AtomicInteger(0)
 
@@ -112,8 +114,14 @@ object TransferTelemetry {
 
     /** Hot path: one atomic add per written chunk. Called from Ktor threads. */
     fun recordBytes(count: Int) {
-        if (count > 0) totalBytes.addAndGet(count.toLong())
+        if (count > 0) {
+            totalBytes.addAndGet(count.toLong())
+            processBytes.addAndGet(count.toLong())
+        }
     }
+
+    /** Every byte served since the process started. */
+    fun processBytes(): Long = processBytes.get()
 
     /** Stamp the arrival of a video request (any method). */
     fun markRequest() {

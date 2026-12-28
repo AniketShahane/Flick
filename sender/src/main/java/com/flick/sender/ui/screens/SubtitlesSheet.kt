@@ -108,6 +108,10 @@ import com.flick.sender.ui.theme.rememberReduceMotion
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
 import java.util.Locale
+import com.flick.sender.util.UiErrors
+import com.flick.sender.util.ReportUiError
+import com.flick.sender.net.SubtitleLoads
+import androidx.annotation.StringRes
 
 /** Where a subtitle can come from, in the order the sheet offers them. */
 private enum class SubtitleSource { FILE, ONLINE }
@@ -435,7 +439,16 @@ private fun ColumnScope.FilePane(
             // unmeasurable subtitle with a 404, and accepting one here would attach a
             // track the TV is never allowed to fetch.
             val size = SubtitleDocument.sizeOf(context, uri)
-            when (subtitlePickRejection(name, size)) {
+            val rejection = subtitlePickRejection(name, size)
+            SubtitleLoads.record(
+                source = SubtitleLoads.SIDECAR,
+                step = SubtitleLoads.PICK,
+                format = SubtitleLoads.formatOf(name),
+                result = if (rejection == null) SubtitleLoads.OK else SubtitleLoads.FAIL,
+                cause = rejection?.name?.lowercase() ?: SubtitleLoads.NONE,
+            )
+            rejection?.let { UiErrors.shown(context, "subtitles", pickRejectionMessage(it), it) }
+            when (rejection) {
                 PickRejection.UNNAMED -> onRejected(unnamed)
                 PickRejection.WRONG_KIND -> onRejected(notASubtitle)
                 PickRejection.UNMEASURABLE -> onRejected(sizeUnknown)
@@ -458,6 +471,37 @@ private fun ColumnScope.FilePane(
         text = stringResource(R.string.subs_pick_action),
         onClick = { picker.launch(SubtitleFiles.PickerMimeTypes) },
     )
+}
+
+@StringRes
+internal fun pickRejectionMessage(rejection: PickRejection): Int = when (rejection) {
+    PickRejection.UNNAMED -> R.string.subs_unnamed_file
+    PickRejection.WRONG_KIND -> R.string.subs_not_a_subtitle
+    PickRejection.UNMEASURABLE -> R.string.subs_size_unknown
+    PickRejection.TOO_LARGE -> R.string.subs_too_large
+}
+
+@StringRes
+internal fun subtitleSearchErrorMessage(outcome: SubtitleSearchOutcome): Int? = when (outcome) {
+    is SubtitleSearchOutcome.Found, SubtitleSearchOutcome.NoKey -> null
+    SubtitleSearchOutcome.Offline -> R.string.subs_error_offline
+    SubtitleSearchOutcome.BadKey -> R.string.subs_error_key_app
+    SubtitleSearchOutcome.RateLimited -> R.string.subs_error_rate
+    SubtitleSearchOutcome.Unavailable -> R.string.subs_error_unavailable
+}
+
+@StringRes
+internal fun subtitleFetchErrorMessage(outcome: SubtitleFetchOutcome): Int? = when (outcome) {
+    is SubtitleFetchOutcome.Ready, SubtitleFetchOutcome.NoKey -> null
+    SubtitleFetchOutcome.Offline -> R.string.subs_error_offline
+    SubtitleFetchOutcome.BadKey -> R.string.subs_error_key_app
+    SubtitleFetchOutcome.RateLimited -> R.string.subs_error_rate
+    SubtitleFetchOutcome.QuotaSpent -> R.string.subs_error_quota
+    SubtitleFetchOutcome.LinkRejected -> R.string.subs_error_link
+    SubtitleFetchOutcome.TooLarge -> R.string.subs_too_large
+    SubtitleFetchOutcome.NotSaved -> R.string.subs_error_not_saved
+    SubtitleFetchOutcome.Unreadable -> R.string.subs_error_unreadable
+    SubtitleFetchOutcome.Unavailable -> R.string.subs_error_unavailable
 }
 
 // --- source 2: OpenSubtitles, keyed by the app and quota'd by that key --------------
@@ -537,6 +581,7 @@ private fun ColumnScope.OnlinePane(
     // consumer key. Nothing here can be repaired from the phone, so it says so plainly
     // and points at the tab that still works.
     if (key == null) {
+        ReportUiError(where = "subtitles", what = R.string.subs_online_no_key)
         Text(
             stringResource(R.string.subs_online_no_key),
             style = FlickText.bodySmall.copy(color = colors.onSurfaceDim),
@@ -692,6 +737,9 @@ private fun ColumnScope.OnlinePane(
                             language = requestedLanguage,
                         )
                         if (generation != searchGeneration) return@launch
+                        subtitleSearchErrorMessage(outcome)?.let {
+                            UiErrors.shown(context, "subtitles", it, outcome.javaClass.simpleName)
+                        }
                         when (outcome) {
                             is SubtitleSearchOutcome.Found -> results = outcome.results
                             SubtitleSearchOutcome.NoKey -> key = null
@@ -785,6 +833,9 @@ private fun ColumnScope.OnlinePane(
                         scope.launch {
                             val outcome = client.download(result)
                             downloading = false
+                            subtitleFetchErrorMessage(outcome)?.let {
+                                UiErrors.shown(context, "subtitles", it, outcome.javaClass.simpleName)
+                            }
                             when (outcome) {
                                 is SubtitleFetchOutcome.Ready -> {
                                     quota = outcome.quota
