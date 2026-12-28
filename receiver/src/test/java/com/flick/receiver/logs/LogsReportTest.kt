@@ -57,6 +57,33 @@ class LogsReportTest {
     }
 
     @Test
+    fun aSectionGivenTheRoomTheOthersLeaveNeedsNoCut() {
+        val others = listOf(
+            ReportSection("snapshot", listOf("app: 1")),
+            ReportSection("journal", (1..100).map { "journal %03d".format(it) }),
+            ReportSection("exits", emptyList(), unavailable = "needs Android 11"),
+            ReportSection("system", (1..50).map { "system %03d".format(it) }),
+        )
+        val cap = 6_000
+        val room = DeviceReport.roomFor("log", others, maxBytes = cap)
+        val log = ArrayList<String>()
+        var used = 0L
+        while (used + 10 <= room) {
+            log += "log %05d".format(log.size)
+            used += 10
+        }
+        val withMarker = listOf(DeviceReport.cutMarker(123_456)) + log
+        val report = DeviceReport.assemble(
+            listOf(others[0], others[1], ReportSection("log", withMarker), others[2], others[3]),
+            maxBytes = cap,
+        )
+        assertTrue(report.toByteArray(Charsets.UTF_8).size <= cap)
+        assertEquals("only the log's own marker", 1, report.lines().count { it.contains("older lines cut") })
+        assertTrue(report.contains("journal 001\n"))
+        assertTrue(report.contains(log.first() + "\n"))
+    }
+
+    @Test
     fun theDefaultCapIsFourMebibytes() {
         val big = List(120_000) { "2026-12-09T02:15:03.120Z I [ws] line number $it with some padding" }
         val report = DeviceReport.assemble(listOf(ReportSection("log", big), ReportSection("system", big.take(10))))

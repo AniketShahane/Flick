@@ -1,5 +1,6 @@
 package com.flick.receiver.util
 
+import com.flick.receiver.logs.DeviceReport
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -129,6 +130,42 @@ class DetailedLogFilesTest {
         assertEquals(lines.takeLast(read.size), read)
         assertEquals("line 300", read.last())
         assertEquals(lines, files.lines())
+    }
+
+    @Test
+    fun aClockSteppingBackNeverNamesASegmentBeforeTheNewest() {
+        val start = System.currentTimeMillis()
+        var now = start
+        val files = DetailedLogFiles(dir, rotateAboveBytes = 10, now = { now })
+        files.append("first-line")
+        now -= 3_600_000L
+        files.append("second-line")
+        now -= 3_600_000L
+        files.append("third-line")
+        val names = files.segments().map { it.name }
+        assertEquals(3, names.size)
+        assertEquals(names.sorted(), names)
+        assertEquals(DetailedLogFiles.segmentName(start + 2), names.last())
+        assertEquals(listOf("first-line", "second-line", "third-line"), files.lines())
+    }
+
+    @Test
+    fun aSegmentNameReadsBackToItsStamp() {
+        assertEquals(1_765_246_503_120L, DetailedLogFiles.stampOf(DetailedLogFiles.segmentName(1_765_246_503_120L)))
+        assertEquals(null, DetailedLogFiles.stampOf("current.log"))
+    }
+
+    @Test
+    fun aBoundedReadCountsEveryLineItLeftOut() {
+        var now = 1_765_246_503_120L
+        val files = DetailedLogFiles(dir, rotateAboveBytes = 100, capBytes = 1_000_000, now = { now++ })
+        val lines = (1..300).map { "line %03d".format(it) }
+        lines.forEach(files::append)
+        val read = files.read(maxBytes = 250)
+        assertEquals(lines.takeLast(27), read.lines)
+        assertEquals(273, read.olderLines())
+        assertEquals(listOf(DeviceReport.cutMarker(273)) + lines.takeLast(27), read.section())
+        assertEquals(lines, files.read(maxBytes = 1_000_000).section())
     }
 
     @Test

@@ -52,6 +52,15 @@ object DeviceReport {
         return render(headers, cut)
     }
 
+    /**
+     * The bytes a section named [name] may take so that, beside [others], the report needs no cut
+     * of its own, with room kept for the section's own cut marker.
+     */
+    fun roomFor(name: String, others: List<ReportSection>, maxBytes: Int = MAX_BYTES): Long {
+        val othersBytes = others.sumOf { utf8Bytes("== ${it.name}") + 1L + body(it).sumOf { line -> utf8Bytes(line) + 1L } }
+        return (maxBytes - othersBytes - (utf8Bytes("== $name") + 1L) - MARKER_RESERVE).coerceAtLeast(0L)
+    }
+
     private fun body(section: ReportSection): List<String> {
         if (section.unavailable != null) return listOf("(unavailable: ${section.unavailable})")
         val lines = section.lines.flatMap { it.split('\n') }.map { it.trimEnd('\r') }
