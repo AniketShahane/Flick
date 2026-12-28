@@ -385,6 +385,16 @@ internal fun LibraryScreen(
         )
         return
     }
+    // Out here and not in the grid's rows: a lazy row leaves composition when it scrolls away
+    // and would record the same notice again every time it came back.
+    ReportUiError(
+        where = "library",
+        what = R.string.library_partial_title.takeIf { libraryComplete == false && !loading && library.items.isNotEmpty() },
+    )
+    ReportUiError(
+        where = "library",
+        what = R.string.library_folder_missing_title.takeIf { folderScope is LibraryScope.Missing && !mediaAccess.canReselect },
+    )
 
     // Folder scope comes first. Search only narrows that already-scoped set, never the
     // whole library, and a blank query returns the same list object without allocation.
@@ -590,7 +600,6 @@ internal fun LibraryScreen(
                 // a folder could look empty in the first place.
                 if (libraryComplete == false && !loading && library.items.isNotEmpty()) {
                     fullWidth {
-                        ReportUiError(where = "library", what = R.string.library_partial_title)
                         AdvisoryCard(
                             icon = FlickIcons.Warning,
                             title = stringResource(R.string.library_partial_title),
@@ -1545,7 +1554,6 @@ private fun SearchEmpty() {
  */
 @Composable
 private fun FolderMissing(name: String, onShowAll: () -> Unit) {
-    ReportUiError(where = "library", what = R.string.library_folder_missing_title)
     AdvisoryCard(
         icon = FlickIcons.Warning,
         title = stringResource(R.string.library_folder_missing_title, name),

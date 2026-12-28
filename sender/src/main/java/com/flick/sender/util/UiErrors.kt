@@ -17,11 +17,26 @@ object UiErrors {
 
     const val EVENT = "ui_error"
     const val NONE = "none"
+    const val OTHER = "other"
 
     /** Where lines go; replaced only by tests. */
     @VisibleForTesting
     @Volatile
     var sink: (String, Array<out Pair<String, Any?>>) -> Unit = { event, fields -> IncidentJournal.record(event, *fields) }
+
+    private val shownInProcess = java.util.Collections.synchronizedSet(HashSet<String>())
+
+    /**
+     * [shown], but only the first time this process shows [what] at [where] for [cause]:
+     * for standing advisories that are drawn again every time their screen is opened.
+     */
+    fun shownOnce(context: Context, where: String, @StringRes what: Int, cause: Any? = null) {
+        if (!shownInProcess.add("$where/$what/${causeToken(cause)}")) return
+        shown(context, where, what, cause)
+    }
+
+    @VisibleForTesting
+    fun forgetShownOnce() = shownInProcess.clear()
 
     fun shown(context: Context, where: String, @StringRes what: Int, cause: Any? = null) {
         shown(context.resources, where, what, cause)
@@ -34,23 +49,36 @@ object UiErrors {
         FlickLog.i("ui", "error shown where=$where what=$name cause=$causeToken")
     }
 
-    /** A Throwable's simple class name, an enum's name, a token as given, or [NONE]. */
+    /**
+     * A Throwable's simple class name, an enum's name, a token as given, or [NONE]. Any other
+     * object is [OTHER]: R8 keeps the names of exceptions and enum constants, not of classes.
+     */
     fun causeToken(cause: Any?): String = when (cause) {
         null -> NONE
         is Throwable -> cause.javaClass.simpleName.ifEmpty { "Throwable" }
         is Enum<*> -> cause.name
         is String -> cause.ifEmpty { NONE }
-        else -> cause.javaClass.simpleName.ifEmpty { NONE }
+        else -> OTHER
     }
 }
 
 /**
  * Records [what] once each time it appears: a null [what] is nothing on screen, and a change
- * of [what] or [key] is a new appearance. Recomposition alone never records.
+ * of [what] or [key] is a new appearance. Recomposition alone never records. [oncePerProcess]
+ * records each [what] and [cause] only the first time this process shows it. Never call this
+ * from a lazy row, which leaves composition when it scrolls away.
  */
 @Composable
-fun ReportUiError(where: String, @StringRes what: Int?, cause: Any? = null, key: Any? = null) {
+fun ReportUiError(
+    where: String,
+    @StringRes what: Int?,
+    cause: Any? = null,
+    key: Any? = null,
+    oncePerProcess: Boolean = false,
+) {
     if (what == null) return
     val context = LocalContext.current
-    LaunchedEffect(where, what, key) { UiErrors.shown(context, where, what, cause) }
+    LaunchedEffect(where, what, key) {
+        if (oncePerProcess) UiErrors.shownOnce(context, where, what, cause) else UiErrors.shown(context, where, what, cause)
+    }
 }

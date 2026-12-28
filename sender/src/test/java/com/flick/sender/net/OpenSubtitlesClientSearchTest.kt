@@ -149,7 +149,7 @@ class OpenSubtitlesClientSearchTest {
             }
         }
         assertEquals(listOf("fail", "none"), lines.map { it["result"] })
-        assertEquals(listOf("Offline", "none"), lines.map { it["cause"] })
+        assertEquals(listOf("offline", "none"), lines.map { it["cause"] })
     }
 
     private fun found(hashMatch: Boolean): SubtitleSearchOutcome.Found =

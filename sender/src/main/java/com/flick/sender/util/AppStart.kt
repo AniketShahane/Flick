@@ -24,15 +24,24 @@ object AppStart {
      */
     const val COLD_CREATE_LIMIT_MS = 5_000L
 
-    data class Classified(val kind: String, val firstFrameMs: Long)
+    /** [firstFrameMs] is process start to first frame, and only a cold start has one. */
+    data class Classified(val kind: String, val firstFrameMs: Long?, val createToFrameMs: Long) {
+        fun fields(versionCode: Int): Array<Pair<String, Any?>> = listOfNotNull(
+            "kind" to kind,
+            firstFrameMs?.let { "first_frame_ms" to it },
+            "create_to_frame_ms" to createToFrameMs,
+            "version_code" to versionCode,
+        ).toTypedArray()
+    }
 
     fun classify(processStartUptimeMs: Long, createUptimeMs: Long, frameUptimeMs: Long): Classified {
         val toCreate = createUptimeMs - processStartUptimeMs
         val cold = processStartUptimeMs > 0 && toCreate in 0..COLD_CREATE_LIMIT_MS
+        val createToFrame = (frameUptimeMs - createUptimeMs).coerceAtLeast(0)
         return if (cold) {
-            Classified(COLD, (frameUptimeMs - processStartUptimeMs).coerceAtLeast(0))
+            Classified(COLD, (frameUptimeMs - processStartUptimeMs).coerceAtLeast(0), createToFrame)
         } else {
-            Classified(PROCESS_REUSED, (frameUptimeMs - createUptimeMs).coerceAtLeast(0))
+            Classified(PROCESS_REUSED, null, createToFrame)
         }
     }
 
@@ -48,12 +57,7 @@ object AppStart {
         OneShotPreDrawListener.add(decor) {
             decor.post {
                 val start = classify(processStart, created, SystemClock.uptimeMillis())
-                IncidentJournal.record(
-                    EVENT,
-                    "kind" to start.kind,
-                    "first_frame_ms" to start.firstFrameMs,
-                    "version_code" to versionCode,
-                )
+                IncidentJournal.record(EVENT, *start.fields(versionCode))
             }
         }
     }

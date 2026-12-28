@@ -956,6 +956,13 @@ class SelfUpdateControllerTest {
         assertEquals(1250L, lines.last()["to_code"])
     }
 
+    @Test fun aRunningBuildNewerThanTheDownloadIsNotItsInstall() = runTest {
+        val lines = results { rig(running = 1260, pending = manifest(1250)) }
+        assertEquals(listOf("superseded"), lines.map { it["result"] })
+        assertEquals(1250L, lines.single()["to_code"])
+        assertEquals(1260L, lines.single()["running_code"])
+    }
+
     @Test fun anUpToDateCheckSaysSoOnce() = runTest {
         val lines = results {
             val r = rig(running = 1250)

@@ -32,6 +32,7 @@ class UiErrorsTest {
 
     @After fun restore() {
         UiErrors.sink = original
+        UiErrors.forgetShownOnce()
     }
 
     private val context: Context get() = ApplicationProvider.getApplicationContext()
@@ -50,6 +51,9 @@ class UiErrorsTest {
         UiErrors.shown(context, "subtitles", R.string.subs_error_offline, "Offline")
         assertEquals(listOf("IllegalStateException", "BLOCKED", "Offline"), lines.map { it["cause"] })
         assertEquals("none", UiErrors.causeToken(null))
+        // Any other class is renamed by R8, so its name is never written.
+        assertEquals("other", UiErrors.causeToken(object {}))
+        assertEquals("other", UiErrors.causeToken(com.flick.sender.net.SubtitleSearchOutcome.Offline))
     }
 
     @Test fun anIdThatIsNotAResourceIsRecordedAsInvalid() {
@@ -96,5 +100,25 @@ class UiErrorsTest {
         key.intValue = 2
         rule.waitForIdle()
         assertEquals(2, lines.size)
+    }
+
+    @Test fun aStandingAdvisoryIsRecordedOncePerProcessPerValue() {
+        val status = mutableStateOf(Thread.State.BLOCKED)
+        val open = mutableStateOf(true)
+        rule.setContent {
+            if (open.value) {
+                ReportUiError(where = "settings", what = R.string.settings_tv_wake_battery, cause = status.value, key = status.value, oncePerProcess = true)
+            }
+        }
+        rule.waitForIdle()
+        repeat(2) {
+            open.value = false
+            rule.waitForIdle()
+            open.value = true
+            rule.waitForIdle()
+        }
+        status.value = Thread.State.WAITING
+        rule.waitForIdle()
+        assertEquals(listOf("BLOCKED", "WAITING"), lines.map { it["cause"] })
     }
 }

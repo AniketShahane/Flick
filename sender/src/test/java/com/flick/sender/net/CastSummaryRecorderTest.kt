@@ -66,7 +66,7 @@ class CastSummaryRecorderTest {
         assertEquals(1, lines.size)
         assertEquals("failed", lines.single()["outcome"])
         assertEquals("startup_timeout", lines.single()["code"])
-        assertEquals(-1L, lines.single()["start_ms"])
+        assertEquals(false, "start_ms" in lines.single())
     }
 
     @Test fun theFirstNamedOutcomeWinsAndNoneNamedIsEnded() {
@@ -107,5 +107,31 @@ class CastSummaryRecorderTest {
         now = 31_999L
         recorder.finish("a", -1)
         assertEquals(30L, lines.single()["watched_s"])
+    }
+
+    @Test fun timeWithTheControlLinkDownIsNotWatched() {
+        recorder.begin("a", 0L)
+        now = 1_000L
+        recorder.onPlaying("a")
+        recorder.onPhase("a", playing = true)
+        now = 11_000L
+        recorder.onControlLost("a")
+        // The reattach takes most of ten minutes; the TV's next PLAYING restarts the clock.
+        now = 590_000L
+        recorder.onReconnected("a", dropMs = 579_000L)
+        recorder.onPhase("a", playing = true)
+        now = 600_000L
+        recorder.finish("a", -1)
+        assertEquals(20L, lines.single()["watched_s"])
+        assertEquals(579_000L, lines.single()["longest_drop_ms"])
+    }
+
+    @Test fun startTimeIsMeasuredFromTheTapTheRecorderWasGiven() {
+        // A retry hold and a second dial sit between the tap and this cast's own start.
+        recorder.begin("b", startedAtMs = 0L)
+        now = 7_500L
+        recorder.onPlaying("b")
+        recorder.finish("b", -1)
+        assertEquals(7_500L, lines.single()["start_ms"])
     }
 }

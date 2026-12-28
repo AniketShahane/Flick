@@ -210,7 +210,7 @@ class OpenSubtitlesClient private constructor(
                 found.isEmpty() -> SubtitleLoads.NONE
                 else -> SubtitleLoads.OK
             },
-            cause = if (found != null) SubtitleLoads.NONE else outcome.javaClass.simpleName,
+            cause = SubtitleLoads.causeOf(outcome),
             "results" to (found?.size ?: 0),
             "hash" to (movieFingerprint != null),
             "language" to SubtitleLoads.languageToken(language.code),
@@ -295,7 +295,7 @@ class OpenSubtitlesClient private constructor(
             step = SubtitleLoads.DOWNLOAD,
             format = SubtitleLoads.formatOf(ready?.displayName ?: subtitle.fileName),
             result = if (ready != null) SubtitleLoads.OK else SubtitleLoads.FAIL,
-            cause = if (ready != null) SubtitleLoads.NONE else outcome.javaClass.simpleName,
+            cause = SubtitleLoads.causeOf(outcome),
             "language" to SubtitleLoads.languageToken(subtitle.language),
             "via" to via,
             "ms" to (System.nanoTime() - startedAt) / 1_000_000L,

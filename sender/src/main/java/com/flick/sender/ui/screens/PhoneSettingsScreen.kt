@@ -457,7 +457,6 @@ private fun TvWakeRow(
     ReportUiError(
         where = "settings",
         what = when (status) {
-            TvWakeStatus.LIBRARY_OFF -> R.string.settings_tv_wake_library_off
             TvWakeStatus.MEDIA_ACCESS -> R.string.settings_tv_wake_media
             TvWakeStatus.BATTERY -> R.string.settings_tv_wake_battery
             TvWakeStatus.RESTRICTED -> R.string.settings_tv_wake_restricted
@@ -465,6 +464,7 @@ private fun TvWakeRow(
             else -> null
         },
         cause = status,
+        oncePerProcess = true,
     )
     val summary = stringResource(
         when (status) {
