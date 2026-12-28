@@ -677,35 +677,15 @@ fun PlaybackScreen(
         // The band's event slot, in the same place and the same vocabulary as the two
         // cards above, and sequenced against them by `BandNoticePolicy` — never placed
         // clear of them, because all three are one queue and never two cards.
-        var retainedBandNotice by remember { mutableStateOf<BandNotice?>(null) }
-        LaunchedEffect(bandNotice) { if (bandNotice != null) retainedBandNotice = bandNotice }
-        AnimatedVisibility(
-            visible = bandNotice != null,
-            enter = if (reducedMotion) {
-                EnterTransition.None
-            } else {
-                fadeIn(FlickMotion.chromeFadeIn()) + scaleIn(
-                    initialScale = 0.96f,
-                    animationSpec = FlickMotion.flickSettleSpatial(),
-                )
-            },
-            exit = if (reducedMotion) {
-                ExitTransition.None
-            } else {
-                fadeOut(FlickMotion.chromeFadeOut()) + scaleOut(
-                    targetScale = 1.02f,
-                    animationSpec = FlickMotion.flickSettleSpatial(),
-                )
-            },
-            label = "bandNotice",
+        BandNoticeSlot(
+            bandNotice = bandNotice,
+            reducedMotion = reducedMotion,
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .padding(safeArea)
                 // Clears the 32.2 dp top-chrome pill row plus a sibling gap.
                 .padding(top = 42.dp),
-        ) {
-            retainedBandNotice?.let { BandNoticeCard(notice = it) }
-        }
+        )
 
         // Top end, out of the band's column, so it never queues behind or covers a band
         // card while it waits out a reconnect.
@@ -2508,6 +2488,39 @@ private fun ReconnectingCard(deviceLabel: String, stalled: Boolean, modifier: Mo
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+/**
+ * The band's event card. Shows the live notice while there is one and the last one only
+ * while it leaves, so a card's `ui_error` names the notice actually shown.
+ */
+@Composable
+internal fun BandNoticeSlot(bandNotice: BandNotice?, reducedMotion: Boolean, modifier: Modifier = Modifier) {
+    var retainedBandNotice by remember { mutableStateOf<BandNotice?>(null) }
+    LaunchedEffect(bandNotice) { if (bandNotice != null) retainedBandNotice = bandNotice }
+    AnimatedVisibility(
+        visible = bandNotice != null,
+        enter = if (reducedMotion) {
+            EnterTransition.None
+        } else {
+            fadeIn(FlickMotion.chromeFadeIn()) + scaleIn(
+                initialScale = 0.96f,
+                animationSpec = FlickMotion.flickSettleSpatial(),
+            )
+        },
+        exit = if (reducedMotion) {
+            ExitTransition.None
+        } else {
+            fadeOut(FlickMotion.chromeFadeOut()) + scaleOut(
+                targetScale = 1.02f,
+                animationSpec = FlickMotion.flickSettleSpatial(),
+            )
+        },
+        label = "bandNotice",
+        modifier = modifier,
+    ) {
+        (bandNotice ?: retainedBandNotice)?.let { BandNoticeCard(notice = it) }
     }
 }
 

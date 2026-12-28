@@ -283,7 +283,7 @@ class AudioTrackJournalTest {
         val fields = AudioTrackJournal.fields("apply", "remote", track).toMap()
         org.junit.Assert.assertEquals("ac3", fields["codec"])
         org.junit.Assert.assertEquals(6, fields["channels"])
-        org.junit.Assert.assertEquals(-1, AudioTrackJournal.fields("no_player", "phone", null).toMap()["channels"])
+        org.junit.Assert.assertFalse(AudioTrackJournal.fields("no_player", "phone", null).toMap().containsKey("channels"))
         val line = com.flick.receiver.util.JournalLine.format(0L, "audio_track", AudioTrackJournal.fields("unknown_index", "phone", null))
         org.junit.Assert.assertFalse(line, line.contains(com.flick.receiver.util.JournalLine.INVALID))
     }

@@ -659,12 +659,12 @@ class TvLibrary(
         when (outcome) {
             CatalogAssembler.Outcome.Pending -> Unit
             CatalogAssembler.Outcome.NeedFull -> {
-                syncJournal(LibrarySyncLine.fields(step, -1, 0L, "need_full"))
+                syncJournal(LibrarySyncLine.fields(step, null, 0L, "need_full"))
                 phone.link?.send(LibraryFrames.catWant(null))
             }
             CatalogAssembler.Outcome.Violation -> {
                 FlickLog.w("library", "catalog violation keyIdFp=${FlickLog.fp(phone.keyId)}")
-                syncJournal(LibrarySyncLine.fields(step, -1, 0L, "violation"))
+                syncJournal(LibrarySyncLine.fields(step, null, 0L, "violation"))
                 phone.catalogBeganAtMs = NOT_TIMED
                 return Verdict.CLOSE
             }
@@ -873,11 +873,12 @@ class TvLibrary(
     }
 }
 
-/** log-upload §3 `library_sync` on the TV: `items` is -1 where nothing was assembled. */
+/** log-upload §3 `library_sync` on the TV: no `items` where nothing was assembled. */
 internal object LibrarySyncLine {
     const val REFRESH_ANSWER_MS = 60_000L
     const val NOT_TIMED = Long.MIN_VALUE
 
-    fun fields(step: String, items: Int, ms: Long, result: String): List<Pair<String, Any?>> =
-        listOf("step" to step, "items" to items, "ms" to ms, "result" to result)
+    fun fields(step: String, items: Int?, ms: Long, result: String): List<Pair<String, Any?>> =
+        if (items == null) listOf("step" to step, "ms" to ms, "result" to result)
+        else listOf("step" to step, "items" to items, "ms" to ms, "result" to result)
 }

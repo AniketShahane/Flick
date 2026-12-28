@@ -56,18 +56,25 @@ internal class DetailedLogFiles(
         }
     }
 
+    /** The newest lines, at most [maxBytes] of them, oldest first. */
+    fun lines(maxBytes: Long = REPORT_READ_BYTES): List<String> = read(maxBytes).lines
+
     /**
-     * The newest lines, at most about [maxBytes] of them, oldest first. Segments are read newest
-     * first and reading stops once [maxBytes] is reached, so a report never loads the whole cap.
+     * The newest lines, at most [maxBytes] of them, oldest first. Segments are read newest first
+     * and reading stops once [maxBytes] is reached, so a report never loads the whole cap; what
+     * was left is in [LogRead], for the caller to count off this thread.
      */
-    fun lines(maxBytes: Long = REPORT_READ_BYTES): List<String> {
+    fun read(maxBytes: Long): LogRead {
         flush()
         if (!tidied) tidy()
         val newestFirst = ArrayList<List<String>>()
         var used = 0L
-        for (file in listOf(current) + segments().asReversed()) {
-            if (used >= maxBytes) break
-            val lines = read(file)
+        var dropped = 0
+        val files = listOf(current) + segments().asReversed()
+        var index = 0
+        while (index < files.size && used < maxBytes) {
+            val lines = read(files[index])
+            index++
             var kept = lines.size
             var cost = 0L
             while (kept > 0) {
@@ -78,11 +85,14 @@ internal class DetailedLogFiles(
             }
             newestFirst += lines.subList(kept, lines.size)
             used += cost
-            if (kept > 0) break
+            if (kept > 0) {
+                dropped = kept
+                break
+            }
         }
         val out = ArrayList<String>()
-        for (index in newestFirst.indices.reversed()) out += newestFirst[index]
-        return out
+        for (at in newestFirst.indices.reversed()) out += newestFirst[at]
+        return LogRead(out, dropped, files.subList(index, files.size).toList())
     }
 
     /** `old-*.log`, oldest first: the stamp in each name sorts in time order. */
@@ -109,7 +119,11 @@ internal class DetailedLogFiles(
     private fun rotate() {
         out?.close()
         out = null
-        if (!current.renameTo(freeSegment(now()))) current.delete()
+        // Never stamped before the newest segment, even if the clock stepped back: names are the read
+        // and pruning order.
+        val newest = segments().lastOrNull()?.let { stampOf(it.name) }
+        val atMs = if (newest != null) maxOf(now(), newest + 1) else now()
+        if (!current.renameTo(freeSegment(atMs))) current.delete()
         size = 0L
         prune()
     }
@@ -167,9 +181,54 @@ internal class DetailedLogFiles(
 
         fun segmentName(atEpochMs: Long): String = "old-${SEGMENT_STAMP.format(Instant.ofEpochMilli(atEpochMs))}.log"
 
+        /** The epoch millis a segment's name stands for; null for any other name. */
+        fun stampOf(name: String): Long? {
+            if (!SEGMENT.matches(name)) return null
+            return runCatching {
+                java.time.LocalDateTime.parse(name.substring(4, 22), SEGMENT_STAMP).toInstant(ZoneOffset.UTC).toEpochMilli()
+            }.getOrNull()
+        }
+
         /** `<UTC ISO-8601 millis> <level letter> [<area>] <message>`. */
         fun line(atEpochMs: Long, level: Char, area: String, message: String): String =
             "${LogStamp.utc(atEpochMs)} $level [$area] $message"
+    }
+}
+
+/**
+ * A bounded read of the detailed log: [lines] oldest first, the [droppedLines] of the one file read
+ * only in part, and the [unread] segments older than that.
+ */
+internal class LogRead(val lines: List<String>, val droppedLines: Int, val unread: List<File>) {
+    /**
+     * Every line left out. The unread segments are counted by their newlines, without decoding,
+     * and a segment pruned meanwhile counts as nothing: it is no longer kept either.
+     */
+    fun olderLines(): Int {
+        var count = droppedLines.toLong()
+        val buffer = ByteArray(64 * 1024)
+        for (file in unread) {
+            runCatching {
+                file.inputStream().use { input ->
+                    while (true) {
+                        val got = input.read(buffer)
+                        if (got < 0) break
+                        for (at in 0 until got) if (buffer[at] == NEWLINE) count++
+                    }
+                }
+            }
+        }
+        return count.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    }
+
+    /** [lines] behind the logs-channel §3 cut marker when anything was left out. */
+    fun section(): List<String> {
+        val older = olderLines()
+        return if (older > 0) listOf(DeviceReport.cutMarker(older)) + lines else lines
+    }
+
+    private companion object {
+        const val NEWLINE = '\n'.code.toByte()
     }
 }
 
@@ -222,10 +281,10 @@ internal object DetailedLog {
     } ?: false
 
     /**
-     * The newest lines up to the device report's limit, oldest first; null before [install] or
+     * At most [maxBytes] of the newest lines, and what was left unread; null before [install] or
      * when the writer is busy past [timeoutMs].
      */
-    fun readAll(timeoutMs: Long): List<String>? = onWriter(timeoutMs) { files?.lines() }
+    fun read(timeoutMs: Long, maxBytes: Long): LogRead? = onWriter(timeoutMs) { files?.read(maxBytes) }
 
     private fun append(line: String) {
         val target = files

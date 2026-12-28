@@ -103,8 +103,13 @@ internal class JournalFile(
     private val target: File,
     private val keepLines: Int = KEEP_LINES,
     private val trimAtLines: Int = TRIM_AT_LINES,
+    private val now: () -> Long = System::currentTimeMillis,
 ) {
     private var lineCount = -1
+
+    /** After a trim that could not be written, the line count and time before trying again. */
+    private var retryAtLines = 0
+    private var retryAtMs = Long.MIN_VALUE
 
     fun knownCount(count: Int) {
         lineCount = count
@@ -115,14 +120,30 @@ internal class JournalFile(
         target.appendText(line + "\n")
         lineCount++
         if (lineCount < trimAtLines) return
-        val kept = lines().takeLast(keepLines)
-        val staging = File(target.parentFile, target.name + ".tmp")
-        staging.writeText(kept.joinToString(separator = "\n", postfix = "\n"))
-        if (!staging.renameTo(target)) {
-            staging.delete()
-            return
+        // A full disk fails every trim; each try rewrites thousands of lines on slow flash.
+        if (retryAtMs != Long.MIN_VALUE && lineCount < retryAtLines && now() < retryAtMs) return
+        if (trim()) {
+            retryAtMs = Long.MIN_VALUE
+        } else {
+            retryAtLines = lineCount + TRIM_RETRY_LINES
+            retryAtMs = now() + TRIM_RETRY_MS
         }
-        lineCount = kept.size
+    }
+
+    private fun trim(): Boolean {
+        val staging = File(target.parentFile, target.name + ".tmp")
+        val trimmed = runCatching {
+            val kept = lines().takeLast(keepLines)
+            staging.writeText(kept.joinToString(separator = "\n", postfix = "\n"))
+            if (!staging.renameTo(target)) error("rename")
+            kept.size
+        }.getOrNull()
+        if (trimmed == null) {
+            runCatching { staging.delete() }
+            return false
+        }
+        lineCount = trimmed
+        return true
     }
 
     fun lines(): List<String> =
@@ -132,5 +153,7 @@ internal class JournalFile(
     companion object {
         const val KEEP_LINES = 4_000
         const val TRIM_AT_LINES = 5_000
+        const val TRIM_RETRY_LINES = 500
+        const val TRIM_RETRY_MS = 10L * 60 * 1000
     }
 }

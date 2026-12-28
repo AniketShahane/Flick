@@ -13,9 +13,57 @@ data class CastStats(
     val decoderName: String?,
     /** Bits/s; 0 when the container declared none. */
     val peakBitrate: Int,
+    /** Bits/s; 0 when the container declared none. */
+    val averageBitrate: Int = 0,
 ) {
+    /**
+     * This run's counters added to [later]'s, for a cast whose player was started again: the
+     * counts and times add up, and the film's own properties are the later run's where it knows them.
+     */
+    operator fun plus(later: CastStats): CastStats = CastStats(
+        rebuffers = rebuffers + later.rebuffers,
+        rebufferMs = rebufferMs + later.rebufferMs,
+        droppedFrames = droppedFrames + later.droppedFrames,
+        playedMs = playedMs + later.playedMs,
+        videoMimeType = later.videoMimeType ?: videoMimeType,
+        videoCodecs = if (later.videoMimeType != null) later.videoCodecs else videoCodecs,
+        colorTransfer = if (later.colorTransfer != -1) later.colorTransfer else colorTransfer,
+        height = if (later.height > 0) later.height else height,
+        decoderName = later.decoderName ?: decoderName,
+        peakBitrate = maxOf(peakBitrate, later.peakBitrate),
+        averageBitrate = if (later.averageBitrate > 0) later.averageBitrate else averageBitrate,
+    )
+
     companion object {
-        val NONE = CastStats(0, 0L, 0L, 0L, null, null, -1, 0, null, 0)
+        val NONE = CastStats(0, 0L, 0L, 0L, null, null, -1, 0, null, 0, 0)
+    }
+}
+
+/** Time spent playing: windows opened and closed by `onIsPlayingChanged`, on the elapsed-realtime clock. */
+class PlayTimeWindow {
+    private var closedMs = 0L
+    private var openSinceMs = NOT_PLAYING
+
+    fun onPlaying(playing: Boolean, nowMs: Long) {
+        if (playing) {
+            if (openSinceMs == NOT_PLAYING) openSinceMs = nowMs
+        } else if (openSinceMs != NOT_PLAYING) {
+            closedMs += (nowMs - openSinceMs).coerceAtLeast(0L)
+            openSinceMs = NOT_PLAYING
+        }
+    }
+
+    /** Closed windows plus the one still open at [nowMs]. */
+    fun totalMs(nowMs: Long): Long =
+        closedMs + if (openSinceMs == NOT_PLAYING) 0L else (nowMs - openSinceMs).coerceAtLeast(0L)
+
+    fun reset() {
+        closedMs = 0L
+        openSinceMs = NOT_PLAYING
+    }
+
+    private companion object {
+        const val NOT_PLAYING = Long.MIN_VALUE
     }
 }
 
@@ -59,18 +107,19 @@ object CastStatsTokens {
         return if (safe.first().isLetter()) safe else "d$safe".take(MAX_TOKEN)
     }
 
-    /** The cast-end fields; `peak_kbps` only when the container declared a bitrate. */
+    /** The cast-end fields; `height`, `peak_kbps` and `avg_kbps` only when known. */
     fun fields(stats: CastStats): List<Pair<String, Any?>> {
-        val out = ArrayList<Pair<String, Any?>>(9)
+        val out = ArrayList<Pair<String, Any?>>(10)
         out += "watched_s" to stats.playedMs / 1000
         out += "rebuffers" to stats.rebuffers
         out += "rebuffer_ms" to stats.rebufferMs
         out += "dropped_frames" to stats.droppedFrames
         out += "video" to video(stats.videoMimeType, stats.videoCodecs)
         out += "hdr" to hdr(stats.videoMimeType, stats.colorTransfer)
-        out += "height" to stats.height
+        if (stats.height > 0) out += "height" to stats.height
         out += "decoder" to decoder(stats.decoderName)
         if (stats.peakBitrate > 0) out += "peak_kbps" to stats.peakBitrate / 1000
+        if (stats.averageBitrate > 0) out += "avg_kbps" to stats.averageBitrate / 1000
         return out
     }
 }

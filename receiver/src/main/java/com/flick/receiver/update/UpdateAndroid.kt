@@ -38,9 +38,14 @@ object UpdateJournal {
         IncidentJournal.record("update replaced", "version" to versionCode, "relaunch" to relaunch)
     }
 
-    /** log-upload §3 `update_result kind=tv_install`; a code this TV cannot know is -1. */
-    fun resultFields(step: String, result: String, fromCode: Long, toCode: Long, cause: String = "none"): List<Pair<String, Any?>> =
-        listOf("kind" to "tv_install", "step" to step, "result" to result, "from_code" to fromCode, "to_code" to toCode, "cause" to cause)
+    /** log-upload §3 `update_result kind=tv_install`; a code this TV cannot know (negative) is left out. */
+    fun resultFields(step: String, result: String, fromCode: Long, toCode: Long, cause: String = "none"): List<Pair<String, Any?>> {
+        val out = mutableListOf<Pair<String, Any?>>("kind" to "tv_install", "step" to step, "result" to result)
+        if (fromCode >= 0) out += "from_code" to fromCode
+        if (toCode >= 0) out += "to_code" to toCode
+        out += "cause" to cause
+        return out
+    }
 
     fun result(fields: List<Pair<String, Any?>>) {
         IncidentJournal.record("update_result", *fields.toTypedArray())

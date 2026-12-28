@@ -3,6 +3,7 @@ package com.flick.receiver.util
 import android.content.Context
 import android.content.res.Resources
 import androidx.annotation.StringRes
+import androidx.annotation.VisibleForTesting
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.platform.LocalContext
@@ -22,8 +23,15 @@ object UiError {
     fun shown(context: Context, where: String, @StringRes what: Int, cause: Throwable?) =
         shown(context, where, what, causeOf(cause))
 
+    /** Sees every line [record] writes; for tests that count appearances. */
+    @VisibleForTesting
+    @Volatile
+    internal var observer: ((List<Pair<String, Any?>>) -> Unit)? = null
+
     internal fun record(where: String, what: String, cause: String) {
-        IncidentJournal.record("ui_error", *fields(where, what, cause).toTypedArray())
+        val fields = fields(where, what, cause)
+        observer?.invoke(fields)
+        IncidentJournal.record("ui_error", *fields.toTypedArray())
     }
 
     internal fun fields(where: String, what: String, cause: String): List<Pair<String, Any?>> =

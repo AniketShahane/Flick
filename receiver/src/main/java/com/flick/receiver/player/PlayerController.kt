@@ -294,6 +294,15 @@ class PlayerController(context: Context) : SessionPlayer {
     /** The external subtitle whose successful load is already journaled; a re-prepare reloads it. */
     private var subtitleLoadReported: ExternalSubtitle? = null
 
+    /** The external subtitle whose failure is already journaled: Media3 retries, and a drop follows. */
+    private var subtitleFailureReported: ExternalSubtitle? = null
+
+    private fun reportSubtitleFailure(subtitle: ExternalSubtitle, cause: String) {
+        if (subtitle === subtitleFailureReported) return
+        subtitleFailureReported = subtitle
+        SubtitleLoad.record(SubtitleLoad.SIDECAR, "load", SubtitleLoad.formatOfLabel(subtitle.label), SubtitleLoad.FAIL, cause)
+    }
+
     /** Media id of the current session, so a rebuilt item keeps its first-frame identity. */
     private var currentMediaId: String? = null
 
@@ -659,13 +668,7 @@ class PlayerController(context: Context) : SessionPlayer {
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             instrumentation.isPlaying = isPlaying
-            val now = SystemClock.elapsedRealtime()
-            if (isPlaying) {
-                if (instrumentation.playingSinceMs == 0L) instrumentation.playingSinceMs = now
-            } else if (instrumentation.playingSinceMs != 0L) {
-                instrumentation.playedMs += now - instrumentation.playingSinceMs
-                instrumentation.playingSinceMs = 0L
-            }
+            instrumentation.played.onPlaying(isPlaying, SystemClock.elapsedRealtime())
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
@@ -900,7 +903,7 @@ class PlayerController(context: Context) : SessionPlayer {
         pendingPlayWhenReady = resumePlayWhenReady
         lastGoodPositionMs = resumePositionMs
         FlickLog.w("subtitle", "$reason; continuing without external subtitle")
-        SubtitleLoad.record(SubtitleLoad.SIDECAR, "load", SubtitleLoad.formatOfLabel(droppedSubtitle.label), SubtitleLoad.FAIL, "dropped")
+        reportSubtitleFailure(droppedSubtitle, "dropped")
         exo.setMediaItem(
             mediaItemFor(url, currentMediaId, subtitle = null),
             /* resetPosition = */ false,
@@ -1062,8 +1065,8 @@ class PlayerController(context: Context) : SessionPlayer {
             // honest (DV vs HDR10 vs SDR) instead of a hardcoded "DOLBY VISION".
             format.sampleMimeType?.let { instrumentation.videoMimeType = it }
             instrumentation.videoCodecs = format.codecs?.takeIf { it.isNotBlank() }
-            val declared = if (format.peakBitrate > 0) format.peakBitrate else format.averageBitrate
-            if (declared > 0) instrumentation.videoPeakBitrate = declared
+            if (format.peakBitrate > 0) instrumentation.videoPeakBitrate = format.peakBitrate
+            if (format.averageBitrate > 0) instrumentation.videoAverageBitrate = format.averageBitrate
             format.colorInfo?.colorTransfer?.takeIf { it != Format.NO_VALUE }?.let {
                 instrumentation.colorTransfer = it
             }
@@ -1121,13 +1124,7 @@ class PlayerController(context: Context) : SessionPlayer {
             if (wasCanceled) return
             if (isCurrentExternalSubtitleLoad(loadEventInfo)) {
                 subtitleFailureState.recordLoadFailure()
-                SubtitleLoad.record(
-                    SubtitleLoad.SIDECAR,
-                    "load",
-                    SubtitleLoad.formatOfLabel(currentSubtitle?.label),
-                    SubtitleLoad.FAIL,
-                    error.javaClass.simpleName,
-                )
+                currentSubtitle?.let { reportSubtitleFailure(it, SubtitleLoad.causeOf(error)) }
                 return
             }
             // Every other load error used to be dropped here, which is why nothing could
@@ -2672,18 +2669,18 @@ class PlayerController(context: Context) : SessionPlayer {
     override fun castStats(): CastStats {
         val now = SystemClock.elapsedRealtime()
         val openStall = if (instrumentation.currentRebufferStartMs != 0L) now - instrumentation.currentRebufferStartMs else 0L
-        val openPlay = if (instrumentation.playingSinceMs != 0L) now - instrumentation.playingSinceMs else 0L
         return CastStats(
             rebuffers = instrumentation.rebufferCount,
             rebufferMs = instrumentation.cumulativeRebufferMs + openStall,
             droppedFrames = instrumentation.droppedFrames,
-            playedMs = instrumentation.playedMs + openPlay,
+            playedMs = instrumentation.played.totalMs(now),
             videoMimeType = instrumentation.videoMimeType,
             videoCodecs = instrumentation.videoCodecs,
             colorTransfer = instrumentation.colorTransfer,
             height = instrumentation.videoHeight,
             decoderName = instrumentation.decoderName,
             peakBitrate = instrumentation.videoPeakBitrate,
+            averageBitrate = instrumentation.videoAverageBitrate,
         )
     }
 
