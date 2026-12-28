@@ -106,6 +106,7 @@ fun DiagnosticsSheet(
                     onCancel = controller::cancelSetup,
                     onSave = controller::save,
                     onUploadNow = controller::uploadNow,
+                    onTryAgain = controller::tryAgain,
                     onTurnOff = controller::turnOff,
                 )
             },
@@ -120,6 +121,7 @@ internal class DailyUploadActions(
     val onSave: (repo: String, token: String) -> Unit,
     val onUploadNow: () -> Unit,
     val onTurnOff: () -> Unit,
+    val onTryAgain: () -> Unit = {},
 )
 
 /** The sheet's content without its controller, so it can be drawn from any state. */
@@ -205,6 +207,15 @@ private fun DailyUploadBlock(ui: LogUploadUi, now: Long, actions: DailyUploadAct
                 BodyLine(stringResource(R.string.diagnostics_upload_needs_setup, ui.repo.orEmpty()))
                 ui.lastFailure?.let { BodyLine(failureText(it)) }
                 Spacer(Modifier.height(12.dp))
+                if (ui.canRetry) {
+                    PillButton(
+                        stringResource(if (ui.running) R.string.diagnostics_upload_uploading else R.string.diagnostics_upload_try_again),
+                        primary = false,
+                        enabled = !ui.running,
+                        onClick = actions.onTryAgain,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     PillButton(
                         stringResource(R.string.diagnostics_upload_set_up),
@@ -302,6 +313,9 @@ private fun failureText(failure: LogUploadFailure): String = stringResource(
     when (failure) {
         LogUploadFailure.TOKEN_REFUSED -> R.string.diagnostics_upload_failed_token
         LogUploadFailure.REPO_NOT_FOUND -> R.string.diagnostics_upload_failed_repo
+        LogUploadFailure.REPO_PUBLIC -> R.string.diagnostics_upload_failed_public
+        LogUploadFailure.NO_PERMISSION -> R.string.diagnostics_upload_failed_permission
+        LogUploadFailure.REPO_MOVED -> R.string.diagnostics_upload_failed_moved
         LogUploadFailure.RATE_LIMITED -> R.string.diagnostics_upload_failed_rate
         LogUploadFailure.NETWORK -> R.string.diagnostics_upload_failed_network
         LogUploadFailure.SERVER -> R.string.diagnostics_upload_failed_server

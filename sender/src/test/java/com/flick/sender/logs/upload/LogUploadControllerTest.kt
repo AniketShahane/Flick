@@ -2,6 +2,7 @@ package com.flick.sender.logs.upload
 
 import com.flick.sender.logs.LogBundle
 import com.flick.sender.logs.LogMasker
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -29,20 +30,31 @@ class LogUploadControllerTest {
 
     private var repoAnswer = HttpReply(200, emptyMap(), """{"private":true}""")
     private val requests: MutableList<HttpRequest> = Collections.synchronizedList(ArrayList())
-    private var unmetered = true
     @Volatile private var busy = false
+    /** When set, a PUT waits here until it is cancelled or completed. */
+    @Volatile private var putGate: CompletableDeferred<Unit>? = null
+    @Volatile private var saveDelayMs = 0L
+    @Volatile private var clearDelayMs = 0L
+    @Volatile private var repoReadDelayMs = 0L
 
     private val vault = object : TokenVault {
         @Volatile var token: String? = null
         @Volatile var repo: RepoName? = null
         override fun save(token: String, repo: RepoName): Boolean {
+            Thread.sleep(saveDelayMs)
             this.token = token
             this.repo = repo
             return true
         }
         override fun token() = token
-        override fun repo() = repo
+        override fun repo(): RepoName? {
+            // What a slow read saw when it began.
+            val seen = repo
+            Thread.sleep(repoReadDelayMs)
+            return seen
+        }
         override fun clear() {
+            Thread.sleep(clearDelayMs)
             token = null
             repo = null
         }
@@ -61,13 +73,19 @@ class LogUploadControllerTest {
     private val api = GitHubApi(
         { request ->
             requests += request
-            if (request.method == "GET") repoAnswer else HttpReply(201, emptyMap(), "{}")
+            if (request.method == "GET") {
+                repoAnswer
+            } else {
+                putGate?.await()
+                HttpReply(201, emptyMap(), "{}")
+            }
         },
         "Flick/1",
     )
 
     private val host = object : UploadHost {
         override suspend fun busy() = busy
+        override fun metered() = false
         override suspend fun collect() = UploadCollection(
             LogBundle.Phone("1", 1, "16", "M", "X"), "+00:00", emptyList(),
             listOf(BatchDevice("phone", "phone", listOf(BatchSection("journal", sequenceOf("2026-12-28T18:00:00.000Z a"))))),
@@ -82,9 +100,6 @@ class LogUploadControllerTest {
     private val controller by lazy {
         LogUploadController(
             scope, vault, uploader, api, schedule,
-            object : UploadAppSignals {
-                override fun unmetered() = unmetered
-            },
             clock = { now }, log = {}, foregroundDelayMs = 10L, castEndDelayMs = 10L,
         )
     }
@@ -143,38 +158,31 @@ class LogUploadControllerTest {
     }
 
     @Test
-    fun turnOffDeletesTokenOutboxAndCursors() {
+    fun turnOffDeletesTokenAndOutbox() {
         vault.save(token, RepoName("someone", "logs"))
         busy = false
         repoAnswer = HttpReply(200, emptyMap(), """{"private":true}""")
         runBlocking { uploader.run(force = true) }
-        uploader.states.write(uploader.states.read().copy(lastResult = UploadResult.NETWORK))
+        uploader.states.update { it.copy(lastResult = UploadResult.NETWORK) }
         onMain { controller.turnOff() }
-        waitFor("off") { vault.token == null && uploader.states.read() == UploadState() }
+        waitFor("off") { vault.token == null && uploader.states.read().lastResult == null }
         waitFor("off on the sheet") { controller.state.value.phase == LogUploadPhase.OFF }
         assertTrue(schedule.calls.contains("cancel"))
-        assertEquals(UploadState(), uploader.states.read())
         assertEquals(0, uploader.outbox.files().size)
     }
 
     @Test
     fun theOpportunisticRunIsOncePerProcessAndOnlyAfterThirtyHours() {
         vault.save(token, RepoName("someone", "logs"))
-        uploader.states.write(UploadState(lastSuccessMs = now - 29L * 60 * 60 * 1000, lastBatchMs = now - 29L * 60 * 60 * 1000))
+        uploader.states.update { UploadState(lastSuccessMs = now - 29L * 60 * 60 * 1000, lastBatchMs = now - 29L * 60 * 60 * 1000) }
         onMain { controller.onForeground() }
         Thread.sleep(200)
         assertEquals(0, puts())
 
-        uploader.states.write(UploadState(lastSuccessMs = now - 31L * 60 * 60 * 1000, lastBatchMs = now - 31L * 60 * 60 * 1000))
-        unmetered = false
-        onMain { controller.onForeground() }
-        Thread.sleep(200)
-        assertEquals("a metered network got an opportunistic run", 0, puts())
-
-        unmetered = true
+        uploader.states.update { UploadState(lastSuccessMs = now - 31L * 60 * 60 * 1000, lastBatchMs = now - 31L * 60 * 60 * 1000) }
         onMain { controller.onCastEnded() }
         waitFor("opportunistic run") { puts() == 1 }
-        uploader.states.write(UploadState(lastSuccessMs = 0L, lastBatchMs = 0L))
+        uploader.states.update { UploadState(lastSuccessMs = 0L, lastBatchMs = 0L) }
         onMain { controller.onForeground() }
         Thread.sleep(200)
         assertEquals("a second opportunistic run in one process", 1, puts())
@@ -188,5 +196,127 @@ class LogUploadControllerTest {
         busy = false
         assertEquals(false, runBlocking { withContext(main) { controller.runScheduled() } })
         assertEquals(1, puts())
+    }
+
+    @Test
+    fun turnOffKeepsTheCursorsAndNamesWhatWasWaiting() {
+        vault.save(token, RepoName("someone", "logs"))
+        repoAnswer = HttpReply(500, emptyMap(), "{}")
+        runBlocking { uploader.run(force = true) }
+        val waiting = uploader.outbox.files().single().batch
+        val cursors = uploader.states.read().cursors
+        assertTrue(cursors.isNotEmpty())
+        onMain { controller.turnOff() }
+        waitFor("off") { vault.token == null && uploader.outbox.files().isEmpty() && uploader.states.read().lastResult == null }
+        val state = uploader.states.read()
+        assertEquals(cursors, state.cursors)
+        assertEquals(listOf(waiting), state.dropped)
+        assertNull(state.stopped)
+        // Set up again: only what is new goes, and the deleted batch is named.
+        repoAnswer = HttpReply(200, emptyMap(), """{"private":true}""")
+        onMain { controller.save("someone/logs", token) }
+        waitFor("upload after setup") { puts() >= 1 }
+        val text = lastPutText()
+        assertTrue(text, text.contains("gaps: outbox batch $waiting deleted unsent\n"))
+        assertTrue(text.contains("== journal\n(none)\n"))
+    }
+
+    @Test
+    fun saveDuringARunWaitsForItAndItsStateIsNotUndone() {
+        vault.save("github" + "_pat_" + "O".repeat(30), RepoName("someone", "logs"))
+        uploader.states.update { it.copy(stopped = null) }
+        putGate = CompletableDeferred()
+        onMain { controller.uploadNow() }
+        waitFor("run blocked in its upload") { puts() == 1 }
+        onMain { controller.save("someone/logs", token) }
+        // The run gives way; the stored token's own forced run follows.
+        waitFor("a run with the new token") {
+            requests.any { it.method == "PUT" && it.headers.contains("Authorization" to "Bearer $token") }
+        }.also { putGate?.complete(Unit) }
+        putGate = null
+        waitFor("on") { controller.state.value.phase == LogUploadPhase.ON && !controller.state.value.running }
+        assertEquals(token, vault.token)
+        assertNull(uploader.states.read().stopped)
+    }
+
+    @Test
+    fun uploadNowDuringARunIsQueuedNotDropped() {
+        vault.save(token, RepoName("someone", "logs"))
+        val gate = CompletableDeferred<Unit>()
+        putGate = gate
+        onMain { controller.uploadNow() }
+        waitFor("first run blocked") { puts() == 1 }
+        onMain { controller.uploadNow() }
+        putGate = null
+        gate.complete(Unit)
+        waitFor("queued run") { puts() == 2 }
+    }
+
+    @Test
+    fun cancelWhileTheTokenIsBeingStoredLeavesSheetAndStorageAgreeing() {
+        saveDelayMs = 300L
+        onMain { controller.startSetup() }
+        onMain { controller.save("someone/logs", token) }
+        waitFor("store under way") { requests.any { it.method == "GET" } }
+        Thread.sleep(100)
+        onMain { controller.cancelSetup() }
+        waitFor("stored") { vault.token != null }
+        waitFor("sheet agrees") { controller.state.value.phase == LogUploadPhase.ON }
+        assertTrue(schedule.calls.contains("ensure"))
+        Thread.sleep(200)
+        assertEquals(LogUploadPhase.ON, controller.state.value.phase)
+    }
+
+    @Test
+    fun tryAgainClearsTheStopAndSendsWithTheStoredToken() {
+        vault.save(token, RepoName("someone", "logs"))
+        runBlocking { uploader.run(force = true) }
+        uploader.states.update { it.copy(stopped = UploadStop.TOKEN_REFUSED, lastResult = UploadResult.TOKEN_REFUSED) }
+        runBlocking { uploader.run(force = true) }
+        onMain { controller.sheetOpened() }
+        waitFor("needs setup") { controller.state.value.phase == LogUploadPhase.NEEDS_SETUP && controller.state.value.canRetry }
+        val before = puts()
+        onMain { controller.tryAgain() }
+        waitFor("sent again") { puts() == before + 1 }
+        waitFor("on") { controller.state.value.phase == LogUploadPhase.ON }
+    }
+
+    @Test
+    fun aRunAskedForJustBeforeTurnOffNeverStarts() {
+        vault.save(token, RepoName("someone", "logs"))
+        // Room for a run that escaped Turn off to read the token before it is deleted.
+        clearDelayMs = 500L
+        onMain {
+            controller.uploadNow()
+            controller.turnOff()
+        }
+        waitFor("off") { vault.token == null }
+        Thread.sleep(300)
+        assertEquals(0, puts())
+        assertEquals(LogUploadPhase.OFF, controller.state.value.phase)
+    }
+
+    @Test
+    fun aRunEndingDuringTurnOffCannotBringTheSheetBack() {
+        vault.save(token, RepoName("someone", "logs"))
+        putGate = CompletableDeferred()
+        onMain { controller.uploadNow() }
+        waitFor("run blocked") { puts() == 1 }
+        // The ending run's reload reads the repository before Turn off deletes it and lands after.
+        repoReadDelayMs = 400L
+        clearDelayMs = 200L
+        onMain { controller.turnOff() }
+        putGate = null
+        waitFor("off") { vault.token == null }
+        Thread.sleep(800)
+        repoReadDelayMs = 0L
+        assertEquals(LogUploadPhase.OFF, controller.state.value.phase)
+        assertEquals(0, uploader.outbox.files().size)
+    }
+
+    private fun lastPutText(): String {
+        val put = requests.last { it.method == "PUT" }
+        val gz = java.util.Base64.getDecoder().decode(org.json.JSONObject(put.body!!).getString("content"))
+        return java.util.zip.GZIPInputStream(java.io.ByteArrayInputStream(gz)).readBytes().toString(Charsets.UTF_8)
     }
 }

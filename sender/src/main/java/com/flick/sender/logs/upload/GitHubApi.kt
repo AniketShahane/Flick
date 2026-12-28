@@ -53,6 +53,9 @@ internal sealed interface RepoCheck {
     data object TokenRefused : RepoCheck
     data object NotVisible : RepoCheck
     data object Unreachable : RepoCheck
+    data object RateLimited : RepoCheck
+    /** A 3xx: renamed or moved; never followed. */
+    data object Moved : RepoCheck
     data class Other(val status: Int) : RepoCheck
 }
 
@@ -62,6 +65,10 @@ internal enum class PutOutcome {
     TOKEN_REFUSED,
     REPO_NOT_FOUND,
     RATE_LIMITED,
+    /** A 403 that is not rate limiting: this token cannot write to the repository. */
+    NO_PERMISSION,
+    /** A 3xx: the repository was renamed or moved. */
+    MOVED,
     CONFLICT,
     SERVER,
     NETWORK,
@@ -91,6 +98,8 @@ internal class GitHubApi(
             }
             401 -> RepoCheck.TokenRefused
             404 -> RepoCheck.NotVisible
+            in 300..399 -> RepoCheck.Moved
+            403, 429 -> if (rateLimited(reply)) RepoCheck.RateLimited else RepoCheck.Other(reply.status)
             else -> if (reply.status >= 500) RepoCheck.Unreachable else RepoCheck.Other(reply.status)
         }
         return GitHubAnswer(check, reply.status, expiryOf(reply))
@@ -125,7 +134,9 @@ internal class GitHubApi(
             404 -> PutOutcome.REPO_NOT_FOUND
             409 -> PutOutcome.CONFLICT
             422 -> if (alreadyExists(message(reply))) PutOutcome.ALREADY_THERE else PutOutcome.REJECTED
-            403, 429 -> if (rateLimited(reply)) PutOutcome.RATE_LIMITED else PutOutcome.REJECTED
+            403 -> if (rateLimited(reply)) PutOutcome.RATE_LIMITED else PutOutcome.NO_PERMISSION
+            429 -> PutOutcome.RATE_LIMITED
+            in 300..399 -> PutOutcome.MOVED
             else -> if (status >= 500) PutOutcome.SERVER else PutOutcome.REJECTED
         }
 

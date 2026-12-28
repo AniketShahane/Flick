@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -18,8 +19,11 @@ enum class LogUploadPhase { OFF, SETTING_UP, SAVING, ON, NEEDS_SETUP }
 
 enum class LogUploadSetupError { BAD_REPO, BAD_TOKEN, PUBLIC, TOKEN_REFUSED, NOT_VISIBLE, NETWORK, OTHER, STORAGE }
 
-/** The last run's failure, as the sheet says it. */
-enum class LogUploadFailure { TOKEN_REFUSED, REPO_NOT_FOUND, RATE_LIMITED, NETWORK, SERVER, REJECTED, BUSY, FAILED }
+/** The last run's failure, or why uploading stopped, as the sheet says it. */
+enum class LogUploadFailure {
+    TOKEN_REFUSED, REPO_NOT_FOUND, REPO_PUBLIC, NO_PERMISSION, REPO_MOVED,
+    RATE_LIMITED, NETWORK, SERVER, REJECTED, BUSY, FAILED,
+}
 
 data class LogUploadUi(
     val phase: LogUploadPhase = LogUploadPhase.OFF,
@@ -31,6 +35,8 @@ data class LogUploadUi(
     /** Whole days until the token expires, when GitHub said. */
     val tokenDays: Int? = null,
     val running: Boolean = false,
+    /** Stopped by a refusal while a token is still stored: Try again can use it. */
+    val canRetry: Boolean = false,
 )
 
 /** The periodic job (§7), behind a seam so the controller runs on the JVM. */
@@ -39,14 +45,9 @@ internal interface UploadSchedule {
     fun cancel()
 }
 
-/** What the controller needs of the app besides a run's own [UploadHost]. */
-internal interface UploadAppSignals {
-    fun unmetered(): Boolean
-}
-
 /**
- * Setup, Upload now, Turn off, the job's runs and the opportunistic run, one run at a time.
- * Main-confined; every file and network step runs on the IO dispatcher.
+ * Setup, Upload now, Try again, Turn off, the job's runs and the opportunistic run, one run at
+ * a time. Main-confined; every file and network step runs on the IO dispatcher.
  */
 internal class LogUploadController(
     private val scope: CoroutineScope,
@@ -54,7 +55,6 @@ internal class LogUploadController(
     private val uploader: LogUploader,
     private val api: GitHubApi,
     private val schedule: UploadSchedule,
-    private val signals: UploadAppSignals,
     private val clock: () -> Long,
     private val log: (String) -> Unit,
     private val foregroundDelayMs: Long = FOREGROUND_DELAY_MS,
@@ -67,9 +67,19 @@ internal class LogUploadController(
     private var setup: Job? = null
     private var opportunistic: Job? = null
     private var opportunisticSpent = false
-    /** Moved by Turn off, so a run cut short before it leaves no state behind. */
+
+    /** A run asked for while another was going; the strongest ask wins. */
+    private var queued: Ask? = null
+
+    /** Moved by Turn off: anything begun before it leaves no trace after it. */
     private var generation = 0
+    private var turningOff = false
+    private var reloads = 0
     private val interrupted = AtomicBoolean(false)
+
+    private data class Ask(val force: Boolean, val anyAmount: Boolean) {
+        fun merge(other: Ask?) = if (other == null) this else Ask(force || other.force, anyAmount || other.anyAmount)
+    }
 
     init {
         scope.launch {
@@ -94,7 +104,7 @@ internal class LogUploadController(
 
     /** Save: accepted only once GitHub says the token sees [repoText] and it is private. */
     fun save(repoText: String, tokenText: String) {
-        if (_state.value.phase == LogUploadPhase.SAVING) return
+        if (_state.value.phase == LogUploadPhase.SAVING || turningOff) return
         val repo = RepoName.parse(repoText) ?: return setupFailed(LogUploadSetupError.BAD_REPO)
         val token = TokenShape.clean(tokenText) ?: return setupFailed(LogUploadSetupError.BAD_TOKEN)
         _state.value = _state.value.copy(phase = LogUploadPhase.SAVING, setupError = null)
@@ -105,42 +115,85 @@ internal class LogUploadController(
                 RepoCheck.Public -> LogUploadSetupError.PUBLIC
                 RepoCheck.TokenRefused -> LogUploadSetupError.TOKEN_REFUSED
                 RepoCheck.NotVisible -> LogUploadSetupError.NOT_VISIBLE
-                RepoCheck.Unreachable -> LogUploadSetupError.NETWORK
+                RepoCheck.Unreachable, RepoCheck.RateLimited -> LogUploadSetupError.NETWORK
+                RepoCheck.Moved -> LogUploadSetupError.OTHER
                 is RepoCheck.Other -> LogUploadSetupError.OTHER.also { log("setup status=${check.status}") }
             }
             log("setup status=${answer.status} accepted=${error == null}")
             if (error != null) return@launch setupFailed(error)
-            val stored = withContext(Dispatchers.IO) {
-                vault.save(token, repo) && uploader.states.write(
-                    uploader.states.read().copy(stopped = null, tokenExpiry = answer.expiry ?: TokenExpiry.Unknown),
-                )
+            // A run still going would write over what this stores; it gives way first.
+            run?.let { running ->
+                interrupt()
+                running.join()
             }
-            if (!stored) return@launch setupFailed(LogUploadSetupError.STORAGE)
-            schedule.ensure()
-            reload(keepForm = false)
-            start(force = true)
+            // Cancel from here on would leave a stored token behind an Off sheet.
+            withContext(NonCancellable) {
+                val stored = withContext(Dispatchers.IO) {
+                    vault.save(token, repo) && uploader.states.update {
+                        it.copy(stopped = null, tokenExpiry = answer.expiry ?: TokenExpiry.Unknown)
+                    } != null
+                }
+                if (!stored) {
+                    setupFailed(LogUploadSetupError.STORAGE)
+                    return@withContext
+                }
+                schedule.ensure()
+                reload(keepForm = false)
+                start(Ask(force = true, anyAmount = true))
+            }
         }
     }
 
-    fun uploadNow() = start(force = true)
+    fun uploadNow() = start(Ask(force = true, anyAmount = true))
 
+    /** Stopped by a refusal: tries again with the stored token. */
+    fun tryAgain() {
+        if (turningOff) return
+        val gen = generation
+        scope.launch {
+            withContext(Dispatchers.IO) { uploader.states.update { it.copy(stopped = null) } }
+            if (gen != generation) return@launch
+            reload()
+            start(Ask(force = false, anyAmount = true))
+        }
+    }
+
+    /**
+     * Deletes the token, the repository name and the outbox. The cursors stay, so a later
+     * setup sends only what is new; batches still waiting are named as deleted unsent.
+     */
     fun turnOff() {
         generation++
+        turningOff = true
+        queued = null
         opportunistic?.cancel()
         schedule.cancel()
         val running = run
         val saving = setup
         scope.launch {
-            // A run still inside a file step would otherwise write its state after the delete.
-            running?.cancelAndJoin()
-            saving?.cancelAndJoin()
-            withContext(Dispatchers.IO) {
-                vault.clear()
-                uploader.outbox.clear()
-                uploader.states.delete()
+            try {
+                // A run still inside a file step would otherwise write its state after the delete.
+                running?.cancelAndJoin()
+                saving?.cancelAndJoin()
+                withContext(Dispatchers.IO) {
+                    vault.clear()
+                    val waiting = uploader.outbox.clear()
+                    uploader.states.update {
+                        UploadState(
+                            lastBatchMs = it.lastBatchMs,
+                            lastBatch = it.lastBatch,
+                            cursors = it.cursors,
+                            dropped = it.dropped + waiting,
+                            droppedParts = it.droppedParts,
+                        )
+                    }
+                }
+                log("turned off")
+            } finally {
+                turningOff = false
+                reloads++
+                _state.value = LogUploadUi()
             }
-            log("turned off")
-            _state.value = LogUploadUi()
         }
     }
 
@@ -150,7 +203,7 @@ internal class LogUploadController(
         interrupt()
     }
 
-    /** Ends the run in progress, if any; it commits nothing it had not already committed. */
+    /** Ends the run in progress, if any; it keeps what it already delivered and commits nothing else. */
     fun interrupt() {
         interrupted.set(true)
         run?.cancel()
@@ -163,37 +216,47 @@ internal class LogUploadController(
     /** The periodic job's run. True asks Android to retry with backoff. */
     suspend fun runScheduled(): Boolean {
         run?.let { if (it.isActive) it.join() }
-        val outcome = runNow(force = false)
+        val outcome = runNow(Ask(force = false, anyAmount = false), generation)
         return outcome == null || outcome.result == UploadResult.BUSY
     }
 
     private fun maybeOpportunistic(delayMs: Long) {
-        if (opportunisticSpent || opportunistic?.isActive == true) return
+        if (opportunisticSpent || opportunistic?.isActive == true || turningOff) return
+        val gen = generation
         opportunistic = scope.launch {
             val state = withContext(Dispatchers.IO) { if (vault.repo() == null) null else uploader.states.read() } ?: return@launch
             if (clock() - state.lastSuccessMs <= OPPORTUNISTIC_AFTER_MS) return@launch
             delay(delayMs)
-            if (!signals.unmetered() || run?.isActive == true) return@launch
+            if (run?.isActive == true) return@launch
             opportunisticSpent = true
-            runNow(force = false)
+            // A metered network gets the same 1 MiB a run as the daily job.
+            runNow(Ask(force = false, anyAmount = false), gen)
         }
     }
 
-    private fun start(force: Boolean) {
-        if (run?.isActive == true) return
-        scope.launch { runNow(force) }
+    private fun start(ask: Ask) {
+        if (turningOff) return
+        if (run?.isActive == true) {
+            queued = ask.merge(queued)
+            return
+        }
+        val gen = generation
+        scope.launch { runNow(ask, gen) }
     }
 
-    /** Null when another run was already going or this one was cancelled. */
-    private suspend fun runNow(force: Boolean): UploadRun? {
-        if (run?.isActive == true) return null
-        val started = generation
+    /** Null when another run was already going, Turn off came first, or this one was cancelled. */
+    private suspend fun runNow(ask: Ask, gen: Int): UploadRun? {
+        if (gen != generation || turningOff) return null
+        if (run?.isActive == true) {
+            queued = ask.merge(queued)
+            return null
+        }
         interrupted.set(false)
         var outcome: UploadRun? = null
         val job = scope.launch {
             _state.value = _state.value.copy(running = true)
             try {
-                outcome = uploader.run(force) { interrupted.get() }
+                outcome = uploader.run(ask.force, ask.anyAmount) { interrupted.get() }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -203,10 +266,15 @@ internal class LogUploadController(
         run = job
         job.join()
         if (run === job) run = null
+        if (gen != generation) return outcome
         // A cast that cut the run short still gets its journal line.
-        if (outcome == null && job.isCancelled && started == generation) scope.launch { runCatching { uploader.recordBusy() } }
+        if (outcome == null && job.isCancelled) scope.launch { runCatching { uploader.recordBusy() } }
         _state.value = _state.value.copy(running = false)
         reload()
+        queued?.let { next ->
+            queued = null
+            if (!interrupted.get()) start(next)
+        }
         return outcome
     }
 
@@ -214,12 +282,15 @@ internal class LogUploadController(
         _state.value = _state.value.copy(phase = LogUploadPhase.SETTING_UP, setupError = error)
     }
 
-    /** [keepForm] leaves an open setup form alone. */
+    /** [keepForm] leaves an open setup form alone. Only the newest reload lands, and none from before a Turn off. */
     private fun reload(keepForm: Boolean = true) {
+        val seq = ++reloads
+        val gen = generation
         scope.launch {
             val (repo, hasToken, state) = withContext(Dispatchers.IO) {
                 Triple(vault.repo(), vault.token() != null, uploader.states.read())
             }
+            if (seq != reloads || gen != generation || turningOff) return@launch
             val current = _state.value
             if (keepForm && (current.phase == LogUploadPhase.SAVING || current.phase == LogUploadPhase.SETTING_UP)) return@launch
             _state.value = ui(repo, hasToken, state, clock(), current.running)
@@ -236,20 +307,19 @@ internal class LogUploadController(
         fun ui(repo: RepoName?, hasToken: Boolean, state: UploadState, nowMs: Long, running: Boolean): LogUploadUi {
             if (repo == null) return LogUploadUi(running = running)
             val phase = if (!hasToken || state.stopped != null) LogUploadPhase.NEEDS_SETUP else LogUploadPhase.ON
-            val failure = when (state.lastResult) {
+            val failure = state.stopped?.let(::stopFailure) ?: when (state.lastResult) {
                 UploadResult.TOKEN_REFUSED -> LogUploadFailure.TOKEN_REFUSED
                 UploadResult.REPO_NOT_FOUND -> LogUploadFailure.REPO_NOT_FOUND
+                UploadResult.REPO_PUBLIC -> LogUploadFailure.REPO_PUBLIC
+                UploadResult.NO_PERMISSION -> LogUploadFailure.NO_PERMISSION
+                UploadResult.REPO_MOVED -> LogUploadFailure.REPO_MOVED
                 UploadResult.RATE_LIMITED -> LogUploadFailure.RATE_LIMITED
                 UploadResult.NETWORK -> LogUploadFailure.NETWORK
                 UploadResult.SERVER, UploadResult.CONFLICT -> LogUploadFailure.SERVER
                 UploadResult.REJECTED -> LogUploadFailure.REJECTED
                 UploadResult.BUSY -> LogUploadFailure.BUSY
                 UploadResult.FAILED -> LogUploadFailure.FAILED
-                UploadResult.STOPPED -> when (state.stopped) {
-                    UploadStop.REPO_NOT_FOUND -> LogUploadFailure.REPO_NOT_FOUND
-                    else -> LogUploadFailure.TOKEN_REFUSED
-                }
-                UploadResult.OK, UploadResult.PARTIAL, UploadResult.NEEDS_SETUP, null -> null
+                UploadResult.OK, UploadResult.PARTIAL, UploadResult.NEEDS_SETUP, UploadResult.STOPPED, null -> null
             }
             val days = LogUploader.tokenDays(state.tokenExpiry, nowMs).takeIf {
                 state.tokenExpiry is TokenExpiry.At && it <= SHOW_EXPIRY_DAYS
@@ -261,7 +331,16 @@ internal class LogUploadController(
                 lastFailure = failure,
                 tokenDays = days?.coerceAtLeast(0),
                 running = running,
+                canRetry = hasToken && state.stopped != null,
             )
+        }
+
+        private fun stopFailure(stop: UploadStop): LogUploadFailure = when (stop) {
+            UploadStop.TOKEN_REFUSED -> LogUploadFailure.TOKEN_REFUSED
+            UploadStop.REPO_NOT_FOUND -> LogUploadFailure.REPO_NOT_FOUND
+            UploadStop.REPO_PUBLIC -> LogUploadFailure.REPO_PUBLIC
+            UploadStop.NO_PERMISSION -> LogUploadFailure.NO_PERMISSION
+            UploadStop.REPO_MOVED -> LogUploadFailure.REPO_MOVED
         }
     }
 }

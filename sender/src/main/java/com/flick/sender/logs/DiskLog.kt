@@ -154,9 +154,13 @@ internal class DiskLog(
         runCatching { prune() }
     }
 
-    /** `old-<stamp>.log` at [atMs], one millisecond later for each that is already taken. */
+    /**
+     * `old-<stamp>.log` at [atMs], but never before the newest segment: after the clock steps
+     * back, names must still sort oldest first, or pruning would take the newest lines.
+     */
     private fun freeSegment(atMs: Long): File {
-        var stamp = atMs
+        val newest = oldSegments().lastOrNull()?.let { stampOf(it.name) }
+        var stamp = if (newest != null && newest >= atMs) newest + 1 else atMs
         while (true) {
             val file = File(dir, segmentName(stamp))
             if (!file.exists()) return file
@@ -254,6 +258,10 @@ internal class DiskLog(
             DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmssSSS", Locale.US).withZone(ZoneOffset.UTC)
 
         fun iso(epochMs: Long): String = TIMESTAMP.format(Instant.ofEpochMilli(epochMs))
+
+        fun stampOf(name: String): Long? = runCatching {
+            Instant.from(SEGMENT_STAMP.parse(name.removePrefix("old-").removeSuffix(".log"))).toEpochMilli()
+        }.getOrNull()
 
         fun segmentName(epochMs: Long): String = "old-" + SEGMENT_STAMP.format(Instant.ofEpochMilli(epochMs)) + ".log"
 

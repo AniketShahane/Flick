@@ -69,7 +69,10 @@ class GitHubApiTest {
         assertEquals(PutOutcome.RATE_LIMITED, put(403, "{}", mapOf("x-ratelimit-remaining" to "0")).outcome)
         assertEquals(PutOutcome.RATE_LIMITED, put(403, """{"message":"You have exceeded a secondary rate limit."}""").outcome)
         assertEquals(PutOutcome.RATE_LIMITED, put(429, "{}", mapOf("retry-after" to "60")).outcome)
-        assertEquals(PutOutcome.REJECTED, put(403, """{"message":"Resource not accessible by personal access token"}""").outcome)
+        assertEquals(PutOutcome.NO_PERMISSION, put(403, """{"message":"Resource not accessible by personal access token"}""").outcome)
+        assertEquals(PutOutcome.RATE_LIMITED, put(429).outcome)
+        assertEquals(PutOutcome.MOVED, put(301, "{}", mapOf("location" to "https://api.github.com/repositories/1")).outcome)
+        assertEquals(PutOutcome.MOVED, put(307).outcome)
         assertEquals(PutOutcome.SERVER, put(500).outcome)
         assertEquals(PutOutcome.SERVER, put(503, "<html>").outcome)
         assertEquals(PutOutcome.REJECTED, put(400, "not json").outcome)
@@ -106,6 +109,8 @@ class GitHubApiTest {
         assertEquals(RepoCheck.NotVisible, api(404).checkRepo(repo, token).outcome)
         assertEquals(RepoCheck.Unreachable, api(502).checkRepo(repo, token).outcome)
         assertEquals(RepoCheck.Other(403), api(403).checkRepo(repo, token).outcome)
+        assertEquals(RepoCheck.RateLimited, api(403, "{}", mapOf("x-ratelimit-remaining" to "0")).checkRepo(repo, token).outcome)
+        assertEquals(RepoCheck.Moved, api(301).checkRepo(repo, token).outcome)
         assertEquals(RepoCheck.Unreachable, GitHubApi({ throw IOException() }, "Flick/1").checkRepo(repo, token).outcome)
     }
 

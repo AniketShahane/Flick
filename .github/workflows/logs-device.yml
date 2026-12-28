@@ -18,6 +18,8 @@ on:
       - 'receiver/src/main/java/com/flick/receiver/util/DetailedLog.kt'
       - 'receiver/src/main/java/com/flick/receiver/util/CrashRecorder.kt'
       - 'sender/src/main/res/xml/logs_paths.xml'
+      - 'sender/src/main/AndroidManifest.xml'
+      - 'sender/build.gradle.kts'
       - 'sender/src/androidTest/java/com/flick/sender/logs/**'
       - 'receiver/src/androidTest/java/com/flick/receiver/logs/**'
       - '.github/workflows/logs-device.yml'
@@ -38,9 +40,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { module: sender, api: 30, image: google_apis, abi: x86_64, device: pixel_6, tests: 9, classes: 'com.flick.sender.logs.LogsDeviceTest,com.flick.sender.logs.upload.LogUploadDeviceTest' }
-          - { module: sender, api: 34, image: google_apis, abi: x86_64, device: pixel_6, tests: 9, classes: 'com.flick.sender.logs.LogsDeviceTest,com.flick.sender.logs.upload.LogUploadDeviceTest' }
-          - { module: sender, api: 36, image: google_apis, abi: x86_64, device: pixel_6, tests: 9, classes: 'com.flick.sender.logs.LogsDeviceTest,com.flick.sender.logs.upload.LogUploadDeviceTest' }
+          - { module: sender, api: 30, image: google_apis, abi: x86_64, device: pixel_6, tests: 10, classes: 'com.flick.sender.logs.LogsDeviceTest,com.flick.sender.logs.upload.LogUploadDeviceTest' }
+          - { module: sender, api: 34, image: google_apis, abi: x86_64, device: pixel_6, tests: 10, classes: 'com.flick.sender.logs.LogsDeviceTest,com.flick.sender.logs.upload.LogUploadDeviceTest' }
+          - { module: sender, api: 36, image: google_apis, abi: x86_64, device: pixel_6, tests: 10, classes: 'com.flick.sender.logs.LogsDeviceTest,com.flick.sender.logs.upload.LogUploadDeviceTest' }
           # No x86_64 Android TV image is published for API 34.
           - { module: receiver, api: 34, image: android-tv, abi: x86, device: tv_1080p, tests: 4, classes: 'com.flick.receiver.logs.LogsDeviceTest' }
           - { module: receiver, api: 36, image: android-tv, abi: x86_64, device: tv_1080p, tests: 4, classes: 'com.flick.receiver.logs.LogsDeviceTest' }

@@ -255,4 +255,47 @@ class UploadBatchTest {
         assertEquals(now, UploadBatch.nameMs("20261228T190005Z"))
         assertEquals("20261228T190005Z-p2of3.txt.gz", UploadBatch.fileName("20261228T190005Z", 2, 3))
     }
+
+    @Test
+    fun rollingSectionsNeverReportGaps() {
+        val cursors = mapOf(
+            "phone/system" to Cursor(ms("2026-12-27T10:00:00Z"), 1),
+            "phone/exits" to Cursor(ms("2026-12-27T10:00:00Z"), 1),
+            "phone/journal" to Cursor(ms("2026-12-27T10:00:00Z"), 1),
+        )
+        val built = UploadBatch.build(
+            input(
+                listOf(
+                    BatchDevice(
+                        "phone", "phone",
+                        listOf(
+                            section("journal", "2026-12-28T10:00:00.000Z j"),
+                            section("exits", "2026-12-28T10:00:00.000Z reason=ANR"),
+                            section("system", "2026-12-28 10:00:00.000 W s"),
+                        ),
+                    ),
+                ),
+                cursors = cursors,
+            ),
+        )
+        assertEquals(listOf("journal"), built.gaps.map { it.section })
+        val text = text(built.parts.single())
+        assertTrue(text.contains("gaps: phone journal "))
+        assertFalse(text.contains("phone system"))
+        assertFalse(text.contains("phone exits"))
+    }
+
+    @Test
+    fun aTvSectionThatSaysUnavailableKeepsSayingItUnderACursor() {
+        val report = "== snapshot\napp: 1\n== journal\n(none)\n== log\n(unavailable: log busy)\n== exits\n(unavailable: needs Android 11)\n== system\n2026-12-28 10:00:00.000 W s\n"
+        val built = UploadBatch.build(
+            input(
+                listOf(BatchDevice("tv", "TV 1", ReportSections.parse(report))),
+                cursors = mapOf("tv/log" to Cursor(1L, 1), "tv/exits" to Cursor(1L, 1), "tv/journal" to Cursor(1L, 1)),
+            ),
+        )
+        val text = text(built.parts.single())
+        assertTrue(text, text.contains("== journal\n(none)\n== log\n(unavailable: log busy)\n== exits\n(unavailable: needs Android 11)\n"))
+        assertTrue(text.contains("gaps: none\n"))
+    }
 }

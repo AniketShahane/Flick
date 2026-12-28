@@ -26,6 +26,9 @@ internal interface UploadHost {
     /** The phone's sections and each paired TV's, fetched live first where the TV is reachable and not busy. */
     suspend fun collect(): UploadCollection
 
+    /** The active network is metered; a VPN can make it so. */
+    fun metered(): Boolean
+
     /** The run's `log_upload` journal line. */
     fun journal(fields: Array<Pair<String, Any?>>)
 
@@ -37,9 +40,10 @@ internal interface UploadHost {
 internal data class UploadRun(val result: UploadResult, val delivered: Int, val batchKb: Long, val left: Int)
 
 /**
- * One upload run (log-upload contract §6–7): builds a batch when one is due, then drains the
- * outbox oldest first. Never throws for an IO or network failure; a cancelled run commits
- * nothing it had not already committed.
+ * One upload run (log-upload contract §6–7): builds a batch when one is due, checks the
+ * repository is still private, then drains the outbox oldest first. Runs on the IO
+ * dispatcher; never throws for an IO or network failure. Each delivered file is recorded
+ * as it lands, so a cancelled run keeps what it sent.
  */
 internal class LogUploader(
     dir: File,
@@ -52,30 +56,45 @@ internal class LogUploader(
     val states = UploadStateStore(dir)
     val outbox = Outbox(File(dir, OUTBOX_DIR), states)
 
-    /** [force] builds a batch whatever the last one's age; [interrupted] is polled while a batch is built. */
-    suspend fun run(force: Boolean, interrupted: () -> Boolean = { false }): UploadRun {
-        val startedAt = clock()
-        val repo = withContext(Dispatchers.IO) { vault.repo() } ?: return UploadRun(UploadResult.NEEDS_SETUP, 0, 0, 0)
-        if (host.busy()) return finish(UploadRun(UploadResult.BUSY, 0, 0, outboxCount()), null)
-        val token = withContext(Dispatchers.IO) { vault.token() }
-        var state = withContext(Dispatchers.IO) {
-            states.read().also { outbox.recover(it.lastBatch) }
-        }
-        var batchKb = 0L
-        if (force || due(state, startedAt)) {
-            val built = build(state, startedAt, interrupted) ?: return finish(UploadRun(UploadResult.BUSY, 0, 0, outboxCount()), null)
-            if (built is Built.Failed) return finish(UploadRun(UploadResult.FAILED, 0, 0, outboxCount()), null)
-            batchKb = (built as Built.Done).bytes / 1024L
-            state = withContext(Dispatchers.IO) { states.read() }
-        }
-        if (token == null) return finish(UploadRun(UploadResult.NEEDS_SETUP, 0, batchKb, outboxCount()), null)
-        if (state.stopped != null) return finish(UploadRun(UploadResult.STOPPED, 0, batchKb, outboxCount()), null)
-        return drain(repo, token, startedAt, batchKb)
+    private class Progress(val metered: Boolean) {
+        @Volatile var delivered = 0
+        @Volatile var batchKb = 0L
     }
 
-    /** The journal line of a run a cast cancelled. */
+    @Volatile private var progress = Progress(metered = false)
+
+    /**
+     * [force] builds a batch whatever the last one's age; [anyAmount] sends everything even on
+     * a metered network (Upload now); [interrupted] is polled while a batch is built.
+     */
+    suspend fun run(force: Boolean, anyAmount: Boolean = force, interrupted: () -> Boolean = { false }): UploadRun =
+        withContext(Dispatchers.IO) {
+            val startedAt = clock()
+            val repo = vault.repo() ?: return@withContext UploadRun(UploadResult.NEEDS_SETUP, 0, 0, 0)
+            val run = Progress(metered = runCatching { host.metered() }.getOrDefault(true))
+            progress = run
+            if (host.busy()) return@withContext finish(UploadResult.BUSY)
+            val token = vault.token()
+            val before = states.read()
+            outbox.recover(before.lastBatch)
+            if (force || due(before, startedAt)) {
+                when (val built = build(before, startedAt, interrupted)) {
+                    null -> return@withContext finish(UploadResult.BUSY)
+                    Built.Failed -> return@withContext finish(UploadResult.FAILED)
+                    is Built.Done -> run.batchKb = built.bytes / 1024L
+                }
+            }
+            if (token == null) return@withContext finish(UploadResult.NEEDS_SETUP)
+            if (states.read().stopped != null) return@withContext finish(UploadResult.STOPPED)
+            if (outbox.files().isEmpty()) return@withContext finish(UploadResult.OK)
+            if (host.busy()) return@withContext finish(UploadResult.BUSY)
+            checkRepo(repo, token)?.let { return@withContext finish(it) }
+            drain(repo, token, startedAt, if (anyAmount || !run.metered) Long.MAX_VALUE else METERED_BYTES_PER_RUN)
+        }
+
+    /** The journal line of a run a cast cancelled, with whatever it had delivered. */
     suspend fun recordBusy() {
-        finish(UploadRun(UploadResult.BUSY, 0, 0, outboxCount()), null)
+        withContext(Dispatchers.IO) { finish(UploadResult.BUSY) }
     }
 
     private sealed interface Built {
@@ -99,44 +118,73 @@ internal class LogUploader(
                 cursors = state.cursors,
                 dropped = state.dropped,
                 masker = collection.masker,
+                droppedParts = state.droppedParts,
             )
-            return withContext(Dispatchers.IO) {
-                val built = try {
-                    UploadBatch.build(input, abort = interrupted)
-                } catch (_: BatchAborted) {
-                    return@withContext null
-                } catch (e: Exception) {
-                    host.log("batch failed ${e.javaClass.simpleName}")
-                    return@withContext Built.Failed
-                }
-                if (!outbox.commit(built, state, nowMs)) {
-                    host.log("batch not stored parts=${built.parts.size}")
-                    return@withContext Built.Failed
-                }
-                val dropped = outbox.trim()
-                if (dropped.isNotEmpty()) {
-                    val now = states.read()
-                    states.write(now.copy(dropped = now.dropped + dropped))
-                    host.log("outbox over cap dropped=${dropped.size}")
-                }
-                val bytes = built.parts.sumOf { it.size.toLong() }
-                host.log("batch ${built.name} parts=${built.parts.size} lines=${built.lines} gaps=${built.gaps.size} bytes=$bytes")
-                Built.Done(bytes)
+            val built = try {
+                UploadBatch.build(input, abort = interrupted)
+            } catch (_: BatchAborted) {
+                return null
+            } catch (e: Exception) {
+                host.log("batch failed ${e.javaClass.simpleName}")
+                return Built.Failed
             }
+            if (!outbox.commit(built, nowMs)) {
+                host.log("batch not stored parts=${built.parts.size}")
+                return Built.Failed
+            }
+            val dropped = outbox.trim()
+            if (dropped.isNotEmpty()) {
+                states.update { it.copy(dropped = it.dropped + dropped) }
+                host.log("outbox over cap dropped=${dropped.size}")
+            }
+            val bytes = built.parts.sumOf { it.size.toLong() }
+            host.log("batch ${built.name} parts=${built.parts.size} lines=${built.lines} gaps=${built.gaps.size} bytes=$bytes")
+            return Built.Done(bytes)
         } finally {
             runCatching { collection.close() }
         }
     }
 
-    private suspend fun drain(repo: RepoName, token: String, startedAt: Long, batchKb: Long): UploadRun {
+    /** Null when the repository is still there, still private and this token still sees it; else the run's result. */
+    private suspend fun checkRepo(repo: RepoName, token: String): UploadResult? {
+        val first = api.checkRepo(repo, token)
+        noteExpiry(first.expiry)
+        val check = when (first.outcome) {
+            // One refusal could be GitHub's own hiccup; a second in a row is the answer.
+            RepoCheck.TokenRefused, RepoCheck.NotVisible -> api.checkRepo(repo, token).also { noteExpiry(it.expiry) }
+            else -> first
+        }
+        host.log("repo check status=${check.status}")
+        return when (val outcome = check.outcome) {
+            RepoCheck.Private -> null
+            else -> verdict(outcome, check.status)
+        }
+    }
+
+    private fun verdict(check: RepoCheck, status: Int): UploadResult = when (check) {
+        RepoCheck.Private -> UploadResult.OK
+        RepoCheck.Public -> stop(UploadStop.REPO_PUBLIC)
+        RepoCheck.TokenRefused -> stop(UploadStop.TOKEN_REFUSED)
+        RepoCheck.NotVisible -> stop(UploadStop.REPO_NOT_FOUND)
+        RepoCheck.Moved -> stop(UploadStop.REPO_MOVED)
+        RepoCheck.RateLimited -> UploadResult.RATE_LIMITED
+        RepoCheck.Unreachable -> if (status >= 500) UploadResult.SERVER else UploadResult.NETWORK
+        is RepoCheck.Other -> if (status == 200) UploadResult.SERVER else UploadResult.REJECTED
+    }
+
+    private fun stop(reason: UploadStop): UploadResult {
+        states.update { it.copy(stopped = reason) }
+        return reason.result
+    }
+
+    private suspend fun drain(repo: RepoName, token: String, startedAt: Long, byteCap: Long): UploadRun {
         val deadline = startedAt + runBudgetMs
-        var delivered = 0
         var result = UploadResult.OK
-        var expiry: TokenExpiry? = null
-        var stop: UploadStop? = null
-        val files = withContext(Dispatchers.IO) { outbox.files() }
-        for ((index, file) in files.withIndex()) {
-            if (index >= MAX_FILES_PER_RUN || clock() >= deadline) {
+        var rejected = false
+        var sentBytes = 0L
+        for ((index, file) in outbox.files().withIndex()) {
+            val size = file.file.length()
+            if (index >= MAX_FILES_PER_RUN || clock() >= deadline || (sentBytes > 0L && sentBytes + size > byteCap) || size > byteCap) {
                 result = UploadResult.PARTIAL
                 break
             }
@@ -144,9 +192,9 @@ internal class LogUploader(
                 result = UploadResult.BUSY
                 break
             }
-            val content = withContext(Dispatchers.IO) { runCatching { file.file.readBytes() }.getOrNull() }
+            val content = runCatching { file.file.readBytes() }.getOrNull()
             if (content == null) {
-                withContext(Dispatchers.IO) { outbox.delete(file) }
+                outbox.delete(file)
                 continue
             }
             val base64 = Base64.getEncoder().encodeToString(content)
@@ -157,73 +205,114 @@ internal class LogUploader(
                 result = UploadResult.PARTIAL
                 break
             }
-            answer.expiry?.let { expiry = it }
             host.log("put part=${file.part}/${file.parts} status=${answer.status} outcome=${answer.outcome.name.lowercase()}")
+            sentBytes += content.size
             when (answer.outcome) {
-                PutOutcome.DELIVERED, PutOutcome.ALREADY_THERE -> {
-                    withContext(Dispatchers.IO) { outbox.delete(file) }
-                    delivered++
+                PutOutcome.DELIVERED, PutOutcome.ALREADY_THERE -> delivered(file, answer.expiry)
+                PutOutcome.TOKEN_REFUSED, PutOutcome.REPO_NOT_FOUND -> {
+                    noteExpiry(answer.expiry)
+                    // Confirmed by the repository itself before anything stops for good.
+                    val check = api.checkRepo(repo, token)
+                    noteExpiry(check.expiry)
+                    host.log("refusal check status=${check.status}")
+                    if (check.outcome == RepoCheck.Private) {
+                        refused(file)
+                        rejected = true
+                    } else {
+                        result = verdict(check.outcome, check.status)
+                    }
                 }
-                PutOutcome.TOKEN_REFUSED -> {
-                    result = UploadResult.TOKEN_REFUSED
-                    stop = UploadStop.TOKEN_REFUSED
-                }
-                PutOutcome.REPO_NOT_FOUND -> {
-                    result = UploadResult.REPO_NOT_FOUND
-                    stop = UploadStop.REPO_NOT_FOUND
-                }
+                PutOutcome.NO_PERMISSION -> result = stop(UploadStop.NO_PERMISSION)
+                PutOutcome.MOVED -> result = stop(UploadStop.REPO_MOVED)
                 PutOutcome.RATE_LIMITED -> result = UploadResult.RATE_LIMITED
                 PutOutcome.CONFLICT -> result = UploadResult.CONFLICT
                 PutOutcome.SERVER -> result = UploadResult.SERVER
                 PutOutcome.NETWORK -> result = UploadResult.NETWORK
-                PutOutcome.REJECTED -> result = UploadResult.REJECTED
+                PutOutcome.REJECTED -> {
+                    noteExpiry(answer.expiry)
+                    refused(file)
+                    rejected = true
+                }
             }
             if (result != UploadResult.OK) break
         }
-        val left = outboxCount()
-        if (result == UploadResult.OK && left > 0) result = UploadResult.PARTIAL
-        return finish(UploadRun(result, delivered, batchKb, left), Finish(expiry, stop, delivered > 0))
+        if (result == UploadResult.OK && rejected) result = UploadResult.REJECTED
+        if (result == UploadResult.OK && outbox.files().isNotEmpty()) result = UploadResult.PARTIAL
+        return finish(result)
     }
 
-    private class Finish(val expiry: TokenExpiry?, val stop: UploadStop?, val delivered: Boolean)
-
-    private suspend fun finish(run: UploadRun, details: Finish?): UploadRun {
+    private fun delivered(file: OutboxFile, expiry: TokenExpiry?) {
+        outbox.delete(file)
         val now = clock()
-        val state = withContext(Dispatchers.IO) {
-            val read = states.read()
-            val success = run.result == UploadResult.OK || run.result == UploadResult.PARTIAL
-            val next = read.copy(
-                lastResult = run.result,
-                lastResultMs = now,
-                lastSuccessMs = if (success) now else read.lastSuccessMs,
-                lastUploadMs = if (details?.delivered == true) now else read.lastUploadMs,
-                stopped = details?.stop ?: read.stopped,
-                tokenExpiry = details?.expiry ?: read.tokenExpiry,
-            )
-            states.write(next)
-            next
+        states.update {
+            it.copy(lastUploadMs = now, tokenExpiry = expiry ?: it.tokenExpiry, refusals = it.refusals - file.name)
         }
+        progress.delivered++
+    }
+
+    /** One more refusal of [file]; at the last one it is deleted and named in the next batch. */
+    private fun refused(file: OutboxFile) {
+        var gone = false
+        states.update { state ->
+            val count = (state.refusals[file.name] ?: 0) + 1
+            if (count >= UploadStateStore.MAX_REFUSALS) {
+                gone = true
+                state.copy(refusals = state.refusals - file.name, droppedParts = state.droppedParts + file.name)
+            } else {
+                state.copy(refusals = state.refusals + (file.name to count))
+            }
+        }
+        if (gone) {
+            outbox.delete(file)
+            host.log("part deleted after ${UploadStateStore.MAX_REFUSALS} refusals")
+        }
+    }
+
+    private fun noteExpiry(expiry: TokenExpiry?) {
+        if (expiry != null) states.update { it.copy(tokenExpiry = expiry) }
+    }
+
+    /** Blocking: records the run and writes its journal line. */
+    private fun finish(result: UploadResult): UploadRun {
+        val run = progress
+        val left = outbox.files()
+        val names = left.mapTo(HashSet()) { it.name }
+        val now = clock()
+        val success = result == UploadResult.OK || result == UploadResult.PARTIAL
+        val state = states.update {
+            it.copy(
+                lastResult = result,
+                lastResultMs = now,
+                lastSuccessMs = if (success) now else it.lastSuccessMs,
+                refusals = it.refusals.filterKeys(names::contains),
+            )
+        } ?: states.read()
         val days = tokenDays(state.tokenExpiry, now)
+        val outcome = UploadRun(result, run.delivered, run.batchKb, left.size)
         host.journal(
             arrayOf(
-                "result" to run.result.token,
-                "files" to run.delivered,
-                "batch_kb" to run.batchKb,
-                "outbox" to run.left,
+                "result" to result.token,
+                "files" to outcome.delivered,
+                "batch_kb" to outcome.batchKb,
+                "outbox" to outcome.left,
                 "token_days" to days,
+                "metered" to run.metered,
             ),
         )
-        host.log("run result=${run.result.token} files=${run.delivered} batch_kb=${run.batchKb} outbox=${run.left} token_days=$days")
-        return run
+        host.log(
+            "run result=${result.token} files=${outcome.delivered} batch_kb=${outcome.batchKb} outbox=${outcome.left} " +
+                "token_days=$days metered=${run.metered}",
+        )
+        return outcome
     }
-
-    private suspend fun outboxCount(): Int = withContext(Dispatchers.IO) { outbox.files().size }
 
     companion object {
         const val OUTBOX_DIR = "outbox"
         const val BATCH_EVERY_MS = 20L * 60 * 60 * 1000
         const val RUN_BUDGET_MS = 2L * 60 * 1000
         const val MAX_FILES_PER_RUN = 20
+        /** On a metered network a run sends at most this much gzip, unless the person asked (Upload now). */
+        const val METERED_BYTES_PER_RUN = 1024L * 1024L
         private const val DAY_MS = 24L * 60 * 60 * 1000
 
         fun due(state: UploadState, nowMs: Long): Boolean =
