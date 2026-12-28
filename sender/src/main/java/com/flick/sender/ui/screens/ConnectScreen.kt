@@ -767,8 +767,8 @@ private fun DiscoveryNote(
         what = when (face) {
             DiscoveryFace.NO_NETWORK -> R.string.connect_no_network_title
             DiscoveryFace.SEARCH_UNAVAILABLE -> R.string.connect_search_unavailable_title
-            DiscoveryFace.NOTHING_FOUND ->
-                if (unresolved > 0) R.string.connect_unresolved_note else R.string.connect_nothing_found_title
+            // The face, not its note: the note comes and goes under the same card.
+            DiscoveryFace.NOTHING_FOUND -> R.string.connect_nothing_found_title
             else -> null
         },
     )

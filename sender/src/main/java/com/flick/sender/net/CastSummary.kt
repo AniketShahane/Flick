@@ -53,6 +53,15 @@ internal class CastSummaryRecorder(
         }
     }
 
+    /**
+     * The control link went quiet. Nothing is heard from the TV until it is back, so the
+     * playing clock stops here and restarts at the next PLAYING the TV reports.
+     */
+    fun onControlLost(castId: String) {
+        val cast = current(castId) ?: return
+        settle(cast, clockMs())
+    }
+
     /** The control link came back after [dropMs] without the cast ending. */
     fun onReconnected(castId: String, dropMs: Long) {
         val cast = current(castId) ?: return
@@ -75,18 +84,19 @@ internal class CastSummaryRecorder(
         while (finished.size > REMEMBERED) finished.removeFirst()
         settle(cast, clockMs())
         val servedMb = ((servedBytes() - cast.bytesAtStart).coerceAtLeast(0L)) / BYTES_PER_MB
+        // `start_ms` is left out for a cast that never played: there is no time to give.
         sink(
             EVENT,
-            arrayOf(
+            listOfNotNull(
                 "outcome" to (cast.outcome ?: fallback),
                 "code" to (cast.code ?: "none"),
-                "start_ms" to cast.startMs,
+                ("start_ms" to cast.startMs).takeIf { cast.startMs >= 0L },
                 "watched_s" to cast.watchedMs / 1_000L,
                 "served_mb" to servedMb,
                 "reconnects" to cast.reconnects,
                 "longest_drop_ms" to cast.longestDropMs,
                 "tv_version" to tvVersion,
-            ),
+            ).toTypedArray(),
         )
     }
 

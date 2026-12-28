@@ -581,7 +581,8 @@ private fun ColumnScope.OnlinePane(
     // consumer key. Nothing here can be repaired from the phone, so it says so plainly
     // and points at the tab that still works.
     if (key == null) {
-        ReportUiError(where = "subtitles", what = R.string.subs_online_no_key)
+        // Once: the tab is left and reopened, and the build's key does not change meanwhile.
+        ReportUiError(where = "subtitles", what = R.string.subs_online_no_key, oncePerProcess = true)
         Text(
             stringResource(R.string.subs_online_no_key),
             style = FlickText.bodySmall.copy(color = colors.onSurfaceDim),
@@ -738,7 +739,7 @@ private fun ColumnScope.OnlinePane(
                         )
                         if (generation != searchGeneration) return@launch
                         subtitleSearchErrorMessage(outcome)?.let {
-                            UiErrors.shown(context, "subtitles", it, outcome.javaClass.simpleName)
+                            UiErrors.shown(context, "subtitles", it, SubtitleLoads.causeOf(outcome))
                         }
                         when (outcome) {
                             is SubtitleSearchOutcome.Found -> results = outcome.results
@@ -834,7 +835,7 @@ private fun ColumnScope.OnlinePane(
                             val outcome = client.download(result)
                             downloading = false
                             subtitleFetchErrorMessage(outcome)?.let {
-                                UiErrors.shown(context, "subtitles", it, outcome.javaClass.simpleName)
+                                UiErrors.shown(context, "subtitles", it, SubtitleLoads.causeOf(outcome))
                             }
                             when (outcome) {
                                 is SubtitleFetchOutcome.Ready -> {

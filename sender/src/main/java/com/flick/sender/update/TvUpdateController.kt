@@ -325,6 +325,16 @@ internal class TvUpdateController(
     }
 
     private fun onInstallOutcome(endpoint: ControlClient.AuthenticatedEndpoint, build: CarriedTvBuild, outcome: UpdateOutcome) {
+        val cause = when (outcome) {
+            UpdateOutcome.Restarting -> UpdateResults.NONE
+            UpdateOutcome.Unfinished -> "unfinished"
+            is UpdateOutcome.Refused -> "refused_" + outcome.reason.name.lowercase()
+            is UpdateOutcome.Failed -> TvUpdateProblem.of(outcome.reason).name.lowercase()
+            UpdateOutcome.Cancelled -> "cancelled"
+            UpdateOutcome.Unsupported -> "unsupported"
+            is UpdateOutcome.Broken -> TvUpdateProblem.ofBroken(outcome.reason).name.lowercase()
+            is UpdateOutcome.Status -> "lost"
+        }
         phase = when (outcome) {
             UpdateOutcome.Restarting -> {
                 awaitingOffered = build.manifest.versionCode
@@ -342,17 +352,10 @@ internal class TvUpdateController(
             is UpdateOutcome.Broken -> TvUpdatePhase.Failed(TvUpdateProblem.ofBroken(outcome.reason))
             is UpdateOutcome.Status -> TvUpdatePhase.Failed(TvUpdateProblem.LOST)
         }
-        val sentPhase = phase
         recordResult(
             STEP_SEND,
-            if (sentPhase is TvUpdatePhase.Restarting) UpdateResults.OK else UpdateResults.FAIL,
-            when (sentPhase) {
-                is TvUpdatePhase.Restarting -> UpdateResults.NONE
-                is TvUpdatePhase.Refused -> "refused_" + sentPhase.reason.name.lowercase()
-                is TvUpdatePhase.Failed -> sentPhase.problem.name.lowercase()
-                TvUpdatePhase.TvTooOld -> "unsupported"
-                else -> sentPhase.javaClass.simpleName.lowercase()
-            },
+            if (outcome == UpdateOutcome.Restarting) UpdateResults.OK else UpdateResults.FAIL,
+            cause,
             build.manifest.versionCode,
         )
         if (tv != null) tvFor = endpoint.tvId

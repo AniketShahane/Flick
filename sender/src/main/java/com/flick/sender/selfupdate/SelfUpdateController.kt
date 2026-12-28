@@ -168,10 +168,16 @@ internal class SelfUpdateController(
             pending == null -> backend.discard()
             pending.versionCode <= backend.runningVersionCode -> {
                 log("installed versionCode=${backend.runningVersionCode} cleared=${pending.versionCode}")
-                // The build that ran before this one is not kept, only the one it fetched.
+                // The build that ran before this one is not kept, only the one it fetched. A
+                // running build newer than that came from somewhere else.
                 UpdateResults.record(
-                    UpdateResults.PHONE_SELF, STEP_INSTALL, UpdateResults.OK,
-                    fromCode = -1L, toCode = backend.runningVersionCode,
+                    UpdateResults.PHONE_SELF,
+                    STEP_INSTALL,
+                    if (pending.versionCode == backend.runningVersionCode) UpdateResults.OK else RESULT_SUPERSEDED,
+                    fromCode = -1L,
+                    toCode = pending.versionCode,
+                    cause = UpdateResults.NONE,
+                    "running_code" to backend.runningVersionCode,
                 )
                 store.pending = null
                 backend.discard()
@@ -553,6 +559,7 @@ internal class SelfUpdateController(
         const val STEP_INSTALL = "install"
         const val RESULT_AVAILABLE = "available"
         const val RESULT_COMMITTED = "committed"
+        const val RESULT_SUPERSEDED = "superseded"
     }
 
     private fun publish() {
