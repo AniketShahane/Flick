@@ -15,7 +15,7 @@ class UploadBatchTest {
 
     private fun ms(iso: String) = Instant.parse(iso).toEpochMilli()
 
-    private val phone = LogBundle.Phone("1.0.500", 500, "16", "Samsung", "SM-S938U")
+    private val phone = LogBundle.Phone("1.0.500", 500, "16", "Google", "Pixel 9")
     private val now = ms("2026-12-28T19:00:05.000Z")
 
     private fun input(
@@ -58,7 +58,7 @@ class UploadBatchTest {
             Flick log upload v1
             batch: 20261228T190005Z
             part: 1/1
-            phone: Flick 1.0.500 (500), Android 16, Samsung SM-S938U
+            phone: Flick 1.0.500 (500), Android 16, Google Pixel 9
             zone: -05:00
             token_expires: 2027-12-28
             TV 1: copy from 2026-12-28T18:30:00.000Z (30 min ago), Flick 1.0.499 (499)

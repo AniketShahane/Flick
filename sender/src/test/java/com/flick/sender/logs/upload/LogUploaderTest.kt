@@ -52,7 +52,7 @@ class LogUploaderTest {
             collected++
             if (busyAfterCollect) busy = true
             return UploadCollection(
-                LogBundle.Phone("1.0.500", 500, "16", "Samsung", "SM-S938U"), "-05:00", emptyList(),
+                LogBundle.Phone("1.0.500", 500, "16", "Google", "Pixel 9"), "-05:00", emptyList(),
                 listOf(BatchDevice("phone", "phone", listOf(BatchSection("journal", lines.asSequence())))),
                 LogMasker(emptyMap()),
             )
