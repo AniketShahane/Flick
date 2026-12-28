@@ -150,4 +150,28 @@ class LogMaskerTest {
         assertFalse(LogMasker.validIpv6("1::2::3"))
         assertFalse(LogMasker.validIpv6("12345::1"))
     }
+
+    @Test
+    fun githubTokensBecomeTokenFirst() {
+        // Built at run time so no token-shaped literal sits in this public repository.
+        val fineGrained = "github" + "_pat_" + "11ABCDEFG0" + "a1B2c3D4e5_F6g7H8i9J0".repeat(3)
+        val classic = "gh" + "p_" + "A1b2C3d4E5".repeat(4)
+        assertEquals("auth <token> done", masker.mask("auth $fineGrained done"))
+        assertEquals("auth=<token>", masker.mask("auth=$classic"))
+        for (prefix in listOf("gho_", "ghu_", "ghs_", "ghr_")) {
+            assertEquals("<token>", masker.mask("gh" + prefix.drop(2) + "Z9".repeat(16)))
+        }
+        // Before URLs: a token inside one still goes, even though the URL rule keeps only the host.
+        assertEquals("x <token>@host", masker.mask("x $classic@host"))
+        // Too short to be a token.
+        assertEquals("gh" + "p_short", masker.mask("gh" + "p_short"))
+        assertEquals("github" + "_pat_tiny", masker.mask("github" + "_pat_tiny"))
+    }
+
+    @Test
+    fun aTokenThatLooksLikeANameIsStillMasked() {
+        val classic = "gh" + "p_" + "A1b2C3d4E5".repeat(4)
+        val names = LogMasker(mapOf(classic to 1))
+        assertEquals("<token>", names.mask(classic))
+    }
 }

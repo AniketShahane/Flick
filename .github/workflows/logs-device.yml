@@ -2,7 +2,9 @@ name: Logs on device
 
 # The parts of the log bundle (docs/design/logs-channel.md) that unit tests replace with fakes:
 # logcat read without READ_LOGS, exit history, the crash handler writing to storage, the device
-# reports built from a real Context, and the FileProvider grant another uid reads through.
+# reports built from a real Context, and the FileProvider grant another uid reads through. On the
+# phone also the daily upload (docs/design/log-upload.md): the Keystore-sealed token, the periodic
+# job, and a batch built from a real Context sent to a loopback stand-in for GitHub.
 on:
   workflow_dispatch:
   pull_request:
@@ -36,14 +38,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { module: sender, api: 30, image: google_apis, abi: x86_64, device: pixel_6, tests: 6 }
-          - { module: sender, api: 34, image: google_apis, abi: x86_64, device: pixel_6, tests: 6 }
-          - { module: sender, api: 36, image: google_apis, abi: x86_64, device: pixel_6, tests: 6 }
+          - { module: sender, api: 30, image: google_apis, abi: x86_64, device: pixel_6, tests: 9, classes: 'com.flick.sender.logs.LogsDeviceTest,com.flick.sender.logs.upload.LogUploadDeviceTest' }
+          - { module: sender, api: 34, image: google_apis, abi: x86_64, device: pixel_6, tests: 9, classes: 'com.flick.sender.logs.LogsDeviceTest,com.flick.sender.logs.upload.LogUploadDeviceTest' }
+          - { module: sender, api: 36, image: google_apis, abi: x86_64, device: pixel_6, tests: 9, classes: 'com.flick.sender.logs.LogsDeviceTest,com.flick.sender.logs.upload.LogUploadDeviceTest' }
           # No x86_64 Android TV image is published for API 34.
-          - { module: receiver, api: 34, image: android-tv, abi: x86, device: tv_1080p, tests: 4 }
-          - { module: receiver, api: 36, image: android-tv, abi: x86_64, device: tv_1080p, tests: 4 }
+          - { module: receiver, api: 34, image: android-tv, abi: x86, device: tv_1080p, tests: 4, classes: 'com.flick.receiver.logs.LogsDeviceTest' }
+          - { module: receiver, api: 36, image: android-tv, abi: x86_64, device: tv_1080p, tests: 4, classes: 'com.flick.receiver.logs.LogsDeviceTest' }
           # PackageManager does not enforce uses-feature at install, so a phone image runs the TV app.
-          - { module: receiver, api: 34, image: google_apis, abi: x86_64, device: pixel_6, tests: 4 }
+          - { module: receiver, api: 34, image: google_apis, abi: x86_64, device: pixel_6, tests: 4, classes: 'com.flick.receiver.logs.LogsDeviceTest' }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -111,7 +113,7 @@ jobs:
           adb install -r -t "$MODULE/build/outputs/apk/debug/$MODULE-debug.apk"
           adb install -r -t "$MODULE/build/outputs/apk/androidTest/debug/$MODULE-debug-androidTest.apk"
           adb logcat -c
-          adb shell am instrument -w -e class com.flick.$MODULE.logs.LogsDeviceTest \
+          adb shell am instrument -w -e class ${{ matrix.classes }} \
             com.flick.$MODULE.test/androidx.test.runner.AndroidJUnitRunner | tee instrument.log
           adb logcat -d > logcat.txt
           echo "::group::Flick lines from the device log"

@@ -88,7 +88,7 @@ internal class SectionFilter(private val previous: Cursor?, private val kind: St
     private var maxMs = Long.MIN_VALUE
     private var atMax = 0
 
-    /** The oldest stamp on hand, i.e. the first one read. */
+    /** The oldest stamp on hand; `exits` lists newest first, so not always the first one read. */
     var oldestMs: Long? = null
         private set
 
@@ -99,7 +99,7 @@ internal class SectionFilter(private val previous: Cursor?, private val kind: St
         if (kind == StampKind.WHOLE) return true.also { kept++ }
         val stamp = Stamps.of(line, kind)
         if (stamp != null) {
-            if (oldestMs == null) oldestMs = stamp
+            if (oldestMs.let { it == null || stamp < it }) oldestMs = stamp
             if (stamp > maxMs) {
                 maxMs = stamp
                 atMax = 1

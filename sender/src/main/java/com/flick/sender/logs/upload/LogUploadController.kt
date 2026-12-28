@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -56,6 +57,8 @@ internal class LogUploadController(
     private val signals: UploadAppSignals,
     private val clock: () -> Long,
     private val log: (String) -> Unit,
+    private val foregroundDelayMs: Long = FOREGROUND_DELAY_MS,
+    private val castEndDelayMs: Long = CAST_END_DELAY_MS,
 ) {
     private val _state = MutableStateFlow(LogUploadUi())
     val state: StateFlow<LogUploadUi> = _state.asStateFlow()
@@ -64,6 +67,8 @@ internal class LogUploadController(
     private var setup: Job? = null
     private var opportunistic: Job? = null
     private var opportunisticSpent = false
+    /** Moved by Turn off, so a run cut short before it leaves no state behind. */
+    private var generation = 0
     private val interrupted = AtomicBoolean(false)
 
     init {
@@ -120,11 +125,15 @@ internal class LogUploadController(
     fun uploadNow() = start(force = true)
 
     fun turnOff() {
-        setup?.cancel()
-        run?.cancel()
+        generation++
         opportunistic?.cancel()
         schedule.cancel()
+        val running = run
+        val saving = setup
         scope.launch {
+            // A run still inside a file step would otherwise write its state after the delete.
+            running?.cancelAndJoin()
+            saving?.cancelAndJoin()
             withContext(Dispatchers.IO) {
                 vault.clear()
                 uploader.outbox.clear()
@@ -147,9 +156,9 @@ internal class LogUploadController(
         run?.cancel()
     }
 
-    fun onForeground() = maybeOpportunistic(FOREGROUND_DELAY_MS)
+    fun onForeground() = maybeOpportunistic(foregroundDelayMs)
 
-    fun onCastEnded() = maybeOpportunistic(CAST_END_DELAY_MS)
+    fun onCastEnded() = maybeOpportunistic(castEndDelayMs)
 
     /** The periodic job's run. True asks Android to retry with backoff. */
     suspend fun runScheduled(): Boolean {
@@ -178,6 +187,7 @@ internal class LogUploadController(
     /** Null when another run was already going or this one was cancelled. */
     private suspend fun runNow(force: Boolean): UploadRun? {
         if (run?.isActive == true) return null
+        val started = generation
         interrupted.set(false)
         var outcome: UploadRun? = null
         val job = scope.launch {
@@ -194,7 +204,7 @@ internal class LogUploadController(
         job.join()
         if (run === job) run = null
         // A cast that cut the run short still gets its journal line.
-        if (outcome == null && job.isCancelled) scope.launch { runCatching { uploader.recordBusy() } }
+        if (outcome == null && job.isCancelled && started == generation) scope.launch { runCatching { uploader.recordBusy() } }
         _state.value = _state.value.copy(running = false)
         reload()
         return outcome
