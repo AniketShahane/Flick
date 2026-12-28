@@ -123,6 +123,13 @@
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
 
+        <!-- The daily log upload's periodic job (docs/design/log-upload.md). Only JobScheduler
+             can bind it; Play builds never schedule it. -->
+        <service
+            android:name=".logs.upload.LogUploadJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
         <!-- The "Connect to your TV?" prompt's two actions. Only this app's own immutable
              PendingIntents reach it. -->
         <receiver

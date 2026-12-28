@@ -134,9 +134,7 @@ class LogsDeviceTest {
 
         // Read the files themselves: the handler must already have flushed them.
         val dir = File(context.noBackupFilesDir, PhoneLogs.DIR)
-        val onDisk = listOf(DiskLog.PREVIOUS, DiskLog.CURRENT).flatMap { name ->
-            File(dir, name).takeIf { it.exists() }?.readLines().orEmpty()
-        }
+        val onDisk = dir.listFiles().orEmpty().filter { it.name.endsWith(".log") }.sortedBy { it.name }.flatMap { it.readLines() }
         val crash = onDisk.filter { CRASH_LINE.matches(it) }
         assertTrue(
             "crash head line not on disk",

@@ -89,10 +89,14 @@ import com.flick.sender.support.SupportCatalog
 import com.flick.sender.support.SupportPromptStore
 import com.flick.sender.update.AssetCarriedTvBuild
 import com.flick.sender.selfupdate.SelfUpdateController
+import com.flick.sender.selfupdate.SelfUpdatePhase
 import com.flick.sender.selfupdate.SelfUpdatePhone
 import com.flick.sender.selfupdate.SelfUpdates
 import com.flick.sender.logs.TvLogs
 import com.flick.sender.logs.TvLogsPhone
+import com.flick.sender.logs.upload.LogUploadController
+import com.flick.sender.logs.upload.LogUploadPhone
+import com.flick.sender.logs.upload.LogUploads
 import com.flick.sender.update.TvUpdateController
 import com.flick.sender.update.TvUpdateLink
 import com.flick.sender.update.TvUpdatePhone
@@ -2038,6 +2042,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
     fun onForeground() {
         foreground = true
         selfUpdate?.onForeground()
+        logUpload?.onForeground()
         tvLibrary.onAppForeground()
         reconcileDiscovery()
         checkHeldLine()
@@ -4370,8 +4375,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
                 ?.takeIf { control.connection.value == ConnectionStatus.CONNECTED }
             override fun pairingKey(endpoint: ControlClient.AuthenticatedEndpoint) =
                 store.get(endpoint.tvId)?.takeIf { !it.needsRepair && it.keyId == endpoint.keyId }?.key
-            override fun tvBusy() = tvWorkBlockedByCast() || tvUpdate.holdsCasts() || tvSetup.holdsCasts() ||
-                selfUpdate?.holdsCasts() == true
+            override fun tvBusy() = logsBusy()
             override fun pairings() = store.all()
             override fun snapshot() = listOfNotNull(
                 "paired_tvs" to store.all().size,
@@ -4384,10 +4388,34 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         log = { FlickLog.i("logs", it) },
     )
 
+    private fun logsBusy(): Boolean = tvWorkBlockedByCast() || tvUpdate.holdsCasts() || tvSetup.holdsCasts() ||
+        selfUpdate?.holdsCasts() == true
+
+    /** The daily log upload (log-upload contract §4–7). Null in Play builds. */
+    internal val logUpload: LogUploadController? = if (BuildConfig.LOG_UPLOAD) {
+        LogUploads.create(appContext, scope, object : LogUploadPhone {
+            // A self-update download holds the network too.
+            override fun busy() = logsBusy() || selfUpdate?.state?.value?.phase is SelfUpdatePhase.Downloading
+        }, tvLogs)
+    } else {
+        null
+    }
+
     init {
         scope.launch {
             control.connection.collect { status ->
                 tvLogs.onControl(status == ConnectionStatus.CONNECTED && control.authenticatedEndpoint() != null)
+            }
+        }
+        tvLogs.castStartListener = { logUpload?.onCastStarting() }
+        scope.launch {
+            var casting = false
+            _castingItem.collect { item ->
+                if (casting && item == null) {
+                    tvLogs.onCastEnded()
+                    logUpload?.onCastEnded()
+                }
+                casting = item != null
             }
         }
     }
