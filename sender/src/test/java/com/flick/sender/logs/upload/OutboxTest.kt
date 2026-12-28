@@ -16,8 +16,12 @@ class OutboxTest {
     private val states by lazy { UploadStateStore(temp.root) }
     private val outboxDir by lazy { File(temp.root, "outbox") }
 
-    private fun batch(name: String, vararg sizes: Int, cursors: Map<String, Cursor> = mapOf("phone/log" to Cursor(9L, 1))) =
-        BuiltBatch(name, sizes.map { ByteArray(it) { 1 } }, cursors, emptyList(), 1)
+    private fun batch(
+        name: String,
+        vararg sizes: Int,
+        cursors: Map<String, Cursor> = mapOf("phone/log" to Cursor(9L, 1)),
+        named: List<String> = emptyList(),
+    ) = BuiltBatch(name, sizes.map { ByteArray(it) { 1 } }, cursors, emptyList(), 1, named)
 
     @Test
     fun stateRoundTrips() {
@@ -30,7 +34,7 @@ class OutboxTest {
         assertEquals(state, UploadState.decode(UploadState.encode(state)))
         assertEquals(TokenExpiry.None, UploadState.decode(UploadState.encode(UploadState(tokenExpiry = TokenExpiry.None))).tokenExpiry)
         assertEquals(UploadState(), UploadState.decode("garbage\nlastBatch=nope\ncursor.x=a,b\n"))
-        assertTrue(states.write(state))
+        assertEquals(state, states.update { state })
         assertEquals(state, states.read())
         assertFalse(File(temp.root, "state.txt.tmp").exists())
         states.delete()
@@ -40,7 +44,8 @@ class OutboxTest {
     @Test
     fun aCommitWritesThePartsAndMovesTheCursorsTogether() {
         val outbox = Outbox(outboxDir, states)
-        assertTrue(outbox.commit(batch("20261228T190005Z", 10, 20), UploadState(dropped = listOf("20261201T000000Z")), 42L))
+        states.update { UploadState(dropped = listOf("20261201T000000Z", "20261202T000000Z"), stopped = UploadStop.REPO_PUBLIC) }
+        assertTrue(outbox.commit(batch("20261228T190005Z", 10, 20, named = listOf("20261201T000000Z")), 42L))
         assertEquals(
             listOf("20261228T190005Z-p1of2.txt.gz", "20261228T190005Z-p2of2.txt.gz"),
             outbox.files().map { it.name },
@@ -49,8 +54,9 @@ class OutboxTest {
         assertEquals("20261228T190005Z", state.lastBatch)
         assertEquals(42L, state.lastBatchMs)
         assertEquals(mapOf("phone/log" to Cursor(9L, 1)), state.cursors)
-        // The dropped batches were named in this batch, so they are cleared with it.
-        assertEquals(emptyList<String>(), state.dropped)
+        // Only the notes this batch named are cleared; what else is on disk stays.
+        assertEquals(listOf("20261202T000000Z"), state.dropped)
+        assertEquals(UploadStop.REPO_PUBLIC, state.stopped)
     }
 
     @Test
@@ -68,7 +74,7 @@ class OutboxTest {
     fun aFailedCommitLeavesNoPartsAndNoCursors() {
         val blocker = temp.newFile("not-a-dir")
         val outbox = Outbox(blocker, states)
-        assertFalse(outbox.commit(batch("20261228T190005Z", 10), UploadState(), 1L))
+        assertFalse(outbox.commit(batch("20261228T190005Z", 10), 1L))
         assertNull(states.read().lastBatch)
     }
 
@@ -91,15 +97,15 @@ class OutboxTest {
     @Test
     fun overTheCapTheOldestWholeBatchGoesButNeverTheNewest() {
         val outbox = Outbox(outboxDir, states, capBytes = 100)
-        assertTrue(outbox.commit(batch("20261226T000000Z", 30, 30), UploadState(), 1L))
-        assertTrue(outbox.commit(batch("20261227T000000Z", 30), states.read(), 2L))
+        assertTrue(outbox.commit(batch("20261226T000000Z", 30, 30), 1L))
+        assertTrue(outbox.commit(batch("20261227T000000Z", 30), 2L))
         assertEquals(emptyList<String>(), outbox.trim())
-        assertTrue(outbox.commit(batch("20261228T000000Z", 30), states.read(), 3L))
+        assertTrue(outbox.commit(batch("20261228T000000Z", 30), 3L))
         assertEquals(listOf("20261226T000000Z"), outbox.trim())
         assertEquals(listOf("20261227T000000Z", "20261228T000000Z"), outbox.files().map { it.batch })
 
         val alone = Outbox(File(temp.root, "alone"), states, capBytes = 10)
-        assertTrue(alone.commit(batch("20261230T000000Z", 50), states.read(), 4L))
+        assertTrue(alone.commit(batch("20261230T000000Z", 50), 4L))
         assertEquals(emptyList<String>(), alone.trim())
         assertEquals(1, alone.files().size)
     }

@@ -170,6 +170,21 @@ class DiskLogTest {
         assertEquals(emptyList<String>(), log.readLines(2_000))
     }
 
+    @Test
+    fun segmentNamesStayInOrderAfterTheClockStepsBack() {
+        var now = 1_796_782_503_120L
+        val log = DiskLog(temp.root, maxBytes = 100, flushDelayMs = 60_000, capBytes = 10_000, clock = { now })
+        log.appendAll((0 until 4).map { "a" + "x".repeat(29) }, urgent = false)
+        log.readLines(2_000)
+        now -= 60 * 60 * 1000L
+        log.appendAll((0 until 4).map { "b" + "x".repeat(29) }, urgent = false)
+        val lines = log.readLines(2_000)!!
+        val names = segments().map { it.name }
+        assertEquals(listOf(DiskLog.segmentName(now + 60 * 60 * 1000L), DiskLog.segmentName(now + 60 * 60 * 1000L + 1)), names)
+        assertEquals(listOf("a", "a", "a", "a", "b", "b", "b", "b"), lines.map { it.take(1) })
+        assertEquals(now + 60 * 60 * 1000L, DiskLog.stampOf(names.first()))
+    }
+
     private fun segments() = temp.root.listFiles()!!.filter { it.name.startsWith("old-") }.sortedBy { it.name }
 
     private fun waitIdle(log: DiskLog) {

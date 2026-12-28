@@ -1411,4 +1411,8 @@
     <string name="diagnostics_upload_now">Upload now</string>
     <string name="diagnostics_upload_uploading">Uploading…</string>
     <string name="diagnostics_upload_turn_off">Turn off</string>
+    <string name="diagnostics_upload_try_again">Try again</string>
+    <string name="diagnostics_upload_failed_public">Uploads stopped: that repository is now public. Logs only go to a private one.</string>
+    <string name="diagnostics_upload_failed_permission">Uploads stopped: this token can\'t write to that repository.</string>
+    <string name="diagnostics_upload_failed_moved">Uploads stopped: that repository was renamed or moved.</string>
 </resources>

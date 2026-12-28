@@ -31,9 +31,11 @@ internal class BatchInput(
     val tvStatus: List<String>,
     val devices: List<BatchDevice>,
     val cursors: Map<String, Cursor>,
-    /** Whole batches the outbox cap deleted unsent since the last batch. */
+    /** Whole batches deleted unsent (outbox cap, Turn off) since the last batch. */
     val dropped: List<String>,
     val masker: LogMasker,
+    /** Outbox parts deleted after too many refusals since the last batch. */
+    val droppedParts: List<String> = emptyList(),
 )
 
 /** A built batch: its part files (gzip, at most [BatchParts.LIMIT] each) and the cursors it moves to. */
@@ -43,6 +45,9 @@ internal class BuiltBatch(
     val cursors: Map<String, Cursor>,
     val gaps: List<Gap>,
     val lines: Int,
+    /** The notes this batch's `gaps:` line carried, cleared from the state when it is committed. */
+    val namedDropped: List<String> = emptyList(),
+    val namedParts: List<String> = emptyList(),
 )
 
 /** Signals that a batch was given up before it was finished; nothing it read is committed. */
@@ -54,6 +59,7 @@ internal object UploadBatch {
     const val TITLE = "Flick log upload v1"
     const val MASKED = "masked: addresses, names, links, paths, tokens"
     private const val ABORT_CHECK_LINES = 512
+    private val NO_GAPS = setOf("system", "exits")
 
     fun build(input: BatchInput, abort: () -> Boolean = { false }): BuiltBatch {
         val parts = BatchParts()
@@ -80,14 +86,18 @@ internal object UploadBatch {
                 }
                 if (filter.kept == 0) parts.line("(none)")
                 filter.cursor?.let { cursors[key] = it }
-                filter.gapFromMs?.let { from -> gaps += Gap(device.label, section.name, from, filter.oldestMs!!) }
+                // Rolling windows of their own (logcat's last lines, the last exit records) lose
+                // their oldest lines all the time, so a gap there would say nothing.
+                if (section.name !in NO_GAPS) {
+                    filter.gapFromMs?.let { from -> gaps += Gap(device.label, section.name, from, filter.oldestMs!!) }
+                }
             }
         }
         val bodies = parts.finish()
         val files = bodies.mapIndexed { index, body ->
             BatchParts.file(input.masker.mask(header(input, index + 1, bodies.size, gaps)), body)
         }
-        return BuiltBatch(input.name, files, cursors, gaps, lines)
+        return BuiltBatch(input.name, files, cursors, gaps, lines, input.dropped, input.droppedParts)
     }
 
     fun header(input: BatchInput, part: Int, parts: Int, gaps: List<Gap>): String {
@@ -101,14 +111,15 @@ internal object UploadBatch {
         out.append("zone: ").append(input.zone).append('\n')
         out.append("token_expires: ").append(expiry(input.tokenExpiry)).append('\n')
         input.tvStatus.forEachIndexed { index, status -> out.append("TV ").append(index + 1).append(": ").append(status).append('\n') }
-        out.append("gaps: ").append(gapsLine(gaps, input.dropped)).append('\n')
+        out.append("gaps: ").append(gapsLine(gaps, input.dropped, input.droppedParts)).append('\n')
         out.append(MASKED).append('\n')
         return out.toString()
     }
 
-    fun gapsLine(gaps: List<Gap>, dropped: List<String>): String {
+    fun gapsLine(gaps: List<Gap>, dropped: List<String>, droppedParts: List<String> = emptyList()): String {
         val items = gaps.map { "${it.device} ${it.section} ${DiskLog.iso(it.fromMs)} to ${DiskLog.iso(it.toMs)}" } +
-            dropped.map { "outbox batch $it deleted unsent" }
+            dropped.map { "outbox batch $it deleted unsent" } +
+            droppedParts.map { "outbox part $it deleted after ${UploadStateStore.MAX_REFUSALS} refusals" }
         return if (items.isEmpty()) "none" else items.joinToString("; ")
     }
 

@@ -174,4 +174,12 @@ class LogMaskerTest {
         val names = LogMasker(mapOf(classic to 1))
         assertEquals("<token>", names.mask(classic))
     }
+
+    @Test
+    fun formerTvNamesAreMaskedTooWithoutANumber() {
+        val masker = LogMasker(mapOf("Den" to 1), former = listOf("Old Bedroom", "Den", "TV"))
+        assertEquals("TV 1 then TV (former)", masker.mask("Den then Old Bedroom"))
+        // Under three characters stays, as for paired names.
+        assertEquals("on TV", masker.mask("on TV"))
+    }
 }

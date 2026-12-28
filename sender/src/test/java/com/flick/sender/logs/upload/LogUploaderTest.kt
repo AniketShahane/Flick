@@ -2,6 +2,8 @@ package com.flick.sender.logs.upload
 
 import com.flick.sender.logs.LogBundle
 import com.flick.sender.logs.LogMasker
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -46,10 +48,14 @@ class LogUploaderTest {
         val logs = ArrayList<String>()
         var collected = 0
         var lines = listOf("2026-12-28T18:00:00.000Z first")
+        var metered = false
+        var duringCollect: () -> Unit = {}
 
         override suspend fun busy() = busy
+        override fun metered() = metered
         override suspend fun collect(): UploadCollection {
             collected++
+            duringCollect()
             if (busyAfterCollect) busy = true
             return UploadCollection(
                 LogBundle.Phone("1.0.500", 500, "16", "Google", "Pixel 9"), "-05:00", emptyList(),
@@ -68,17 +74,33 @@ class LogUploaderTest {
     private val vault = FakeVault(token, RepoName("someone", "logs"))
     private val host = FakeHost()
     private val puts = ArrayList<HttpRequest>()
-    private var answer: (HttpRequest) -> HttpReply = { HttpReply(201, emptyMap(), "{}") }
+    private val gets = ArrayList<HttpRequest>()
+    private var answer: suspend (HttpRequest) -> HttpReply = { HttpReply(201, emptyMap(), "{}") }
+    private var repoAnswers = ArrayDeque<HttpReply>()
+    private var repoAnswer = HttpReply(200, emptyMap(), """{"private":true}""")
+    private val threads = ArrayList<String>()
 
     private val uploader by lazy {
         LogUploader(
             temp.root, vault,
-            GitHubApi({ request -> puts += request; answer(request) }, "Flick/1.0.500"),
+            GitHubApi(
+                { request ->
+                    synchronized(threads) { threads += Thread.currentThread().name }
+                    if (request.method == "GET") {
+                        gets += request
+                        repoAnswers.removeFirstOrNull() ?: repoAnswer
+                    } else {
+                        puts += request
+                        answer(request)
+                    }
+                },
+                "Flick/1.0.500",
+            ),
             host, clock = { now },
         )
     }
 
-    private fun run(force: Boolean = false) = runBlocking { uploader.run(force) }
+    private fun run(force: Boolean = false, anyAmount: Boolean = force) = runBlocking { uploader.run(force, anyAmount) }
 
     @Test
     fun theFirstRunBuildsADrainsAndRecordsIt() {
@@ -97,7 +119,7 @@ class LogUploaderTest {
         assertEquals(now, state.lastUploadMs)
         assertTrue(state.tokenExpiry is TokenExpiry.At)
         assertEquals(
-            mapOf("result" to "ok", "files" to 1, "batch_kb" to 0L, "outbox" to 0, "token_days" to 7),
+            mapOf("result" to "ok", "files" to 1, "batch_kb" to 0L, "outbox" to 0, "token_days" to 7, "metered" to false),
             host.journal.single(),
         )
         assertTrue(host.logs.none { "someone" in it || token in it })
@@ -151,9 +173,14 @@ class LogUploaderTest {
         assertEquals(emptyMap<String, Cursor>(), uploader.states.read().cursors)
     }
 
+    private val private = HttpReply(200, emptyMap(), """{"private":true}""")
+    private val refused = HttpReply(401, emptyMap(), """{"message":"Bad credentials"}""")
+    private val missing = HttpReply(404, emptyMap(), """{"message":"Not Found"}""")
+
     @Test
-    fun aRefusedTokenStopsUploadingButBatchesKeepCollecting() {
-        answer = { HttpReply(401, emptyMap(), """{"message":"Bad credentials"}""") }
+    fun aRefusedTokenConfirmedByTheRepositoryStopsUploadingButBatchesKeepCollecting() {
+        answer = { refused }
+        repoAnswers = ArrayDeque(listOf(private, refused))
         assertEquals(UploadResult.TOKEN_REFUSED, run().result)
         assertEquals(UploadStop.TOKEN_REFUSED, uploader.states.read().stopped)
         assertEquals(1, uploader.outbox.files().size)
@@ -164,11 +191,166 @@ class LogUploaderTest {
     }
 
     @Test
-    fun aMissingRepositoryStopsUploadingToo() {
-        answer = { HttpReply(404, emptyMap(), "{}") }
+    fun aMissingRepositoryConfirmedStopsUploadingToo() {
+        answer = { missing }
+        repoAnswers = ArrayDeque(listOf(private, missing))
         assertEquals(UploadResult.REPO_NOT_FOUND, run().result)
         assertEquals(UploadStop.REPO_NOT_FOUND, uploader.states.read().stopped)
         assertEquals(UploadResult.STOPPED, run().result)
+    }
+
+    @Test
+    fun aPutRefusalTheRepositoryDoesNotConfirmIsRetriedNotAStop() {
+        answer = { refused }
+        assertEquals(UploadResult.REJECTED, run().result)
+        assertNull(uploader.states.read().stopped)
+        assertEquals(1, uploader.outbox.files().size)
+        assertEquals(mapOf(uploader.outbox.files().single().name to 1), uploader.states.read().refusals)
+        answer = { missing }
+        assertEquals(UploadResult.REJECTED, run().result)
+        assertNull(uploader.states.read().stopped)
+        answer = { HttpReply(201, emptyMap(), "{}") }
+        assertEquals(UploadResult.OK, run().result)
+        assertEquals(emptyMap<String, Int>(), uploader.states.read().refusals)
+    }
+
+    @Test
+    fun oneRefusalOfTheRepositoryCheckIsAskedAgainBeforeItStops() {
+        repoAnswers = ArrayDeque(listOf(refused, private))
+        assertEquals(UploadResult.OK, run().result)
+        assertNull(uploader.states.read().stopped)
+        assertEquals(1, puts.size)
+        repoAnswers = ArrayDeque(listOf(refused, refused))
+        assertEquals(UploadResult.TOKEN_REFUSED, run(force = true).result)
+        assertEquals(UploadStop.TOKEN_REFUSED, uploader.states.read().stopped)
+        assertEquals(1, puts.size)
+    }
+
+    @Test
+    fun aRepositoryThatTurnedPublicGetsNothing() {
+        repoAnswer = HttpReply(200, emptyMap(), """{"private":false}""")
+        assertEquals(UploadResult.REPO_PUBLIC, run().result)
+        assertEquals(0, puts.size)
+        assertEquals(UploadStop.REPO_PUBLIC, uploader.states.read().stopped)
+        assertEquals("repo_public", host.journal.last()["result"])
+        // A check that never answered stops nothing and sends nothing.
+        uploader.states.update { it.copy(stopped = null) }
+        repoAnswer = HttpReply(503, emptyMap(), "{}")
+        assertEquals(UploadResult.SERVER, run().result)
+        assertEquals(0, puts.size)
+        assertNull(uploader.states.read().stopped)
+    }
+
+    @Test
+    fun noPermissionAndAMovedRepositoryStop() {
+        answer = { HttpReply(403, emptyMap(), """{"message":"Resource not accessible by personal access token"}""") }
+        assertEquals(UploadResult.NO_PERMISSION, run().result)
+        assertEquals(UploadStop.NO_PERMISSION, uploader.states.read().stopped)
+        uploader.states.update { it.copy(stopped = null) }
+        answer = { HttpReply(301, mapOf("location" to "https://api.github.com/repositories/9"), "{}") }
+        assertEquals(UploadResult.REPO_MOVED, run().result)
+        assertEquals(UploadStop.REPO_MOVED, uploader.states.read().stopped)
+        uploader.states.update { it.copy(stopped = null) }
+        repoAnswer = HttpReply(301, emptyMap(), "{}")
+        assertEquals(UploadResult.REPO_MOVED, run().result)
+        assertEquals(2, puts.size)
+    }
+
+    @Test
+    fun aFileRefusedFiveTimesIsDeletedNamedAndDoesNotBlockTheRest() {
+        answer = { HttpReply(500, emptyMap(), "{}") }
+        run()
+        val stuck = uploader.outbox.files().single().name
+        run(force = true)
+        answer = { request ->
+            if (request.url.endsWith(stuck)) HttpReply(422, emptyMap(), """{"message":"Validation Failed"}""")
+            else HttpReply(201, emptyMap(), "{}")
+        }
+        // The later file goes on the first of these runs, past the refused one.
+        assertEquals(UploadResult.REJECTED, run().result)
+        assertEquals(listOf(stuck), uploader.outbox.files().map { it.name })
+        repeat(3) { assertEquals(UploadResult.REJECTED, run().result) }
+        assertEquals(listOf(stuck), uploader.outbox.files().map { it.name })
+        assertEquals(4, uploader.states.read().refusals[stuck])
+        run()
+        assertEquals(emptyList<OutboxFile>(), uploader.outbox.files())
+        assertEquals(listOf(stuck), uploader.states.read().droppedParts)
+        answer = { HttpReply(201, emptyMap(), "{}") }
+        run(force = true)
+        assertTrue(decode(puts.last()).contains("gaps: outbox part $stuck deleted after 5 refusals\n"))
+        assertEquals(emptyList<String>(), uploader.states.read().droppedParts)
+    }
+
+    @Test
+    fun aMeteredNetworkSendsAtMostOneMebibyteUnlessAsked() {
+        host.metered = true
+        assertEquals(UploadResult.OK, run().result)
+        assertEquals(true, host.journal.last()["metered"])
+        // Three large parts waiting, as a catch-up would leave them.
+        val dir = java.io.File(temp.root, LogUploader.OUTBOX_DIR)
+        for (k in 1..3) java.io.File(dir, "20261229T000000Z-p${k}of3.txt.gz").writeBytes(ByteArray(600 * 1024))
+        puts.clear()
+        val metered = run()
+        assertEquals(UploadResult.PARTIAL, metered.result)
+        assertEquals(1, metered.delivered)
+        assertEquals(1, puts.size)
+        // Upload now sends regardless.
+        val asked = run(force = false, anyAmount = true)
+        assertEquals(UploadResult.OK, asked.result)
+        assertEquals(3, puts.size)
+        host.metered = false
+        for (k in 1..3) java.io.File(dir, "20261230T000000Z-p${k}of3.txt.gz").writeBytes(ByteArray(600 * 1024))
+        assertEquals(UploadResult.OK, run().result)
+        assertEquals(false, host.journal.last()["metered"])
+    }
+
+    @Test
+    fun aStateWriteDuringARunIsNotUndoneByIt() {
+        // A Save that lands while the run builds its batch.
+        host.duringCollect = { uploader.states.update { it.copy(stopped = null, tokenExpiry = TokenExpiry.None) } }
+        uploader.states.update { it.copy(stopped = UploadStop.TOKEN_REFUSED) }
+        assertEquals(UploadResult.OK, run(force = true).result)
+        assertNull(uploader.states.read().stopped)
+        assertEquals(1, puts.size)
+    }
+
+    @Test
+    fun aCancelledRunKeepsWhatItDelivered() {
+        answer = { HttpReply(500, emptyMap(), "{}") }
+        run()
+        run(force = true)
+        var calls = 0
+        answer = {
+            if (++calls == 1) {
+                HttpReply(201, mapOf(GitHubApi.EXPIRY_HEADER to "2027-01-05 19:00:00 UTC"), "{}")
+            } else {
+                kotlinx.coroutines.awaitCancellation()
+            }
+        }
+        runBlocking {
+            val job = launch { uploader.run(force = false) }
+            while (calls < 2) kotlinx.coroutines.delay(5)
+            job.cancel()
+            job.join()
+            uploader.recordBusy()
+        }
+        val state = uploader.states.read()
+        assertEquals(now, state.lastUploadMs)
+        assertTrue(state.tokenExpiry is TokenExpiry.At)
+        assertEquals(1, uploader.outbox.files().size)
+        assertEquals(mapOf("result" to "busy", "files" to 1), host.journal.last().filterKeys { it == "result" || it == "files" })
+    }
+
+    @Test
+    fun networkWorkRunsOffTheCallersThread() {
+        val main = java.util.concurrent.Executors.newSingleThreadExecutor { Thread(it, "pretend-main") }
+        try {
+            runBlocking(main.asCoroutineDispatcher()) { uploader.run(force = true) }
+        } finally {
+            main.shutdown()
+        }
+        assertTrue(threads.isNotEmpty())
+        assertTrue("a request was made on the caller's thread: $threads", threads.none { it == "pretend-main" })
     }
 
     @Test
@@ -177,7 +359,6 @@ class LogUploaderTest {
             HttpReply(409, emptyMap(), "{}") to UploadResult.CONFLICT,
             HttpReply(500, emptyMap(), "{}") to UploadResult.SERVER,
             HttpReply(403, mapOf("x-ratelimit-remaining" to "0"), "{}") to UploadResult.RATE_LIMITED,
-            HttpReply(422, emptyMap(), """{"message":"Validation Failed"}""") to UploadResult.REJECTED,
         )) {
             answer = { reply }
             assertEquals(result, run().result)
@@ -253,6 +434,10 @@ class LogUploaderTest {
         )
         assertEquals(LogUploadPhase.NEEDS_SETUP, stopped.phase)
         assertEquals(LogUploadFailure.TOKEN_REFUSED, stopped.lastFailure)
+        assertTrue(stopped.canRetry)
+        val public = LogUploadController.ui(repo, true, UploadState(stopped = UploadStop.REPO_PUBLIC), now, false)
+        assertEquals(LogUploadFailure.REPO_PUBLIC, public.lastFailure)
+        assertEquals(false, LogUploadController.ui(repo, false, UploadState(stopped = UploadStop.REPO_PUBLIC), now, false).canRetry)
         assertEquals(LogUploadPhase.NEEDS_SETUP, LogUploadController.ui(repo, false, UploadState(), now, false).phase)
         assertEquals(
             LogUploadFailure.NETWORK,

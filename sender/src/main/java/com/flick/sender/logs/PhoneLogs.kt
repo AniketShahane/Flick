@@ -78,12 +78,14 @@ internal object PhoneLogs {
      * Blocking: call off the main thread.
      */
     fun uploadSections(context: Context, app: List<Pair<String, Any?>>): UploadSections {
+        val snapshot = snapshotLines(context, app)
         val journal = IncidentJournal.lines(READ_WAIT_MS)
-        val segments = FlickLog.diskLog()?.segments(READ_WAIT_MS)
         val exits = exits(context)
         val system = systemSection(SystemLog.read())
+        // Opened last, so nothing between opening and handing them over can fail.
+        val segments = FlickLog.diskLog()?.segments(READ_WAIT_MS)
         val sections = listOf(
-            BatchSection("snapshot", snapshotLines(context, app).asSequence()),
+            BatchSection("snapshot", snapshot.asSequence()),
             BatchSection("journal", journal.orEmpty().asSequence(), if (journal == null) "journal busy" else null),
             BatchSection("log", segments?.lines() ?: emptySequence(), if (segments == null) "log busy" else null),
             BatchSection("exits", exits.lines.asSequence(), exits.unavailable),

@@ -16,8 +16,11 @@ internal class OutboxFile(val file: File, val batch: String, val part: Int, val 
  */
 internal class Outbox(private val dir: File, private val states: UploadStateStore, private val capBytes: Long = CAP_BYTES) {
 
-    /** Writes [batch] and moves the cursors in one step. False when storage failed and nothing moved. */
-    fun commit(batch: BuiltBatch, state: UploadState, nowMs: Long): Boolean {
+    /**
+     * Writes [batch] and moves the cursors in one step; the notes the batch named are cleared,
+     * anything else in the state is left as it is on disk. False when storage failed and nothing moved.
+     */
+    fun commit(batch: BuiltBatch, nowMs: Long): Boolean {
         val tmps = ArrayList<File>()
         val ok = runCatching {
             dir.mkdirs()
@@ -29,7 +32,15 @@ internal class Outbox(private val dir: File, private val states: UploadStateStor
                 }
                 tmps += tmp
             }
-            states.write(state.copy(lastBatch = batch.name, lastBatchMs = nowMs, cursors = batch.cursors, dropped = emptyList()))
+            states.update {
+                it.copy(
+                    lastBatch = batch.name,
+                    lastBatchMs = nowMs,
+                    cursors = batch.cursors,
+                    dropped = it.dropped - batch.namedDropped.toSet(),
+                    droppedParts = it.droppedParts - batch.namedParts.toSet(),
+                )
+            } != null
         }.getOrDefault(false)
         if (!ok) {
             tmps.forEach { runCatching { it.delete() } }
@@ -75,8 +86,11 @@ internal class Outbox(private val dir: File, private val states: UploadStateStor
         runCatching { file.file.delete() }
     }
 
-    fun clear() {
+    /** Deletes every part; returns the batches that were waiting. */
+    fun clear(): List<String> {
+        val batches = files().map { it.batch }.distinct()
         runCatching { dir.deleteRecursively() }
+        return batches
     }
 
     private fun finish(tmp: File) {

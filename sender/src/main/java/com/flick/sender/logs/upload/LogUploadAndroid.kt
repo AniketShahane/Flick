@@ -19,6 +19,9 @@ import com.flick.sender.util.IncidentJournal
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -48,9 +51,6 @@ internal object LogUploads {
             uploader = uploader,
             api = api,
             schedule = JobUploadSchedule(app),
-            signals = object : UploadAppSignals {
-                override fun unmetered() = unmetered(app)
-            },
             clock = System::currentTimeMillis,
             log = { FlickLog.i(AREA, it) },
         )
@@ -61,11 +61,12 @@ internal object LogUploads {
 
     fun userAgent() = "Flick/${BuildConfig.VERSION_NAME}"
 
-    private fun unmetered(context: Context): Boolean = runCatching {
+    /** Unknown counts as metered. */
+    fun metered(context: Context): Boolean = runCatching {
         val manager = context.getSystemService(ConnectivityManager::class.java)
         manager?.getNetworkCapabilities(manager.activeNetwork)
-            ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true
-    }.getOrDefault(false)
+            ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) != true
+    }.getOrDefault(true)
 }
 
 /** A run's sources on the phone: its own report sections and each paired TV's copy, live where it can be. */
@@ -78,36 +79,52 @@ internal class AndroidUploadHost(
     override suspend fun busy(): Boolean = withContext(Dispatchers.Main) { phone.busy() }
 
     override suspend fun collect(): UploadCollection {
+        // Main only for the TV logs' own state; their copies are read on IO inside.
         val collected = withContext(Dispatchers.Main) { tvLogs.collect(live = !phone.busy()) }
         val now = System.currentTimeMillis()
-        val own = withContext(Dispatchers.IO) { PhoneLogs.uploadSections(context, collected.app) }
-        val devices = ArrayList<BatchDevice>()
-        devices += BatchDevice("phone", "phone", own.sections)
-        collected.tvs.forEachIndexed { index, (tvId, tv) ->
-            val text = when (tv) {
-                is LogBundle.Tv.Live -> tv.logs.text
-                is LogBundle.Tv.Copy -> tv.copy.text
-                is LogBundle.Tv.TooOld -> tv.copy?.text
-                LogBundle.Tv.NoCopy -> null
-            } ?: return@forEachIndexed
-            devices += BatchDevice(tvId, "TV ${index + 1}", ReportSections.parse(text))
+        // Not cancellable while the segments open, so a cancel can never drop them unclosed.
+        val own = withContext(NonCancellable + Dispatchers.IO) { PhoneLogs.uploadSections(context, collected.app) }
+        try {
+            currentCoroutineContext().ensureActive()
+            return withContext(Dispatchers.Default) {
+                val devices = ArrayList<BatchDevice>()
+                devices += BatchDevice("phone", "phone", own.sections)
+                collected.tvs.forEachIndexed { index, (tvId, tv) ->
+                    val text = when (tv) {
+                        is LogBundle.Tv.Live -> tv.logs.text
+                        is LogBundle.Tv.Copy -> tv.copy.text
+                        is LogBundle.Tv.TooOld -> tv.copy?.text
+                        LogBundle.Tv.NoCopy -> null
+                    } ?: return@forEachIndexed
+                    devices += BatchDevice(tvId, "TV ${index + 1}", ReportSections.parse(text))
+                }
+                UploadCollection(
+                    phone = PhoneLogs.bundlePhone(),
+                    zone = LogBundle.offset(ZoneId.systemDefault(), now),
+                    tvStatus = collected.tvs.map { LogBundle.status(it.second, now) },
+                    devices = devices,
+                    masker = LogMasker(collected.names, collected.formerNames),
+                    close = own.close,
+                )
+            }
+        } catch (e: Throwable) {
+            own.close()
+            throw e
         }
-        return UploadCollection(
-            phone = PhoneLogs.bundlePhone(),
-            zone = LogBundle.offset(ZoneId.systemDefault(), now),
-            tvStatus = collected.tvs.map { LogBundle.status(it.second, now) },
-            devices = devices,
-            masker = LogMasker(collected.names),
-            close = own.close,
-        )
     }
+
+    override fun metered(): Boolean = LogUploads.metered(context)
 
     override fun journal(fields: Array<Pair<String, Any?>>) = IncidentJournal.record("log_upload", *fields)
 
     override fun log(message: String) = FlickLog.i(AREA, message)
 }
 
-/** Every 24 h (flex 4 h) on an unmetered network with the battery not low, kept across reboots; busy runs back off 30 min, linearly. */
+/**
+ * Every 24 h (flex 4 h) on any network but a roaming one, with the battery not low, kept
+ * across reboots; busy runs back off 30 min, linearly. Not "unmetered": Android counts a VPN
+ * as metered for this app, and a metered run sends at most 1 MiB instead.
+ */
 internal class JobUploadSchedule(private val context: Context) : UploadSchedule {
 
     override fun ensure() {
@@ -131,7 +148,7 @@ internal class JobUploadSchedule(private val context: Context) : UploadSchedule 
 
         fun job(context: Context): JobInfo = JobInfo.Builder(JOB_ID, ComponentName(context, LogUploadJobService::class.java))
             .setPeriodic(PERIOD_MS, FLEX_MS)
-            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED)
+            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_NOT_ROAMING)
             .setRequiresBatteryNotLow(true)
             .setPersisted(true)
             .setBackoffCriteria(BACKOFF_MS, JobInfo.BACKOFF_POLICY_LINEAR)

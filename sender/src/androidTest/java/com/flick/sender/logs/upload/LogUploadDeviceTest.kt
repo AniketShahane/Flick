@@ -3,6 +3,7 @@ package com.flick.sender.logs.upload
 import android.app.job.JobInfo
 import android.app.job.JobScheduler
 import android.content.Context
+import android.system.Os
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.flick.sender.FlickApplication
@@ -19,6 +20,9 @@ import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
 import io.ktor.server.routing.put
 import io.ktor.server.routing.routing
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.After
@@ -142,8 +146,9 @@ class LogUploadDeviceTest {
             assertTrue(job.isPeriodic)
             assertEquals(24L * 60 * 60 * 1000, job.intervalMillis)
             assertEquals(4L * 60 * 60 * 1000, job.flexMillis)
+            // Any network but a roaming one: a VPN makes every network metered for this app.
             @Suppress("DEPRECATION")
-            assertEquals(JobInfo.NETWORK_TYPE_UNMETERED, job.networkType)
+            assertEquals(JobInfo.NETWORK_TYPE_NOT_ROAMING, job.networkType)
             assertTrue(job.isRequireBatteryNotLow)
             assertTrue(job.isPersisted)
             assertEquals(30L * 60 * 1000, job.initialBackoffMillis)
@@ -219,6 +224,31 @@ class LogUploadDeviceTest {
         }
         assertTrue("the new line is missing", next.contains(after))
         assertFalse("a line went in two batches", next.contains(marker))
+    }
+
+    @Test
+    fun aCollectCancelledAtAnyPointLeavesNoLogFileOpen() {
+        val tvLogs = (context.applicationContext as FlickApplication).coordinator.tvLogs
+        val host = AndroidUploadHost(context, object : LogUploadPhone {
+            override fun busy() = false
+        }, tvLogs)
+        val before = openLogFiles()
+        for (attempt in 0 until 12) {
+            runBlocking {
+                val job = launch(Dispatchers.Default) { host.collect().close() }
+                delay(attempt * 20L)
+                job.cancel()
+                job.join()
+            }
+        }
+        // The detailed log's own writer may hold its current file open.
+        val after = openLogFiles()
+        assertTrue("log files left open: before=$before after=$after", after <= before + 1)
+    }
+
+    /** File descriptors of this process open on the detailed log's folder. */
+    private fun openLogFiles(): Int = File("/proc/self/fd").listFiles().orEmpty().count { fd ->
+        runCatching { Os.readlink(fd.path) }.getOrNull()?.contains("/flick-log/") == true
     }
 
     private fun headers(headers: io.ktor.http.Headers): Map<String, String?> =

@@ -63,6 +63,8 @@ internal class CollectedTvLogs(
     val tvs: List<Pair<String, LogBundle.Tv>>,
     val names: Map<String, Int>,
     val app: List<Pair<String, Any?>>,
+    /** Names of TVs seen in the last 30 days that no paired TV carries now. */
+    val formerNames: Set<String> = emptySet(),
 )
 
 data class TvLogsState(val tvs: List<TvLogsRow> = emptyList(), val collecting: Boolean = false)
@@ -79,6 +81,7 @@ internal class TvLogs(
     private val dialer: TvLogsDialer = TvLogsLink { log(it) },
 ) {
     private val copies = TvLogCopies(File(context.noBackupFilesDir, TvLogCopies.DIR))
+    private val seenNames = TvNameMemory(File(context.noBackupFilesDir, TvNameMemory.FILE))
     private val dial = Mutex()
     private var afterCast: Job? = null
 
@@ -137,7 +140,7 @@ internal class TvLogs(
                     val now = System.currentTimeMillis()
                     val text = LogBundle.build(
                         now, ZoneId.systemDefault(), PhoneLogs.bundlePhone(), PhoneLogs.report(context, collected.app),
-                        collected.tvs.map { it.second }, collected.names,
+                        collected.tvs.map { it.second }, collected.names, collected.formerNames,
                     )
                     val bytes = text.toByteArray(Charsets.UTF_8)
                     val file = write(bytes, LogBundle.fileName(now, ZoneId.systemDefault()))
@@ -173,6 +176,7 @@ internal class TvLogs(
         endpoint?.let { e -> pairings.indexOfFirst { it.tvId == e.tvId }.takeIf { it >= 0 }?.let { names[e.tv] = it + 1 } }
         val app = phone.snapshot()
         val unsupported = tooOld.toSet()
+        val former = withContext(Dispatchers.IO) { seenNames.remember(names.keys) - names.keys }
         val tvs = withContext(Dispatchers.IO) {
             copies.prune(pairings.mapTo(HashSet()) { it.tvId })
             pairings.map { pairing ->
@@ -185,7 +189,7 @@ internal class TvLogs(
                 }
             }
         }
-        return CollectedTvLogs(tvs, names, app)
+        return CollectedTvLogs(tvs, names, app, former)
     }
 
     /**
@@ -235,10 +239,15 @@ internal class TvLogs(
 
     private fun reload() {
         val pairings = phone.pairings()
-        val connected = phone.verifiedEndpoint()?.tvId
+        val endpoint = phone.verifiedEndpoint()
+        val connected = endpoint?.tvId
         val unsupported = tooOld.toSet()
         scope.launch {
-            val records = withContext(Dispatchers.IO) { pairings.associate { it.tvId to copies.record(it.tvId) } }
+            val records = withContext(Dispatchers.IO) {
+                // Every name the sheet sees is kept a while, so it stays masked after a rename or a forget.
+                seenNames.remember(pairings.map { it.name } + listOfNotNull(endpoint?.tv))
+                pairings.associate { it.tvId to copies.record(it.tvId) }
+            }
             val rows = pairings.map { pairing ->
                 val status = when {
                     pairing.tvId in unsupported -> TvLogsStatus.TooOld

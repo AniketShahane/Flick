@@ -38,6 +38,7 @@ internal object LogBundle {
         phoneReport: String,
         tvs: List<Tv>,
         names: Map<String, Int>,
+        former: Collection<String> = emptyList(),
     ): String {
         val out = StringBuilder()
         out.append("Flick logs\n")
@@ -56,7 +57,7 @@ internal object LogBundle {
             } ?: return@forEachIndexed
             out.append("\n#### TV ${index + 1}\n").append(report.withNewline())
         }
-        return LogMasker(names).mask(out.toString())
+        return LogMasker(names, former).mask(out.toString())
     }
 
     fun status(tv: Tv, nowMs: Long): String = when (tv) {
