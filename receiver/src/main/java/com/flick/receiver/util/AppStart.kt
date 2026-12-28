@@ -58,7 +58,8 @@ internal object AppStartLine {
         val cold = entry == AppStart.ACTIVITY
         val out = ArrayList<Pair<String, Any?>>(6)
         out += "kind" to (if (cold) "cold" else "process_reused")
-        out += "first_frame_ms" to (frameUptimeMs - processStartUptimeMs).coerceAtLeast(0L)
+        // A process another entry started may be hours old: its age is no start time.
+        if (cold) out += "first_frame_ms" to (frameUptimeMs - processStartUptimeMs).coerceAtLeast(0L)
         out += "create_to_frame_ms" to (frameUptimeMs - createdUptimeMs).coerceAtLeast(0L)
         if (!cold) out += "first" to entry
         out += "version_code" to versionCode

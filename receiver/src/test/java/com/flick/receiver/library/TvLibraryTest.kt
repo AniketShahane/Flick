@@ -84,7 +84,7 @@ class TvLibraryTest {
             listOf(
                 mapOf("step" to "catalog", "items" to "2", "ms" to "0", "result" to "ok"),
                 mapOf("step" to "apply", "items" to "2", "ms" to "0", "result" to "ok"),
-                mapOf("step" to "patch", "items" to "-1", "ms" to "0", "result" to "need_full"),
+                mapOf("step" to "patch", "ms" to "0", "result" to "need_full"),
                 mapOf("step" to "catalog", "items" to "1", "ms" to "0", "result" to "ok"),
                 mapOf("step" to "refresh", "items" to "1", "ms" to "700", "result" to "ok"),
                 mapOf("step" to "apply", "items" to "1", "ms" to "0", "result" to "ok"),

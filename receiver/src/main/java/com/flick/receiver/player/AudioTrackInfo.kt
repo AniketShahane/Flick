@@ -230,12 +230,12 @@ private const val MAX_PANEL_TITLE_CODE_POINTS = 80
 internal object AudioTrackJournal {
     private val UNSAFE = Regex("[^a-z0-9_]")
 
-    fun fields(result: String, via: String, track: AudioTrackInfo?): List<Pair<String, Any?>> = listOf(
-        "result" to result,
-        "via" to via,
-        "codec" to codec(track?.mimeType),
-        "channels" to (track?.channelCount?.takeIf { it > 0 } ?: -1),
-    )
+    /** `channels` only when the track names a count. */
+    fun fields(result: String, via: String, track: AudioTrackInfo?): List<Pair<String, Any?>> {
+        val out = mutableListOf<Pair<String, Any?>>("result" to result, "via" to via, "codec" to codec(track?.mimeType))
+        track?.channelCount?.takeIf { it > 0 }?.let { out += "channels" to it }
+        return out
+    }
 
     /** `audio/eac3-joc` → `eac3_joc`; `unknown` without a MIME type. */
     fun codec(mimeType: String?): String {

@@ -19,7 +19,7 @@ class AppStartLineTest {
         val fields = AppStartLine.fields(AppStart.REPLACED_RECEIVER, 1_000L, 61_000L, 61_900L, 512).toMap()
         assertEquals("process_reused", fields["kind"])
         assertEquals("replaced_receiver", fields["first"])
-        assertEquals(60_900L, fields["first_frame_ms"])
+        assertFalse("a reused process's age is not a start time", fields.containsKey("first_frame_ms"))
         assertEquals(900L, fields["create_to_frame_ms"])
     }
 
