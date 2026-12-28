@@ -47,7 +47,7 @@ may remove one. Existing events stay as they are.
 | `app_start` | both | first frame after a cold process start | `kind=cold`, `first_frame_ms` (process start → first frame), `version_code` |
 | `ui_error` | both | every error or failure the person is shown: snackbar, toast, dialog, inline error state, failure notification | `where` (screen token), `what` (the string resource's entry name, e.g. `subtitle_load_failed`), `cause` (exception simple name or `none`) |
 | `cast_summary` | both | once per cast, when it ends for any reason | phone: `outcome`, `start_ms` (tap → TV playing), `watched_s`, `served_mb`, `reconnects`, `longest_drop_ms`, `tv_version`; TV: `outcome`, `ttff_ms`, `watched_s`, `rebuffers`, `rebuffer_ms`, `dropped_frames`, `video` (codec token), `hdr` (`none`/`hdr10`/`hdr10plus`/`hlg`/`dv`), `height`, `decoder` (dots → `_`), `peak_kbps` where known |
-| `subtitle_load` | both | a subtitle is searched, downloaded, sent or loaded | `source` (`sidecar`/`embedded`/`opensubtitles`), `step` (`search`/`download`/`send`/`load`), `format` (`srt`/`vtt`/`ass`/`ssa`/`ttml`/`unknown`), `result` (`ok`/`none`/`fail`), `cause` |
+| `subtitle_load` | both | a subtitle is searched, downloaded, picked, sent or loaded | `source` (`sidecar`/`embedded`/`opensubtitles`), `step` (`search`/`download`/`pick`/`send`/`load`), `format` (`srt`/`vtt`/`ass`/`ssa`/`ttml`/`unknown`), `result` (`ok`/`none`/`fail`), `cause` |
 | `audio_track` | TV | a track is chosen or switching fails | `result`, `codec` token, `channels` |
 | `update_result` | both | phone self-update, phone→TV update, TV self-install finish or fail | `kind` (`phone_self`/`tv_push`/`tv_install`), `step`, `result`, `from_code`, `to_code`, `cause` |
 | `library_sync` | both | phone pushes the catalog / TV applies it / TV refresh finishes | `step`, `items`, `ms`, `result` |
@@ -85,7 +85,8 @@ All text in `strings.xml`.
   saving. `LogMasker` gains a rule, applied first: `github_pat_[A-Za-z0-9_]{20,}` and
   `gh[pousr]_[A-Za-z0-9]{30,}` become `<token>`.
 - Expiry: every GitHub response's `GitHub-Authentication-Token-Expiration` header (e.g.
-  `2027-12-28 19:00:00 UTC`) is stored; absent means no expiry.
+  `2027-12-28 19:00:00 UTC`) is stored from every answer in 200–499 except `401`; absent
+  means no expiry.
 
 ## 6. The batch
 
@@ -121,7 +122,7 @@ batch: <UTC yyyyMMdd'T'HHmmss'Z'>
 part: <k>/<n>
 phone: Flick <versionName> (<versionCode>), Android <release>, <manufacturer> <model>
 zone: <offset>
-token_expires: <UTC ISO date> | none | unknown
+token_expires: <UTC yyyy-MM-dd> | none | unknown
 TV 1: live, Flick … | copy from <UTC ISO> (<age>), Flick … | no copy yet | Flick too old to send logs
 gaps: none | <device> <section> <from UTC ISO> to <to UTC ISO>; …
 masked: addresses, names, links, paths, tokens
@@ -140,14 +141,23 @@ masked: addresses, names, links, paths, tokens
 
 The whole text is masked (`logs-channel.md` §8, plus §5's token rule) before it is written
 anywhere. A part holds whole lines only; a part that continues a device or section repeats
-its `#### ` and `== ` lines. Parts are cut so each gzip is at most **700 KiB**.
+its `#### ` and `== ` lines. Parts are cut so each gzip is at most **700 KiB**. A part whose
+header and body would only fit as two gzip members is written that way; readers must read
+every member (Python's `gzip` module does; `zlib.decompress(data, 31)` stops after the first).
 
 ### 6.3 Outbox
 
 A batch is gzipped into `noBackupFilesDir/log-upload/outbox/<batch>-p<k>of<n>.txt.gz`. The
 cursors advance in the same step (state written to a temp file and renamed), so a line is in
 exactly one batch. Upload drains the outbox oldest first. The outbox is capped at **32 MiB**;
-past that the oldest whole batch is deleted and the next batch's `gaps:` line says so.
+past that the oldest whole batch is deleted and the next batch's `gaps:` line says so
+(`outbox batch <name> deleted unsent`). Parts are written as `.tmp`, then the state (cursors
+and the batch name) is written and renamed, then the parts are renamed; after a crash the
+batch the state names is finished and any other `.tmp` is deleted.
+
+Files under `noBackupFilesDir/log-upload/`: `token.bin`, `repo.txt`, `state.txt`, `outbox/`.
+Cursors are keyed by device (`phone` or the TV's `tvId`, so renumbered TVs keep theirs) and
+section.
 
 ## 7. Upload
 
@@ -159,17 +169,25 @@ past that the oldest whole batch is deleted and the next batch's `gaps:` line sa
 - **Outcomes:** `201` → delete the outbox file. `422` whose message says the file exists →
   already delivered, delete. `401` → **token refused**: stop uploading until the person sets
   up again (batches keep collecting). `404` → **repository not found**: same. `403`/`429`
-  with rate limiting → stop this run. `409`, `5xx`, network → next run. At most 20 files per
-  run, at most 2 minutes per run.
-- **When:** a `JobScheduler` periodic job every 24 h (flex 4 h), unmetered network, battery not
-  low, persisted across reboots. A run builds a batch if the last batch is at least 20 h old,
-  then drains the outbox. Also: **Upload now**, and once per process when the app comes to the
-  foreground or a cast ends and the last successful run is over 30 h old.
+  with rate limiting → stop this run. `409`, `5xx`, network → next run. Any other `4xx`
+  (e.g. a `403` because the token lacks Contents: write, or a `422` that is not "file exists")
+  is **rejected** and retried next run. At most 20 files per run; sending stops 2 minutes
+  after the run started (building the batch is not time-limited, but gives way to a cast).
+- **When:** a `JobScheduler` periodic job (id 7302) every 24 h (flex 4 h), unmetered network,
+  battery not low, persisted across reboots. A run builds a batch if the last batch is at
+  least 20 h old, then drains the outbox. Also: **Upload now** and a successful setup (always
+  build a batch), and once per process, 15 s after the app comes to the foreground or 90 s
+  after a cast ends, when the last successful run is over 30 h old and the network is
+  unmetered.
 - **Never while busy:** a cast is starting or playing, or a TV update, TV setup or phone
-  self-update holds the TV or the network. A busy run ends at once and the job retries with
-  backoff (30 min, linear).
+  self-update holds the TV or the network (incl. a self-update download). A busy run ends at
+  once and the job retries with backoff (30 min, linear); a cast that starts mid-run cancels
+  it.
 - **Recorded:** one `log_upload` journal line per run (§3) and `[upload]` detailed-log lines;
-  never the token, never the repository name in the journal.
+  never the token, never the repository name. `result` is one of `ok`, `partial` (file or time
+  limit left files), `busy`, `token_refused`, `repo_not_found`, `rate_limited`, `conflict`,
+  `server`, `network`, `rejected`, `stopped`, `needs_setup`, `failed`; `token_days` is `-1`
+  for unknown or no expiry.
 
 ## 8. Tests
 

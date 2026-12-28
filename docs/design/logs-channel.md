@@ -1,6 +1,7 @@
 # Flick logs v1: sharing phone and TV logs without a computer
 
-Status: **approved 2026-12-09.** This is the binding contract for the in-app log bundle: what
+Status: **approved 2026-12-09**; retention and refresh amended by `log-upload.md` (logs v2,
+2026-12-28). This is the binding contract for the in-app log bundle: what
 each app keeps, how the phone fetches a TV's logs over the paired link, what the shared file
 looks like, and what is masked before it leaves the phone. Both modules implement exactly
 this; the fixtures in §10 are byte-for-byte test inputs.
@@ -22,11 +23,12 @@ reach at share time still contributes its last copy, marked with its age.
 
 Both apps keep, under `noBackupFilesDir` (never backed up or transferred):
 
-1. **Journal** — the existing `IncidentJournal` file, unchanged (600–800 lines, strict token
-   grammar).
+1. **Journal** — the existing `IncidentJournal` file (4,000–5,000 lines since logs v2, strict
+   token grammar).
 2. **Detailed log** — every `FlickLog` line at I, W and E (and V/D in debug builds only), also
-   written to disk: `flick-log/current.log`, rotated to `flick-log/previous.log` when
-   `current.log` passes 512 KiB, so at most about 1 MiB is kept. Line shape:
+   written to disk under `flick-log/`. Since logs v2 (`log-upload.md` §2) `current.log` rotates
+   at 1 MiB into `old-<UTC stamp>.log` segments kept for up to 9 days under a cap (phone
+   24 MiB, TV 12 MiB); v1 kept `current.log` plus one `previous.log` of 512 KiB. Line shape:
    `<UTC ISO-8601 millis> <level letter> [<area>] <message>`, e.g.
    `2026-12-09T02:15:03.120Z I [ws] control lost EOFException`. The in-memory ring and its
    current users are unchanged. Writing happens on one daemon thread, buffered, flushed within
@@ -65,7 +67,8 @@ One device's logs, as one UTF-8 text block. Sections in this order, each startin
 ```
 
 - `journal`: the journal file, oldest first.
-- `log`: `previous.log` then `current.log`, oldest first.
+- `log`: the segments then `current.log`, oldest first; read newest first and stopped once the
+  4 MiB report is full, so older segments are not read at all.
 - `exits`: one line per record, newest first:
   `<UTC ISO> reason=<NAME> status=<n> importance=<n> pss_kb=<n> rss_kb=<n> description=<text>`
   (`NAME` without the `REASON_` prefix; `description` as Android gives it, or `none`), then
@@ -200,6 +203,9 @@ authentication the TV closes on the third unknown frame.
   fetch before the next authentication.
 - **On share:** if control v2 is authenticated, the phone fetches that TV's logs live (8 s
   budget); otherwise, or if that fails, it uses the copy.
+- **After a cast (logs v2):** 60 s after a cast ends, if control v2 is still authenticated, the
+  TV is not busy and the copy is older than 2 minutes, the phone fetches a copy; a cast start
+  cancels it. The daily upload also fetches live before it builds a batch (`log-upload.md` §6).
 
 ## 7. The shared file
 
