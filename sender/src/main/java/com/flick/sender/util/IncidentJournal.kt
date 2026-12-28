@@ -30,8 +30,8 @@ object IncidentJournal {
     const val TAG = "FlickJournal"
 
     private const val FILE_NAME = "incident-journal.log"
-    private const val KEEP_LINES = 600
-    private const val TRIM_AT_LINES = 800
+    private const val KEEP_LINES = 4_000
+    private const val TRIM_AT_LINES = 5_000
     private const val REPLAY_LINES = 100
 
     /** Lines recorded before [install] wait here, on the writer thread only. */

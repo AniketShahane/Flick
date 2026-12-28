@@ -15,6 +15,7 @@ import androidx.core.app.NotificationManagerCompat
 import com.flick.sender.BuildConfig
 import com.flick.sender.NetworkUtils
 import com.flick.sender.WifiBand
+import com.flick.sender.logs.upload.BatchSection
 import com.flick.sender.util.FlickLog
 import com.flick.sender.util.IncidentJournal
 import java.io.File
@@ -57,20 +58,48 @@ internal object PhoneLogs {
     /** The phone's device report. Blocking: call off the main thread. [app] are the coordinator's snapshot keys. */
     fun report(context: Context, app: List<Pair<String, Any?>>): String {
         val journal = IncidentJournal.lines(READ_WAIT_MS)
-        val log = FlickLog.diskLog()?.readLines(READ_WAIT_MS)
+        // Newest segments only: the report keeps at most its own cap, so the rest would be cut anyway.
+        val log = FlickLog.diskLog()?.readNewest(DeviceReport.MAX_BYTES.toLong(), READ_WAIT_MS)
         val system = SystemLog.read()
         return DeviceReport.build(
             listOf(
-                DeviceReport.Section("snapshot", Snapshot.lines(snapshot(context) + phoneKeys(context) + app)),
+                DeviceReport.Section("snapshot", snapshotLines(context, app)),
                 DeviceReport.Section("journal", journal.orEmpty(), unavailable = if (journal == null) "journal busy" else null),
                 DeviceReport.Section("log", log.orEmpty(), unavailable = if (log == null) "log busy" else null),
                 exits(context),
-                when (system) {
-                    is SystemLog.Result.Lines -> DeviceReport.Section("system", system.lines)
-                    is SystemLog.Result.Unavailable -> DeviceReport.Section("system", emptyList(), unavailable = system.why)
-                },
+                systemSection(system),
             ),
         )
+    }
+
+    /**
+     * The phone's sections for a log upload (log-upload contract §6.1), in report order. The
+     * log is read from its segments as the batch walks it; [UploadSections.close] releases them.
+     * Blocking: call off the main thread.
+     */
+    fun uploadSections(context: Context, app: List<Pair<String, Any?>>): UploadSections {
+        val journal = IncidentJournal.lines(READ_WAIT_MS)
+        val segments = FlickLog.diskLog()?.segments(READ_WAIT_MS)
+        val exits = exits(context)
+        val system = systemSection(SystemLog.read())
+        val sections = listOf(
+            BatchSection("snapshot", snapshotLines(context, app).asSequence()),
+            BatchSection("journal", journal.orEmpty().asSequence(), if (journal == null) "journal busy" else null),
+            BatchSection("log", segments?.lines() ?: emptySequence(), if (segments == null) "log busy" else null),
+            BatchSection("exits", exits.lines.asSequence(), exits.unavailable),
+            BatchSection("system", system.lines.asSequence(), system.unavailable),
+        )
+        return UploadSections(sections) { segments?.close() }
+    }
+
+    class UploadSections(val sections: List<BatchSection>, val close: () -> Unit)
+
+    private fun snapshotLines(context: Context, app: List<Pair<String, Any?>>): List<String> =
+        Snapshot.lines(snapshot(context) + phoneKeys(context) + app)
+
+    private fun systemSection(system: SystemLog.Result): DeviceReport.Section = when (system) {
+        is SystemLog.Result.Lines -> DeviceReport.Section("system", system.lines)
+        is SystemLog.Result.Unavailable -> DeviceReport.Section("system", emptyList(), unavailable = system.why)
     }
 
     fun bundlePhone(): LogBundle.Phone = LogBundle.Phone(
