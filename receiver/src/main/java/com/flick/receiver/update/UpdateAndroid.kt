@@ -12,6 +12,7 @@ import android.content.pm.Signature
 import android.os.Build
 import android.provider.Settings
 import androidx.lifecycle.Lifecycle
+import com.flick.receiver.util.AppStart
 import com.flick.receiver.BuildConfig
 import com.flick.receiver.MainActivity
 import com.flick.receiver.util.CrashRecorder
@@ -288,6 +289,7 @@ object UpdateInstallEvents {
 class UpdateInstallReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != ACTION) return
+        AppStart.entered(AppStart.INSTALL_RECEIVER)
         IncidentJournal.install(context)
         CrashRecorder.install(context)
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
@@ -344,6 +346,7 @@ class UpdateInstallReceiver : BroadcastReceiver() {
 class PackageReplacedReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
+        AppStart.entered(AppStart.REPLACED_RECEIVER)
         IncidentJournal.install(context)
         CrashRecorder.install(context)
         UpdateFiles.sweepOnce(context)
