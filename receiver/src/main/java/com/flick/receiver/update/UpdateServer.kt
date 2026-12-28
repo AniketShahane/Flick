@@ -135,6 +135,7 @@ class UpdateServer(
     private val clock: () -> Long,
     private val wallClock: () -> Long = System::currentTimeMillis,
     private val journal: (versionCode: Long, outcome: String) -> Unit = UpdateJournal::offer,
+    private val result: (List<Pair<String, Any?>>) -> Unit = UpdateJournal::result,
     private val slot: UpdateSlot = UpdateSlot.process,
 ) {
     private sealed interface PreOffer {
@@ -369,6 +370,7 @@ class UpdateServer(
             if (!marker.write(InstallMarker(offer.versionCode, wallClock()))) return fail(offer, UpdateFailure.STORAGE, file, end)
             val sessionId = commit(link, offer, file, end) ?: return
             handedOver = true
+            result(UpdateJournal.resultFields("commit", "ok", runningNow.versionCode, offer.versionCode))
             FlickLog.i("update", "installing versionCode=${offer.versionCode} session=$sessionId")
             end.line(UpdateOutcome.INSTALLING)
             runCatching { send(Frame.Text(UpdateFrames.installing())) }
@@ -557,6 +559,7 @@ class UpdateServer(
     private suspend fun DefaultWebSocketSession.fail(offer: UpdateOffer, reason: UpdateFailure, file: File, end: OfferEnd) {
         _ui.value = UpdateUi.Failed(reason)
         FlickLog.i("update", "failed reason=${reason.wire} versionCode=${offer.versionCode}")
+        result(UpdateJournal.resultFields(UpdateJournal.stepOf(reason), "fail", runCatching { running().versionCode }.getOrDefault(-1L), offer.versionCode, reason.name))
         end.line(UpdateOutcome.failed(reason))
         withContext(NonCancellable + Dispatchers.IO) { file.delete() }
         runCatching { send(Frame.Text(UpdateFrames.failed(reason))) }

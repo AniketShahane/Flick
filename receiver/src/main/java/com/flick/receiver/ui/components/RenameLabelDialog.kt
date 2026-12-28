@@ -1,5 +1,6 @@
 package com.flick.receiver.ui.components
 
+import com.flick.receiver.util.LogUiError
 import android.view.WindowManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -349,6 +350,7 @@ fun RenameLabelDialog(
                         enter = flickRevealEnter(),
                         exit = flickRevealExit(),
                     ) {
+                        LogUiError(where = "rename", what = R.string.rename_save_failed)
                         Text(
                             text = stringResource(R.string.rename_save_failed),
                             style = FlickType.body(sizeSp = 16),

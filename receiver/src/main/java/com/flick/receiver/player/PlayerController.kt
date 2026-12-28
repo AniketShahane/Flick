@@ -45,6 +45,7 @@ import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.exoplayer.video.VideoFrameMetadataListener
 import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionResult
+import com.flick.receiver.subtitles.SubtitleLoad
 import com.flick.receiver.net.ExternalSubtitle
 import com.flick.receiver.net.audioTrackWireChannels
 import com.flick.receiver.net.audioTrackWireLang
@@ -171,6 +172,9 @@ interface SessionPlayer {
     /** Forget the cast's audio choice; the next film starts on its own default. */
     fun clearAudioTrackChoice()
     fun readPlaybackState(): PlaybackFrame
+
+    /** The counters behind a cast's `cast_summary` (log-upload §3), read once as it ends. */
+    fun castStats(): CastStats = CastStats.NONE
 }
 
 /**
@@ -286,6 +290,9 @@ class PlayerController(context: Context) : SessionPlayer {
 
     /** The external subtitle merged into the current media item; null when none. */
     private var currentSubtitle: ExternalSubtitle? = null
+
+    /** The external subtitle whose successful load is already journaled; a re-prepare reloads it. */
+    private var subtitleLoadReported: ExternalSubtitle? = null
 
     /** Media id of the current session, so a rebuilt item keeps its first-frame identity. */
     private var currentMediaId: String? = null
@@ -652,6 +659,13 @@ class PlayerController(context: Context) : SessionPlayer {
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             instrumentation.isPlaying = isPlaying
+            val now = SystemClock.elapsedRealtime()
+            if (isPlaying) {
+                if (instrumentation.playingSinceMs == 0L) instrumentation.playingSinceMs = now
+            } else if (instrumentation.playingSinceMs != 0L) {
+                instrumentation.playedMs += now - instrumentation.playingSinceMs
+                instrumentation.playingSinceMs = 0L
+            }
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
@@ -751,6 +765,9 @@ class PlayerController(context: Context) : SessionPlayer {
             instrumentation.subtitleTrackMimeType = selectedMimeType
             if (selectionChanged) instrumentation.subtitleCueKind = SubtitleCueKind.NONE
             // MIME + selection only: never log a cue's text or bitmap payload.
+            if (selectionChanged && selected && !selectedExternal) {
+                SubtitleLoad.record(SubtitleLoad.EMBEDDED, "load", SubtitleLoad.formatOfMime(selectedMimeType), SubtitleLoad.OK)
+            }
             if (selectionChanged) {
                 FlickLog.i(
                     "subtitle",
@@ -883,6 +900,7 @@ class PlayerController(context: Context) : SessionPlayer {
         pendingPlayWhenReady = resumePlayWhenReady
         lastGoodPositionMs = resumePositionMs
         FlickLog.w("subtitle", "$reason; continuing without external subtitle")
+        SubtitleLoad.record(SubtitleLoad.SIDECAR, "load", SubtitleLoad.formatOfLabel(droppedSubtitle.label), SubtitleLoad.FAIL, "dropped")
         exo.setMediaItem(
             mediaItemFor(url, currentMediaId, subtitle = null),
             /* resetPosition = */ false,
@@ -1043,6 +1061,9 @@ class PlayerController(context: Context) : SessionPlayer {
             // Capture the real decoded format so the on-screen quality badge is
             // honest (DV vs HDR10 vs SDR) instead of a hardcoded "DOLBY VISION".
             format.sampleMimeType?.let { instrumentation.videoMimeType = it }
+            instrumentation.videoCodecs = format.codecs?.takeIf { it.isNotBlank() }
+            val declared = if (format.peakBitrate > 0) format.peakBitrate else format.averageBitrate
+            if (declared > 0) instrumentation.videoPeakBitrate = declared
             format.colorInfo?.colorTransfer?.takeIf { it != Format.NO_VALUE }?.let {
                 instrumentation.colorTransfer = it
             }
@@ -1100,6 +1121,13 @@ class PlayerController(context: Context) : SessionPlayer {
             if (wasCanceled) return
             if (isCurrentExternalSubtitleLoad(loadEventInfo)) {
                 subtitleFailureState.recordLoadFailure()
+                SubtitleLoad.record(
+                    SubtitleLoad.SIDECAR,
+                    "load",
+                    SubtitleLoad.formatOfLabel(currentSubtitle?.label),
+                    SubtitleLoad.FAIL,
+                    error.javaClass.simpleName,
+                )
                 return
             }
             // Every other load error used to be dropped here, which is why nothing could
@@ -1121,6 +1149,11 @@ class PlayerController(context: Context) : SessionPlayer {
             // make a later, unrelated media error drop a now-healthy subtitle.
             if (isCurrentExternalSubtitleLoad(loadEventInfo)) {
                 subtitleFailureState.recordLoadSuccess()
+                val loaded = currentSubtitle
+                if (loaded != null && loaded !== subtitleLoadReported) {
+                    subtitleLoadReported = loaded
+                    SubtitleLoad.record(SubtitleLoad.SIDECAR, "load", SubtitleLoad.formatOfLabel(loaded.label), SubtitleLoad.OK)
+                }
                 // The watchdog still asks which ATTEMPT this was, because that is the one
                 // question a generation gate exists to answer. Attribution above no longer
                 // does, and the two are not the same question.
@@ -2636,6 +2669,24 @@ class PlayerController(context: Context) : SessionPlayer {
         updateWantsData()
     }
 
+    override fun castStats(): CastStats {
+        val now = SystemClock.elapsedRealtime()
+        val openStall = if (instrumentation.currentRebufferStartMs != 0L) now - instrumentation.currentRebufferStartMs else 0L
+        val openPlay = if (instrumentation.playingSinceMs != 0L) now - instrumentation.playingSinceMs else 0L
+        return CastStats(
+            rebuffers = instrumentation.rebufferCount,
+            rebufferMs = instrumentation.cumulativeRebufferMs + openStall,
+            droppedFrames = instrumentation.droppedFrames,
+            playedMs = instrumentation.playedMs + openPlay,
+            videoMimeType = instrumentation.videoMimeType,
+            videoCodecs = instrumentation.videoCodecs,
+            colorTransfer = instrumentation.colorTransfer,
+            height = instrumentation.videoHeight,
+            decoderName = instrumentation.decoderName,
+            peakBitrate = instrumentation.videoPeakBitrate,
+        )
+    }
+
     /** Record the pre-flight probe round-trip so the overlay can surface it. */
     override fun recordProbeLatency(latencyMs: Long) {
         probeLatencyMs = latencyMs
@@ -2934,12 +2985,14 @@ class PlayerController(context: Context) : SessionPlayer {
     override fun selectAudioTrack(index: Int, via: String): AudioTrackPick {
         val exo = player ?: return AudioTrackPick.NO_PLAYER.also {
             FlickLog.i("player", "audioTrack drop reason=${it.wire} index=$index via=$via")
+            AudioTrackJournal.record(it.wire, via, null)
         }
         val (pick, track) = pickAudioTrack(exo, index)
         // A pick of the track already playing becomes the choice too; see above.
         if ((pick == AudioTrackPick.APPLY || pick == AudioTrackPick.ALREADY_SELECTED) && track != null) {
             audioChoice = AudioTrackChoice(index, track.language)
         }
+        AudioTrackJournal.record(pick.wire, via, track)
         if (pick != AudioTrackPick.APPLY || track == null) {
             FlickLog.i("player", "audioTrack drop reason=${pick.wire} index=$index via=$via")
             return pick

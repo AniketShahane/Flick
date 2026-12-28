@@ -11,6 +11,7 @@ import android.content.pm.ServiceInfo
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import com.flick.receiver.util.AppStart
 import com.flick.receiver.MainActivity
 import com.flick.receiver.R
 import com.flick.receiver.util.CrashRecorder
@@ -34,6 +35,7 @@ class CastReadyService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        AppStart.entered(AppStart.SERVICE)
         IncidentJournal.install(this)
         CrashRecorder.install(this)
     }

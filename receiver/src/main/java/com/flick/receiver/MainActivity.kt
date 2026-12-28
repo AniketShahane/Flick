@@ -2,14 +2,17 @@ package com.flick.receiver
 
 import android.annotation.SuppressLint
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.core.view.OneShotPreDrawListener
 import com.flick.receiver.net.NsdAdvertiser
 import com.flick.receiver.player.DecoderWarmup
 import com.flick.receiver.ui.theme.warmBundledTypefaces
 import com.flick.receiver.update.UpdateFiles
+import com.flick.receiver.util.AppStart
 import com.flick.receiver.util.CrashRecorder
 import com.flick.receiver.util.FlickLog
 import com.flick.receiver.util.IncidentJournal
@@ -48,6 +51,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val createdUptimeMs = SystemClock.uptimeMillis()
+        AppStart.entered(AppStart.ACTIVITY)
         IncidentJournal.install(this)
         CrashRecorder.install(this)
         UpdateFiles.sweepOnce(this)
@@ -71,6 +76,7 @@ class MainActivity : ComponentActivity() {
                 ReceiverApp(window = window, remoteKeys = remoteKeys)
             }
         }
+        OneShotPreDrawListener.add(window.decorView) { AppStart.onFirstFrame(createdUptimeMs) }
     }
 
     override fun onStart() {

@@ -102,6 +102,7 @@ class UpdateServerTest {
     private val events = MutableSharedFlow<InstallEvent>(extraBufferCapacity = 8)
     private val clock = AtomicLong(1_000L)
     private val journal = CopyOnWriteArrayList<Pair<Long, String>>()
+    private val results = CopyOnWriteArrayList<Map<String, Any?>>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val sockets = CopyOnWriteArrayList<Socket>()
     private val boundPort = AtomicInteger(-1)
@@ -125,6 +126,7 @@ class UpdateServerTest {
             clock = clock::get,
             wallClock = { 1_700_000_000_000L },
             journal = { code, outcome -> journal += code to outcome },
+            result = { results += it.toMap() },
             slot = UpdateSlot(),
         )
         engine = controlEngine(LOOPBACK, 0) {
@@ -156,6 +158,10 @@ class UpdateServerTest {
         assertEquals(UpdateUi.Installing, update.ui.value)
         assertTrue(installer.abandoned.isEmpty())
         assertEquals(OFFERED_CODE to UpdateOutcome.INSTALLING, journal.single())
+        assertEquals(
+            mapOf("kind" to "tv_install", "step" to "commit", "result" to "ok", "from_code" to RUNNING_CODE, "to_code" to OFFERED_CODE, "cause" to "none"),
+            results.single(),
+        )
 
         events.tryEmit(InstallEvent.Confirming(installer.staged.single()))
         assertEquals("updConfirm", phone.nextType())
@@ -179,6 +185,10 @@ class UpdateServerTest {
         waitUntil { host.released.size == 1 }
         assertFalse("the partial file outlived the cancel", host.files.single().exists())
         assertEquals(OFFERED_CODE to UpdateOutcome.failed(UpdateFailure.CANCELLED), journal.single())
+        assertEquals(
+            mapOf("kind" to "tv_install", "step" to "transfer", "result" to "fail", "from_code" to RUNNING_CODE, "to_code" to OFFERED_CODE, "cause" to "CANCELLED"),
+            results.single(),
+        )
     }
 
     @Test fun aSecondPhoneIsBusyWhileTheFirstOnesInstallIsPending() {

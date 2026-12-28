@@ -1,5 +1,6 @@
 package com.flick.receiver.player
 
+import com.flick.receiver.util.IncidentJournal
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.Player
@@ -224,3 +225,26 @@ fun audioTrackTitle(label: String?): String? =
     label?.let { normalizeLabel(it, MAX_PANEL_TITLE_CODE_POINTS) }?.trim()?.takeIf { it.isNotEmpty() }
 
 private const val MAX_PANEL_TITLE_CODE_POINTS = 80
+
+/** log-upload §3 `audio_track`: a pick's result with the track's codec token and channels. */
+internal object AudioTrackJournal {
+    private val UNSAFE = Regex("[^a-z0-9_]")
+
+    fun fields(result: String, via: String, track: AudioTrackInfo?): List<Pair<String, Any?>> = listOf(
+        "result" to result,
+        "via" to via,
+        "codec" to codec(track?.mimeType),
+        "channels" to (track?.channelCount?.takeIf { it > 0 } ?: -1),
+    )
+
+    /** `audio/eac3-joc` → `eac3_joc`; `unknown` without a MIME type. */
+    fun codec(mimeType: String?): String {
+        val raw = mimeType?.lowercase()?.substringAfter('/')?.takeIf { it.isNotEmpty() } ?: return "unknown"
+        val token = raw.replace(UNSAFE, "_").take(24)
+        return if (token.first().isLetter()) token else "a$token".take(24)
+    }
+
+    fun record(result: String, via: String, track: AudioTrackInfo?) {
+        IncidentJournal.record("audio_track", *fields(result, via, track).toTypedArray())
+    }
+}

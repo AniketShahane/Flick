@@ -2,6 +2,8 @@ package com.flick.receiver.library
 
 import androidx.compose.ui.graphics.ImageBitmap
 import com.flick.receiver.util.FlickLog
+import com.flick.receiver.util.IncidentJournal
+import com.flick.receiver.library.LibrarySyncLine.NOT_TIMED
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -47,11 +49,19 @@ class TvLibrary(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
     private val workDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val creditsStorage: CreditsLeadStorage? = null,
+    /** Where each `library_sync` goes (log-upload §3). */
+    private val syncJournal: (List<Pair<String, Any?>>) -> Unit = { IncidentJournal.record("library_sync", *it.toTypedArray()) },
 ) : LibraryHub {
 
     private class Phone(val keyId: String) {
         val assembler = CatalogAssembler()
         var link: LibraryLinkHandle? = null
+
+        /** When the full catalog being assembled began; [NOT_TIMED] with none in flight. */
+        var catalogBeganAtMs = NOT_TIMED
+
+        /** When this TV last asked for a refresh that no catalog has answered yet; [NOT_TIMED] with none. */
+        var refreshAskedAtMs = NOT_TIMED
         var authOrder = 0L
 
         /** When its socket closed; null while connected. */
@@ -219,10 +229,13 @@ class TvLibrary(
         val phone = phones.values.firstOrNull { it.link === link } ?: return Verdict.CLOSE
         val visible = phone.keyId == visibleKeyId
         when (frame) {
-            is PhoneFrame.CatBegin -> return catalogOutcome(phone, phone.assembler.begin(frame.rev, frame.count, frame.parts))
-            is PhoneFrame.CatPart -> return catalogOutcome(phone, phone.assembler.part(frame.rev, frame.index, frame.items))
-            is PhoneFrame.CatEnd -> return catalogOutcome(phone, phone.assembler.end(frame.rev))
-            is PhoneFrame.CatPatch -> return catalogOutcome(phone, phone.assembler.patch(frame.base, frame.rev, frame.upsert, frame.remove))
+            is PhoneFrame.CatBegin -> {
+                phone.catalogBeganAtMs = clock()
+                return catalogOutcome(phone, phone.assembler.begin(frame.rev, frame.count, frame.parts), "catalog")
+            }
+            is PhoneFrame.CatPart -> return catalogOutcome(phone, phone.assembler.part(frame.rev, frame.index, frame.items), "catalog")
+            is PhoneFrame.CatEnd -> return catalogOutcome(phone, phone.assembler.end(frame.rev), "catalog")
+            is PhoneFrame.CatPatch -> return catalogOutcome(phone, phone.assembler.patch(frame.base, frame.rev, frame.upsert, frame.remove), "patch")
             is PhoneFrame.PlayAck -> if (phone.keyId == playKeyId && playMachine.onAck(frame.req, frame.ok, frame.refusal, clock())) {
                 FlickLog.i("library", "playAck ok=${frame.ok} code=${frame.refusal?.wire ?: "none"}")
                 schedulePlayTimerLocked()
@@ -457,7 +470,10 @@ class TvLibrary(
     override fun refresh() {
         synchronized(lock) {
             val phone = connectedLocked() ?: return
-            if (phone.refreshGate.tryAcquire(clock())) phone.link?.send(LibraryFrames.refresh())
+            if (phone.refreshGate.tryAcquire(clock())) {
+                phone.refreshAskedAtMs = clock()
+                phone.link?.send(LibraryFrames.refresh())
+            }
         }
     }
 
@@ -639,16 +655,33 @@ class TvLibrary(
         scheduleAutoplayLocked(offer)
     }
 
-    private fun catalogOutcome(phone: Phone, outcome: CatalogAssembler.Outcome): Verdict {
+    private fun catalogOutcome(phone: Phone, outcome: CatalogAssembler.Outcome, step: String): Verdict {
         when (outcome) {
             CatalogAssembler.Outcome.Pending -> Unit
-            CatalogAssembler.Outcome.NeedFull -> phone.link?.send(LibraryFrames.catWant(null))
+            CatalogAssembler.Outcome.NeedFull -> {
+                syncJournal(LibrarySyncLine.fields(step, -1, 0L, "need_full"))
+                phone.link?.send(LibraryFrames.catWant(null))
+            }
             CatalogAssembler.Outcome.Violation -> {
                 FlickLog.w("library", "catalog violation keyIdFp=${FlickLog.fp(phone.keyId)}")
+                syncJournal(LibrarySyncLine.fields(step, -1, 0L, "violation"))
+                phone.catalogBeganAtMs = NOT_TIMED
                 return Verdict.CLOSE
             }
             is CatalogAssembler.Outcome.Swapped -> {
                 val catalog = outcome.catalog
+                val now = clock()
+                val ms = if (step == "catalog" && phone.catalogBeganAtMs != NOT_TIMED) now - phone.catalogBeganAtMs else 0L
+                phone.catalogBeganAtMs = NOT_TIMED
+                syncJournal(LibrarySyncLine.fields(step, catalog.items.size, ms, "ok"))
+                if (phone.refreshAskedAtMs != NOT_TIMED) {
+                    // A refresh the phone answered with nothing is not what a much later push answers.
+                    val waitedMs = now - phone.refreshAskedAtMs
+                    if (waitedMs <= LibrarySyncLine.REFRESH_ANSWER_MS) {
+                        syncJournal(LibrarySyncLine.fields("refresh", catalog.items.size, waitedMs, "ok"))
+                    }
+                    phone.refreshAskedAtMs = NOT_TIMED
+                }
                 FlickLog.d("library", "catalog swapped items=${catalog.items.size} deferred=$castLive")
                 phone.thumbQueue.retainOnly { id -> catalog[id]?.art == null }
                 // The shelves are a full pass over the catalog; during a film only the newest is built, after it.
@@ -661,12 +694,14 @@ class TvLibrary(
     private fun buildShelvesLocked(phone: Phone, catalog: LibraryCatalog) {
         phone.pendingShelves = null
         val seq = ++phone.shelvesSeq
+        val startedAtMs = clock()
         scope.launch(workDispatcher) {
             val shelves = LibraryShelving.shelves(catalog)
             synchronized(lock) {
                 if (phones[phone.keyId] !== phone || phone.shelvesSeq != seq) return@launch
                 phone.shown = catalog to shelves
                 publishStateLocked()
+                syncJournal(LibrarySyncLine.fields("apply", catalog.items.size, clock() - startedAtMs, "ok"))
             }
         }
     }
@@ -836,4 +871,13 @@ class TvLibrary(
         /** A phone-chosen string reaches the log only when it is shaped like a frame type. */
         fun typeLabel(type: String): String = if (TypeShape.matches(type)) type else "other"
     }
+}
+
+/** log-upload §3 `library_sync` on the TV: `items` is -1 where nothing was assembled. */
+internal object LibrarySyncLine {
+    const val REFRESH_ANSWER_MS = 60_000L
+    const val NOT_TIMED = Long.MIN_VALUE
+
+    fun fields(step: String, items: Int, ms: Long, result: String): List<Pair<String, Any?>> =
+        listOf("step" to step, "items" to items, "ms" to ms, "result" to result)
 }

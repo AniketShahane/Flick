@@ -9,6 +9,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.WindowManager
+import com.flick.receiver.util.AppStart
 import com.flick.receiver.MainActivity
 import com.flick.receiver.util.FlickLog
 
@@ -73,6 +74,7 @@ class WakeActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AppStart.entered(AppStart.WAKE_ACTIVITY)
         attempt = intent.getLongExtra(SummonSignals.EXTRA_ATTEMPT, -1L)
         val issuedAt = intent.getLongExtra(SummonSignals.EXTRA_ISSUED_AT, SystemClock.elapsedRealtime())
 

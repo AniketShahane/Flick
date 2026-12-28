@@ -1,5 +1,6 @@
 package com.flick.receiver.ui.screens
 
+import com.flick.receiver.util.LogUiError
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.BoundsTransform
@@ -2416,6 +2417,7 @@ internal fun audioSilentFormatLabel(mimeType: String?): String? = when (mimeType
 @Composable
 private fun SilentAudioCard(mimeType: String, modifier: Modifier = Modifier) {
     val format = audioSilentFormatLabel(mimeType)
+    LogUiError(where = "playback", what = R.string.audio_silent_title)
     val spoken = if (format != null) {
         stringResource(R.string.audio_silent_card_description, format)
     } else {
@@ -2478,6 +2480,7 @@ private fun SilentAudioCard(mimeType: String, modifier: Modifier = Modifier) {
  */
 @Composable
 private fun ReconnectingCard(deviceLabel: String, stalled: Boolean, modifier: Modifier = Modifier) {
+    LogUiError(where = "playback", what = R.string.notice_reconnecting_title)
     val spoken = stringResource(
         if (stalled) R.string.notice_reconnecting_stalled_description else R.string.notice_reconnecting_description,
         deviceLabel,
@@ -2510,6 +2513,14 @@ private fun ReconnectingCard(deviceLabel: String, stalled: Boolean, modifier: Mo
 
 @Composable
 private fun BandNoticeCard(notice: BandNotice, modifier: Modifier = Modifier) {
+    LogUiError(
+        where = "playback",
+        what = when (notice) {
+            BandNotice.AudioRestart -> R.string.notice_audio_restart_title
+            BandNotice.SubtitleDropped -> R.string.notice_subtitle_dropped_title
+            BandNotice.TurnUnavailable -> R.string.notice_turn_unavailable_description
+        },
+    )
     val spoken = stringResource(
         when (notice) {
             BandNotice.AudioRestart -> R.string.notice_audio_restart_description
@@ -2608,6 +2619,7 @@ private fun BufferingOverlay(
                 BufferingWords(BufferingPlate.TOPPING_UP, device, Modifier.clearAndSetSemantics { })
                 BufferingWords(BufferingPlate.STALLED, device, Modifier.clearAndSetSemantics { })
                 FlickSwap(target = plate, contentAlignment = Alignment.Center, label = "bufferingWords") { p ->
+                    if (p == BufferingPlate.STALLED) LogUiError(where = "playback", what = R.string.buffering_stalled_title)
                     BufferingWords(p, device)
                 }
             },

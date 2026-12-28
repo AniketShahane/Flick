@@ -8,6 +8,7 @@ import com.flick.receiver.net.PhoneFetchReply
 import com.flick.receiver.net.PhoneSearchReply
 import com.flick.receiver.net.PhoneSubtitleClient
 import com.flick.receiver.net.PhoneSubtitleRoutes
+import com.flick.receiver.util.IncidentJournal
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -92,6 +93,8 @@ class OnlineSubtitleSearch(
     private val store: SubtitleLanguageStore,
     private val currentCast: () -> OnlineSubtitleCast?,
     private val systemLanguage: () -> String = { Locale.getDefault().toLanguageTag() },
+    /** Where each search's and download's `subtitle_load` goes (log-upload §3). */
+    private val journal: (List<Pair<String, Any?>>) -> Unit = { IncidentJournal.record("subtitle_load", *it.toTypedArray()) },
 ) {
     private val mutableState = MutableStateFlow(OnlineSubtitleState(language = initialLanguage()))
     val state: StateFlow<OnlineSubtitleState> = mutableState.asStateFlow()
@@ -151,6 +154,12 @@ class OnlineSubtitleSearch(
         fetchJob = scope.launch {
             val reply = source.fetch(cast.mediaUrl, id)
             if (castId != cast.castId) return@launch
+            journal(
+                when (reply) {
+                    is PhoneFetchReply.Attached -> SubtitleLoad.fields(SOURCE, "download", SubtitleLoad.formatOfLabel(reply.label), SubtitleLoad.OK)
+                    is PhoneFetchReply.Failed -> SubtitleLoad.fields(SOURCE, "download", "unknown", SubtitleLoad.FAIL, reply.reason.name)
+                },
+            )
             when (reply) {
                 is PhoneFetchReply.Attached -> mutableState.value =
                     mutableState.value.copy(phase = OnlineSubtitlePhase.Attached(reply.label))
@@ -204,6 +213,19 @@ class OnlineSubtitleSearch(
         searchJob = scope.launch {
             val reply = source.search(cast.mediaUrl, language)
             if (castId != cast.castId || mutableState.value.language != language) return@launch
+            journal(
+                when (reply) {
+                    is PhoneSearchReply.Ok -> SubtitleLoad.fields(
+                        SOURCE,
+                        "search",
+                        "unknown",
+                        if (reply.results.isEmpty()) SubtitleLoad.NONE else SubtitleLoad.OK,
+                        SubtitleLoad.NONE,
+                        "results" to reply.results.size,
+                    )
+                    is PhoneSearchReply.Failed -> SubtitleLoad.fields(SOURCE, "search", "unknown", SubtitleLoad.FAIL, reply.reason.name)
+                },
+            )
             when (reply) {
                 is PhoneSearchReply.Ok -> {
                     cache[key(language)] = reply
@@ -240,4 +262,8 @@ class OnlineSubtitleSearch(
             ?: "en"
 
     private fun key(language: String) = language.lowercase(Locale.ROOT)
+
+    private companion object {
+        const val SOURCE = SubtitleLoad.OPENSUBTITLES
+    }
 }
