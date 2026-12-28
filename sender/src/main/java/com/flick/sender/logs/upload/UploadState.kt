@@ -50,7 +50,7 @@ internal enum class UploadResult(val token: String) {
 internal data class UploadState(
     val lastBatchMs: Long = 0L,
     val lastBatch: String? = null,
-    /** The last run that left the outbox empty. */
+    /** The last run that ended `ok` with the outbox empty; a capped or partial run does not count. */
     val lastSuccessMs: Long = 0L,
     /** The last time a file was delivered. */
     val lastUploadMs: Long = 0L,

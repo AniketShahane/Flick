@@ -4,6 +4,8 @@ import com.flick.sender.logs.LogBundle
 import com.flick.sender.logs.LogMasker
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
@@ -36,6 +38,11 @@ class LogUploadControllerTest {
     @Volatile private var saveDelayMs = 0L
     @Volatile private var clearDelayMs = 0L
     @Volatile private var repoReadDelayMs = 0L
+    @Volatile private var roaming = false
+    /** When set, collecting waits here, not cancellable, as the phone's own sections do. */
+    @Volatile private var buildGate: CompletableDeferred<Unit>? = null
+    @Volatile private var building = false
+    private val journal: MutableList<Map<String, Any?>> = Collections.synchronizedList(ArrayList())
 
     private val vault = object : TokenVault {
         @Volatile var token: String? = null
@@ -86,12 +93,22 @@ class LogUploadControllerTest {
     private val host = object : UploadHost {
         override suspend fun busy() = busy
         override fun metered() = false
-        override suspend fun collect() = UploadCollection(
+        override fun roaming() = roaming
+        override suspend fun collect(): UploadCollection {
+            buildGate?.let { gate ->
+                building = true
+                withContext(NonCancellable) { gate.await() }
+            }
+            return collection()
+        }
+        private fun collection() = UploadCollection(
             LogBundle.Phone("1", 1, "16", "M", "X"), "+00:00", emptyList(),
             listOf(BatchDevice("phone", "phone", listOf(BatchSection("journal", sequenceOf("2026-12-28T18:00:00.000Z a"))))),
             LogMasker(emptyMap()),
         )
-        override fun journal(fields: Array<Pair<String, Any?>>) = Unit
+        override fun journal(fields: Array<Pair<String, Any?>>) {
+            journal += fields.toMap()
+        }
         override fun log(message: String) = Unit
     }
 
@@ -120,7 +137,9 @@ class LogUploadControllerTest {
         }
     }
 
-    private fun puts() = requests.count { it.method == "PUT" }
+    private fun sent(): List<HttpRequest> = synchronized(requests) { requests.toList() }
+
+    private fun puts() = sent().count { it.method == "PUT" }
 
     @Test
     fun savingAPrivateRepositoryStoresTheTokenSchedulesAndUploadsAtOnce() {
@@ -231,7 +250,7 @@ class LogUploadControllerTest {
         onMain { controller.save("someone/logs", token) }
         // The run gives way; the stored token's own forced run follows.
         waitFor("a run with the new token") {
-            requests.any { it.method == "PUT" && it.headers.contains("Authorization" to "Bearer $token") }
+            sent().any { it.method == "PUT" && it.headers.contains("Authorization" to "Bearer $token") }
         }.also { putGate?.complete(Unit) }
         putGate = null
         waitFor("on") { controller.state.value.phase == LogUploadPhase.ON && !controller.state.value.running }
@@ -257,7 +276,7 @@ class LogUploadControllerTest {
         saveDelayMs = 300L
         onMain { controller.startSetup() }
         onMain { controller.save("someone/logs", token) }
-        waitFor("store under way") { requests.any { it.method == "GET" } }
+        waitFor("store under way") { sent().any { it.method == "GET" } }
         Thread.sleep(100)
         onMain { controller.cancelSetup() }
         waitFor("stored") { vault.token != null }
@@ -277,7 +296,8 @@ class LogUploadControllerTest {
         waitFor("needs setup") { controller.state.value.phase == LogUploadPhase.NEEDS_SETUP && controller.state.value.canRetry }
         val before = puts()
         onMain { controller.tryAgain() }
-        waitFor("sent again") { puts() == before + 1 }
+        // The waiting batch and a fresh one.
+        waitFor("sent again") { puts() == before + 2 }
         waitFor("on") { controller.state.value.phase == LogUploadPhase.ON }
     }
 
@@ -314,8 +334,95 @@ class LogUploadControllerTest {
         assertEquals(0, uploader.outbox.files().size)
     }
 
+    @Test
+    fun aCastCuttingTheOpportunisticRunEndsItOnTheSheetAndInTheJournal() {
+        vault.save(token, RepoName("someone", "logs"))
+        uploader.states.update { UploadState(lastSuccessMs = now - 31L * 60 * 60 * 1000) }
+        putGate = CompletableDeferred()
+        onMain { controller.onForeground() }
+        waitFor("opportunistic run blocked in its upload") { puts() == 1 && controller.state.value.running }
+        onMain { controller.onCastStarting() }
+        waitFor("run ended on the sheet") { !controller.state.value.running }
+        waitFor("busy line") { journal.any { it["result"] == "busy" } }
+        putGate = null
+        // Upload now is usable again.
+        onMain { controller.uploadNow() }
+        waitFor("next run") { puts() >= 2 }
+    }
+
+    @Test
+    fun theJobStoppedMidRunEndsItOnTheSheetAndInTheJournal() {
+        vault.save(token, RepoName("someone", "logs"))
+        putGate = CompletableDeferred()
+        var caller: kotlinx.coroutines.Job? = null
+        onMain { caller = scope.launch { controller.runScheduled() } }
+        waitFor("scheduled run blocked in its upload") { puts() == 1 && controller.state.value.running }
+        // What onStopJob does.
+        onMain {
+            caller?.cancel()
+            controller.interrupt()
+        }
+        waitFor("run ended on the sheet") { !controller.state.value.running }
+        waitFor("busy line") { journal.any { it["result"] == "busy" } }
+    }
+
+    @Test
+    fun turnOffDuringTheStoreStepLeavesNothingScheduled() {
+        saveDelayMs = 300L
+        onMain { controller.startSetup() }
+        onMain { controller.save("someone/logs", token) }
+        waitFor("store under way") { sent().any { it.method == "GET" } }
+        Thread.sleep(100)
+        val before = schedule.calls.size
+        onMain { controller.turnOff() }
+        waitFor("off") { controller.state.value.phase == LogUploadPhase.OFF && vault.token == null }
+        Thread.sleep(300)
+        val after = schedule.calls.drop(before)
+        assertTrue(after.toString(), "ensure" !in after)
+        assertEquals("cancel", schedule.calls.last())
+        assertEquals(0, puts())
+    }
+
+    @Test
+    fun tryAgainBuildsABatchAtOnce() {
+        vault.save(token, RepoName("someone", "logs"))
+        runBlocking { uploader.run(force = true) }
+        assertEquals(0, uploader.outbox.files().size)
+        uploader.states.update { it.copy(stopped = UploadStop.TOKEN_REFUSED) }
+        val before = puts()
+        onMain { controller.tryAgain() }
+        waitFor("a fresh batch sent") { puts() == before + 1 }
+    }
+
+    @Test
+    fun theOpportunisticRunSkipsARoamingNetwork() {
+        vault.save(token, RepoName("someone", "logs"))
+        uploader.states.update { UploadState(lastSuccessMs = now - 31L * 60 * 60 * 1000) }
+        roaming = true
+        onMain { controller.onForeground() }
+        Thread.sleep(300)
+        assertEquals(0, puts())
+        assertEquals(0, journal.size)
+    }
+
+    @Test
+    fun turnOffDoesNotWaitForABatchBeingBuilt() {
+        vault.save(token, RepoName("someone", "logs"))
+        buildGate = CompletableDeferred()
+        onMain { controller.uploadNow() }
+        waitFor("building") { building }
+        onMain { controller.turnOff() }
+        // The build sees the interrupt before it would write anything; nothing is sent.
+        buildGate?.complete(Unit)
+        waitFor("off") { controller.state.value.phase == LogUploadPhase.OFF && vault.token == null }
+        Thread.sleep(200)
+        assertEquals(0, puts())
+        assertEquals(0, uploader.outbox.files().size)
+        assertEquals("no batch was built and then deleted unsent", emptyList<String>(), uploader.states.read().dropped)
+    }
+
     private fun lastPutText(): String {
-        val put = requests.last { it.method == "PUT" }
+        val put = sent().last { it.method == "PUT" }
         val gz = java.util.Base64.getDecoder().decode(org.json.JSONObject(put.body!!).getString("content"))
         return java.util.zip.GZIPInputStream(java.io.ByteArrayInputStream(gz)).readBytes().toString(Charsets.UTF_8)
     }

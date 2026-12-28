@@ -1,7 +1,9 @@
 package com.flick.sender.logs.upload
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -10,6 +12,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
@@ -108,6 +111,7 @@ internal class LogUploadController(
         val repo = RepoName.parse(repoText) ?: return setupFailed(LogUploadSetupError.BAD_REPO)
         val token = TokenShape.clean(tokenText) ?: return setupFailed(LogUploadSetupError.BAD_TOKEN)
         _state.value = _state.value.copy(phase = LogUploadPhase.SAVING, setupError = null)
+        val gen = generation
         setup = scope.launch {
             val answer = withContext(Dispatchers.IO) { api.checkRepo(repo, token) }
             val error = when (val check = answer.outcome) {
@@ -133,6 +137,8 @@ internal class LogUploadController(
                         it.copy(stopped = null, tokenExpiry = answer.expiry ?: TokenExpiry.Unknown)
                     } != null
                 }
+                // Turn off came during the store: it deletes what was stored, and nothing may schedule.
+                if (gen != generation) return@withContext
                 if (!stored) {
                     setupFailed(LogUploadSetupError.STORAGE)
                     return@withContext
@@ -154,7 +160,7 @@ internal class LogUploadController(
             withContext(Dispatchers.IO) { uploader.states.update { it.copy(stopped = null) } }
             if (gen != generation) return@launch
             reload()
-            start(Ask(force = false, anyAmount = true))
+            start(Ask(force = true, anyAmount = true))
         }
     }
 
@@ -166,6 +172,8 @@ internal class LogUploadController(
         generation++
         turningOff = true
         queued = null
+        // A batch being built gives way at its next check instead of holding the sheet.
+        interrupted.set(true)
         opportunistic?.cancel()
         schedule.cancel()
         val running = run
@@ -188,6 +196,8 @@ internal class LogUploadController(
                         )
                     }
                 }
+                // Whatever ran before this point cannot have left the job scheduled.
+                schedule.cancel()
                 log("turned off")
             } finally {
                 turningOff = false
@@ -228,6 +238,8 @@ internal class LogUploadController(
             if (clock() - state.lastSuccessMs <= OPPORTUNISTIC_AFTER_MS) return@launch
             delay(delayMs)
             if (run?.isActive == true) return@launch
+            // The daily job never runs roaming; neither does this.
+            if (withContext(Dispatchers.IO) { uploader.roaming() }) return@launch
             opportunisticSpent = true
             // A metered network gets the same 1 MiB a run as the daily job.
             runNow(Ask(force = false, anyAmount = false), gen)
@@ -244,7 +256,10 @@ internal class LogUploadController(
         scope.launch { runNow(ask, gen) }
     }
 
-    /** Null when another run was already going, Turn off came first, or this one was cancelled. */
+    /**
+     * Null when another run was already going, Turn off came first, or this one was cancelled.
+     * The run's own `finally` ends it on the sheet, whatever happens to the caller.
+     */
     private suspend fun runNow(ask: Ask, gen: Int): UploadRun? {
         if (gen != generation || turningOff) return null
         if (run?.isActive == true) {
@@ -252,30 +267,41 @@ internal class LogUploadController(
             return null
         }
         interrupted.set(false)
-        var outcome: UploadRun? = null
-        val job = scope.launch {
+        val done = CompletableDeferred<UploadRun?>()
+        // Undispatched: a cancel can never land before the try below, so the finally always runs.
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            val job = coroutineContext.job
+            run = job
             _state.value = _state.value.copy(running = true)
+            var outcome: UploadRun? = null
+            var cut = false
             try {
                 outcome = uploader.run(ask.force, ask.anyAmount) { interrupted.get() }
             } catch (e: CancellationException) {
+                cut = true
                 throw e
             } catch (e: Exception) {
                 log("run failed ${e.javaClass.simpleName}")
+            } finally {
+                withContext(NonCancellable) {
+                    if (run === job) run = null
+                    if (gen == generation) ended(outcome, cut)
+                    done.complete(outcome)
+                }
             }
         }
-        run = job
-        job.join()
-        if (run === job) run = null
-        if (gen != generation) return outcome
+        return done.await()
+    }
+
+    private suspend fun ended(outcome: UploadRun?, cut: Boolean) {
         // A cast that cut the run short still gets its journal line.
-        if (outcome == null && job.isCancelled) scope.launch { runCatching { uploader.recordBusy() } }
+        if (outcome == null && cut) runCatching { uploader.recordBusy() }
         _state.value = _state.value.copy(running = false)
         reload()
         queued?.let { next ->
             queued = null
             if (!interrupted.get()) start(next)
         }
-        return outcome
     }
 
     private fun setupFailed(error: LogUploadSetupError) {

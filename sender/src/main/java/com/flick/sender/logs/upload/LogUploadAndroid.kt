@@ -67,6 +67,13 @@ internal object LogUploads {
         manager?.getNetworkCapabilities(manager.activeNetwork)
             ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) != true
     }.getOrDefault(true)
+
+    /** Unknown counts as roaming. */
+    fun roaming(context: Context): Boolean = runCatching {
+        val manager = context.getSystemService(ConnectivityManager::class.java)
+        manager?.getNetworkCapabilities(manager.activeNetwork)
+            ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_ROAMING) != true
+    }.getOrDefault(true)
 }
 
 /** A run's sources on the phone: its own report sections and each paired TV's copy, live where it can be. */
@@ -114,6 +121,8 @@ internal class AndroidUploadHost(
     }
 
     override fun metered(): Boolean = LogUploads.metered(context)
+
+    override fun roaming(): Boolean = LogUploads.roaming(context)
 
     override fun journal(fields: Array<Pair<String, Any?>>) = IncidentJournal.record("log_upload", *fields)
 

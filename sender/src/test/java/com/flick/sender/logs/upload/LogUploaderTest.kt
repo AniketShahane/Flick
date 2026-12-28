@@ -52,7 +52,8 @@ class LogUploaderTest {
         var duringCollect: () -> Unit = {}
 
         override suspend fun busy() = busy
-        override fun metered() = metered
+        var meteredWhen: (() -> Boolean)? = null
+        override fun metered() = meteredWhen?.invoke() ?: metered
         override suspend fun collect(): UploadCollection {
             collected++
             duringCollect()
@@ -302,6 +303,37 @@ class LogUploaderTest {
         for (k in 1..3) java.io.File(dir, "20261230T000000Z-p${k}of3.txt.gz").writeBytes(ByteArray(600 * 1024))
         assertEquals(UploadResult.OK, run().result)
         assertEquals(false, host.journal.last()["metered"])
+    }
+
+    @Test
+    fun aRunThatMovesFromWiFiToCellularKeepsTheCapFromThere() {
+        assertEquals(UploadResult.OK, run().result)
+        val dir = java.io.File(temp.root, LogUploader.OUTBOX_DIR)
+        for (k in 1..4) java.io.File(dir, "20261229T000000Z-p${k}of4.txt.gz").writeBytes(ByteArray(600 * 1024))
+        puts.clear()
+        // Wi-Fi for the first part, cellular after it.
+        host.meteredWhen = { puts.isNotEmpty() }
+        val moved = run()
+        assertEquals(UploadResult.PARTIAL, moved.result)
+        assertEquals("one part on Wi-Fi, one within the 1 MiB on cellular", 2, moved.delivered)
+        assertEquals(true, host.journal.last()["metered"])
+    }
+
+    @Test
+    fun onlyARunThatEmptiedTheOutboxCountsAsSuccess() {
+        assertEquals(UploadResult.OK, run().result)
+        val first = uploader.states.read().lastSuccessMs
+        assertEquals(now, first)
+        host.metered = true
+        val dir = java.io.File(temp.root, LogUploader.OUTBOX_DIR)
+        for (k in 1..3) java.io.File(dir, "20261229T000000Z-p${k}of3.txt.gz").writeBytes(ByteArray(600 * 1024))
+        now += hour
+        assertEquals(UploadResult.PARTIAL, run().result)
+        assertEquals("a capped run holds off nothing", first, uploader.states.read().lastSuccessMs)
+        now += hour
+        host.metered = false
+        assertEquals(UploadResult.OK, run().result)
+        assertEquals(now, uploader.states.read().lastSuccessMs)
     }
 
     @Test

@@ -26,8 +26,11 @@ internal interface UploadHost {
     /** The phone's sections and each paired TV's, fetched live first where the TV is reachable and not busy. */
     suspend fun collect(): UploadCollection
 
-    /** The active network is metered; a VPN can make it so. */
+    /** The active network is metered; a VPN can make it so. Asked again before each file. */
     fun metered(): Boolean
+
+    /** The active network is roaming. */
+    fun roaming(): Boolean = false
 
     /** The run's `log_upload` journal line. */
     fun journal(fields: Array<Pair<String, Any?>>)
@@ -56,7 +59,7 @@ internal class LogUploader(
     val states = UploadStateStore(dir)
     val outbox = Outbox(File(dir, OUTBOX_DIR), states)
 
-    private class Progress(val metered: Boolean) {
+    private class Progress(@Volatile var metered: Boolean) {
         @Volatile var delivered = 0
         @Volatile var batchKb = 0L
     }
@@ -70,9 +73,10 @@ internal class LogUploader(
     suspend fun run(force: Boolean, anyAmount: Boolean = force, interrupted: () -> Boolean = { false }): UploadRun =
         withContext(Dispatchers.IO) {
             val startedAt = clock()
-            val repo = vault.repo() ?: return@withContext UploadRun(UploadResult.NEEDS_SETUP, 0, 0, 0)
+            // First, so a run cut short at once never journals the last run's counts.
             val run = Progress(metered = runCatching { host.metered() }.getOrDefault(true))
             progress = run
+            val repo = vault.repo() ?: return@withContext UploadRun(UploadResult.NEEDS_SETUP, 0, 0, 0)
             if (host.busy()) return@withContext finish(UploadResult.BUSY)
             val token = vault.token()
             val before = states.read()
@@ -89,8 +93,11 @@ internal class LogUploader(
             if (outbox.files().isEmpty()) return@withContext finish(UploadResult.OK)
             if (host.busy()) return@withContext finish(UploadResult.BUSY)
             checkRepo(repo, token)?.let { return@withContext finish(it) }
-            drain(repo, token, startedAt, if (anyAmount || !run.metered) Long.MAX_VALUE else METERED_BYTES_PER_RUN)
+            drain(repo, token, startedAt, anyAmount)
         }
+
+    /** Unknown counts as roaming. */
+    fun roaming(): Boolean = runCatching { host.roaming() }.getOrDefault(true)
 
     /** The journal line of a run a cast cancelled, with whatever it had delivered. */
     suspend fun recordBusy() {
@@ -177,14 +184,20 @@ internal class LogUploader(
         return reason.result
     }
 
-    private suspend fun drain(repo: RepoName, token: String, startedAt: Long, byteCap: Long): UploadRun {
+    /** [anyAmount] lifts the metered cap, which counts only what went over a metered network. */
+    private suspend fun drain(repo: RepoName, token: String, startedAt: Long, anyAmount: Boolean): UploadRun {
         val deadline = startedAt + runBudgetMs
         var result = UploadResult.OK
         var rejected = false
-        var sentBytes = 0L
+        var meteredBytes = 0L
         for ((index, file) in outbox.files().withIndex()) {
             val size = file.file.length()
-            if (index >= MAX_FILES_PER_RUN || clock() >= deadline || (sentBytes > 0L && sentBytes + size > byteCap) || size > byteCap) {
+            // The network can change mid-run, Wi-Fi to cellular.
+            val metered = runCatching { host.metered() }.getOrDefault(true)
+            if (metered) progress.metered = true
+            val overCap = metered && !anyAmount && (meteredBytes + size > METERED_BYTES_PER_RUN) &&
+                (meteredBytes > 0L || size > METERED_BYTES_PER_RUN)
+            if (index >= MAX_FILES_PER_RUN || clock() >= deadline || overCap) {
                 result = UploadResult.PARTIAL
                 break
             }
@@ -206,7 +219,7 @@ internal class LogUploader(
                 break
             }
             host.log("put part=${file.part}/${file.parts} status=${answer.status} outcome=${answer.outcome.name.lowercase()}")
-            sentBytes += content.size
+            if (metered) meteredBytes += content.size
             when (answer.outcome) {
                 PutOutcome.DELIVERED, PutOutcome.ALREADY_THERE -> delivered(file, answer.expiry)
                 PutOutcome.TOKEN_REFUSED, PutOutcome.REPO_NOT_FOUND -> {
@@ -278,7 +291,7 @@ internal class LogUploader(
         val left = outbox.files()
         val names = left.mapTo(HashSet()) { it.name }
         val now = clock()
-        val success = result == UploadResult.OK || result == UploadResult.PARTIAL
+        val success = result == UploadResult.OK && left.isEmpty()
         val state = states.update {
             it.copy(
                 lastResult = result,
