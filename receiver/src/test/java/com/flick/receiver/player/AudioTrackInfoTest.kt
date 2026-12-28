@@ -273,3 +273,18 @@ class AudioTrackInfoTest {
         )
     }
 }
+
+class AudioTrackJournalTest {
+    @org.junit.Test fun codecTokensAndChannels() {
+        org.junit.Assert.assertEquals("eac3_joc", AudioTrackJournal.codec("audio/eac3-joc"))
+        org.junit.Assert.assertEquals("mp4a_latm", AudioTrackJournal.codec("audio/mp4a-latm"))
+        org.junit.Assert.assertEquals("unknown", AudioTrackJournal.codec(null))
+        val track = AudioTrackInfo(0, 0, 0, "en", "Main", "audio/ac3", 6, true, true)
+        val fields = AudioTrackJournal.fields("apply", "remote", track).toMap()
+        org.junit.Assert.assertEquals("ac3", fields["codec"])
+        org.junit.Assert.assertEquals(6, fields["channels"])
+        org.junit.Assert.assertFalse(AudioTrackJournal.fields("no_player", "phone", null).toMap().containsKey("channels"))
+        val line = com.flick.receiver.util.JournalLine.format(0L, "audio_track", AudioTrackJournal.fields("unknown_index", "phone", null))
+        org.junit.Assert.assertFalse(line, line.contains(com.flick.receiver.util.JournalLine.INVALID))
+    }
+}

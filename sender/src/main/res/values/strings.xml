@@ -1361,4 +1361,58 @@
          link into a TV's store that could be verified from here. -->
     <string name="connect_tv_app_title">Your TV needs Flick too</string>
     <string name="connect_tv_app_body">Install it from your TV\'s Play Store and open it. Your TV then appears above.</string>
+
+    <!-- Daily upload on the Diagnostics sheet (docs/design/log-upload.md §4). -->
+    <string name="diagnostics_upload_title">Daily upload</string>
+    <string name="diagnostics_upload_off">Send these logs once a day to a private GitHub repository, so problems are found without you sharing them.</string>
+    <string name="diagnostics_upload_set_up">Set up</string>
+    <string name="diagnostics_upload_repo_label">Repository</string>
+    <string name="diagnostics_upload_repo_hint">owner/name</string>
+    <string name="diagnostics_upload_token_label">Token</string>
+    <string name="diagnostics_upload_save">Save</string>
+    <string name="diagnostics_upload_checking">Checking…</string>
+    <string name="diagnostics_upload_cancel">Cancel</string>
+    <string name="diagnostics_upload_error_public">That repository is public. Logs only go to a private one.</string>
+    <string name="diagnostics_upload_error_token">GitHub refused this token.</string>
+    <string name="diagnostics_upload_error_not_visible">This token can\'t see that repository.</string>
+    <string name="diagnostics_upload_error_network">Couldn\'t reach GitHub.</string>
+    <string name="diagnostics_upload_error_repo">Enter the repository as owner/name.</string>
+    <string name="diagnostics_upload_error_token_shape">Paste the whole token.</string>
+    <string name="diagnostics_upload_error_other">GitHub didn\'t accept this. Try again later.</string>
+    <string name="diagnostics_upload_error_storage">Couldn\'t save the token on this phone.</string>
+    <string name="diagnostics_upload_on">Uploading daily to %1$s</string>
+    <string name="diagnostics_upload_needs_setup">Daily upload to %1$s has stopped. Set it up again to carry on.</string>
+    <string name="diagnostics_upload_never">Not uploaded yet</string>
+    <string name="diagnostics_upload_last_now">Last upload just now</string>
+    <plurals name="diagnostics_upload_last_minutes">
+        <item quantity="one">Last upload %1$d min ago</item>
+        <item quantity="other">Last upload %1$d min ago</item>
+    </plurals>
+    <plurals name="diagnostics_upload_last_hours">
+        <item quantity="one">Last upload %1$d h ago</item>
+        <item quantity="other">Last upload %1$d h ago</item>
+    </plurals>
+    <plurals name="diagnostics_upload_last_days">
+        <item quantity="one">Last upload %1$d day ago</item>
+        <item quantity="other">Last upload %1$d days ago</item>
+    </plurals>
+    <string name="diagnostics_upload_failed_token">Last upload failed: GitHub refused the token.</string>
+    <string name="diagnostics_upload_failed_repo">Last upload failed: the repository wasn\'t found.</string>
+    <string name="diagnostics_upload_failed_rate">Last upload paused: GitHub asked Flick to slow down.</string>
+    <string name="diagnostics_upload_failed_network">Last upload failed: couldn\'t reach GitHub.</string>
+    <string name="diagnostics_upload_failed_server">Last upload failed: GitHub had a problem.</string>
+    <string name="diagnostics_upload_failed_rejected">Last upload failed: GitHub didn\'t accept a file.</string>
+    <string name="diagnostics_upload_failed_busy">Last upload waited for a cast or an update to finish.</string>
+    <string name="diagnostics_upload_failed_storage">Last upload failed: this phone couldn\'t store the logs.</string>
+    <plurals name="diagnostics_upload_token_expires">
+        <item quantity="one">Token expires in %1$d day</item>
+        <item quantity="other">Token expires in %1$d days</item>
+    </plurals>
+    <string name="diagnostics_upload_now">Upload now</string>
+    <string name="diagnostics_upload_uploading">Uploading…</string>
+    <string name="diagnostics_upload_turn_off">Turn off</string>
+    <string name="diagnostics_upload_try_again">Try again</string>
+    <string name="diagnostics_upload_failed_public">Uploads stopped: that repository is now public. Logs only go to a private one.</string>
+    <string name="diagnostics_upload_failed_permission">Uploads stopped: this token can\'t write to that repository.</string>
+    <string name="diagnostics_upload_failed_moved">Uploads stopped: that repository was renamed or moved.</string>
 </resources>

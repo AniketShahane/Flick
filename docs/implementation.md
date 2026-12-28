@@ -2472,7 +2472,7 @@ The shared core `area` vocabulary is `bind`, `lan`, `nsd`, `ws`, `auth`, `pair`,
 - `[summon] row pressed from=<row>`, `[summon] settings unavailable`.
 - `[nsd] readvertise trigger=on_stop|background_change port=… state=ready|sleeping` — the advertisement while stopped; `[nsd] sleeping trigger=on_stop` is still written when `ON_STOP` advertises `sleeping`.
 
-`v`/`d` are gated on `BuildConfig.DEBUG` (both modules set `buildFeatures { buildConfig = true }`; AGP 8 defaults it to false and generates no class at all). `i`/`w`/`e` always emit. Every level appends to a 200-entry in-memory ring buffer exposed as a `StateFlow`. Since logs v1, `i`/`w`/`e` (and `v`/`d` in debug builds) are also written to `noBackupFilesDir/flick-log/` (`current.log` rotated to `previous.log` past 512 KiB) by one daemon writer, never on the caller's thread; see [Sharing logs from the phone](#sharing-logs-from-the-phone). Helpers: `fp(value)` returns an 8-hex SHA-256 prefix; `endpoint(url)` returns `scheme://host:port` only, because the path is the media token.
+`v`/`d` are gated on `BuildConfig.DEBUG` (both modules set `buildFeatures { buildConfig = true }`; AGP 8 defaults it to false and generates no class at all). `i`/`w`/`e` always emit. Every level appends to a 200-entry in-memory ring buffer exposed as a `StateFlow`. Since logs v1, `i`/`w`/`e` (and `v`/`d` in debug builds) are also written to `noBackupFilesDir/flick-log/` (1 MiB segments kept up to 9 days, at most 24 MiB on the phone and 12 MiB on the TV) by one daemon writer, never on the caller's thread; see [Sharing logs from the phone](#sharing-logs-from-the-phone). Helpers: `fp(value)` returns an 8-hex SHA-256 prefix; `endpoint(url)` returns `scheme://host:port` only, because the path is the media token.
 
 **Redaction contract.** Safe at any level: bound host/port, peer IP, NSD name/model/state/version, `tvId`, `keyId`, device labels, enum and sealed-class simple names, wire result codes, HTTP status, counts/lengths/attempts/generations, latencies, decoder name, resolution, HDR type, selected subtitle MIME/cue shape, Wi-Fi band/RSSI. Never, at any level: the four-digit pairing code, the pairing `key`, the HMAC `proof`, the media session token, any full `/v/{token}` URL, the raw deep-link URI, subtitle cue text/bitmap payload, SSID/BSSID.
 
@@ -2539,11 +2539,15 @@ silent resumes (`open_resume`, `prompt_resume`), the connect prompt (`prompt`,
 the doorbell listener (`doorbell_listener`, `doorbell_refused`, `doorbell_drop`), library dials
 (`library_dial`) and a knock resume's dials (`knock_resume_dial`); and, on the TV, each knock
 round and what it decided (`knock_round`, `knock_skip`, `knock_search`, `knock_repair`,
-`knock_control_link`, `knock_grace_over`, `knock_face`, `library_verify`). Never one line per tick.
+`knock_control_link`, `knock_grace_over`, `knock_face`, `library_verify`); and, since logs v2
+(`docs/design/log-upload.md` §3), in both apps: `app_start`, `ui_error` (every error the person
+is shown, by string resource entry name, written by one helper per app so a new message cannot
+skip it), one `cast_summary` per cast, `subtitle_load`, `update_result`, `library_sync`, the
+TV's `audio_track` and the phone's `log_upload`. Never one line per tick.
 
 Lines are `<UTC ISO-8601 millis> <event> k=v …`, built by a pure formatter (`JournalLine` / `IncidentLine`) whose value shapes are the redaction contract: a Boolean, an Int, a Long, an enum name, or a token of letters, digits and underscores that starts with a letter; anything else is written as `invalid`. An address, a URL and a MAC cannot be represented. A session token or a network name sometimes can, so for those the protection is the call sites, which pass counters, booleans, enums and exception class names and nothing else — no SSID, BSSID, host, device name or file name, at any call site. Where a cast id appears it is the existing eight-hex fingerprint, never the id.
 
-The file is `incident-journal.log` under `noBackupFilesDir` (never backed up or transferred), appended on one daemon thread, cut back to the newest 600 lines when it passes 800; recording never blocks and never throws. Each line also goes to logcat, and the newest 100 stored lines are replayed there at process start. From a release build, which has no `run-as`:
+The file is `incident-journal.log` under `noBackupFilesDir` (never backed up or transferred), appended on one daemon thread, cut back to the newest 4,000 lines when it reaches 5,000; recording never blocks and never throws. Each line also goes to logcat, and the newest 100 stored lines are replayed there at process start. From a release build, which has no `run-as`:
 
 ```sh
 adb logcat -d -s FlickJournal                                              # live lines plus the replay
@@ -2581,6 +2585,21 @@ are already in the journal and the detailed log).
   URLs keep only scheme and host, IPv4 keeps its last two numbers, IPv6/MAC/email are replaced
   and storage paths are masked to the end of the line. The log contracts above remain the
   first layer. A bundle is private: it never goes into this repository, an issue or a PR.
+
+## Daily log upload and the weekly check
+
+`docs/design/log-upload.md` is the contract; `docs/health-check.md` describes the weekly check.
+Off until the person sets it up in **Settings › Diagnostics › Daily upload** with a private
+GitHub repository and a fine-grained token (Contents: read and write on that repository only).
+The token is kept only on the phone, AES-GCM under a non-exportable Keystore key, and never
+enters a build, a log line or a batch (`LogMasker` masks GitHub token shapes first). Once a
+day, on an unmetered network and never while a cast, TV update, TV setup or self-update is
+busy, the phone builds one masked batch of every phone and TV line it has not sent yet (per
+device and section cursors), gzips it into parts of at most 700 KiB in a local outbox, and
+`PUT`s them through the Contents API as `logs/<yyyy>/<MM>/<dd>/<batch>-p<k>of<n>.txt.gz`. The
+TV's lines are the phone's copies of its report, refreshed after each authentication, 60 s
+after each cast and right before a batch; the TV itself uploads nothing. Not in Play builds
+(`BuildConfig.LOG_UPLOAD`).
 
 ## Release and rollback
 

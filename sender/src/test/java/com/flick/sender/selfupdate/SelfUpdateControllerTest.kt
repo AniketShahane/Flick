@@ -12,6 +12,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.flick.sender.util.UpdateResults
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SelfUpdateControllerTest {
@@ -901,6 +902,77 @@ class SelfUpdateControllerTest {
         assertFalse(r.state.autoInstall)
         r.controller.setAutoInstall(true)
         assertTrue(r.store.autoInstall)
+    }
+
+    // --- update_result -----------------------------------------------------------------
+
+    private suspend fun TestScope.results(block: suspend TestScope.() -> Unit): List<Map<String, Any?>> {
+        val lines = mutableListOf<Map<String, Any?>>()
+        val original = UpdateResults.sink
+        UpdateResults.sink = { event, fields ->
+            assertEquals(UpdateResults.EVENT, event)
+            lines += fields.toMap()
+        }
+        try {
+            block()
+        } finally {
+            UpdateResults.sink = original
+        }
+        return lines
+    }
+
+    @Test fun eachFinishedOrFailedStepRecordsOneResult() = runTest {
+        val lines = results {
+            val r = rig()
+            r.backend.fetch = ManifestFetch.Unreachable
+            r.controller.checkNow()
+            runCurrent()
+            r.backend.fetch = ManifestFetch.Found(manifest(1250))
+            r.backend.downloadResult = SelfUpdateProblem.HASH
+            r.controller.checkNow()
+            runCurrent()
+        }
+        assertEquals(
+            listOf(
+                mapOf("kind" to "phone_self", "step" to "check", "result" to "fail", "from_code" to 1244L, "to_code" to -1L, "cause" to "network"),
+                mapOf("kind" to "phone_self", "step" to "download", "result" to "fail", "from_code" to 1244L, "to_code" to 1250L, "cause" to "hash"),
+            ),
+            lines,
+        )
+    }
+
+    @Test fun anInstallIsCommittedThenFinishedByTheNextProcess() = runTest {
+        val lines = results {
+            val r = readyRig()
+            r.controller.runScheduled()
+            runCurrent()
+            r.controller.onInstallEvent(SelfInstallEvent.Failed(10))
+            rig(running = 1250, pending = manifest(1250))
+        }
+        assertEquals(
+            listOf("download" to "ok", "install" to "committed", "install" to "fail", "install" to "ok"),
+            lines.map { it["step"] to it["result"] },
+        )
+        assertEquals(1250L, lines.last()["to_code"])
+    }
+
+    @Test fun aRunningBuildNewerThanTheDownloadIsNotItsInstall() = runTest {
+        val lines = results { rig(running = 1260, pending = manifest(1250)) }
+        assertEquals(listOf("superseded"), lines.map { it["result"] })
+        assertEquals(1250L, lines.single()["to_code"])
+        assertEquals(1260L, lines.single()["running_code"])
+    }
+
+    @Test fun anUpToDateCheckSaysSoOnce() = runTest {
+        val lines = results {
+            val r = rig(running = 1250)
+            r.backend.fetch = ManifestFetch.Found(manifest(1250))
+            r.controller.checkNow()
+            runCurrent()
+        }
+        assertEquals(listOf("none"), lines.map { it["result"] })
+        assertEquals("up_to_date", lines.single()["cause"])
+        assertEquals("manual", lines.single()["trigger"])
     }
 
     private companion object {

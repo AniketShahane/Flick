@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import com.flick.sender.util.UpdateResults
 
 /** What the update panel shows. [carried] null means this build carries no TV build: show nothing. */
 data class TvUpdateState(
@@ -158,6 +159,9 @@ internal class TvUpdateController(
     private var cancelAsked = false
     private var publishedSent = 0L
 
+    // The TV's build when the update was offered, for the result lines that follow it.
+    private var offeredFrom = -1
+
     init {
         scope.launch {
             val build = loadCarried() ?: return@launch
@@ -227,6 +231,7 @@ internal class TvUpdateController(
         installing = true
         cancelAsked = false
         publishedSent = 0L
+        offeredFrom = tv?.versionCode ?: -1
         awaitingOffered = null
         controlDroppedSinceInstall = false
         restartTimer?.cancel()
@@ -266,6 +271,7 @@ internal class TvUpdateController(
             job = null
             cancelWatchdog = null
             phase = TvUpdatePhase.Failed(TvUpdateProblem.CANCELLED)
+            recordResult(STEP_SEND, UpdateResults.FAIL, "cancel_abandoned", carried?.manifest?.versionCode ?: -1)
             publish()
         }
     }
@@ -319,6 +325,16 @@ internal class TvUpdateController(
     }
 
     private fun onInstallOutcome(endpoint: ControlClient.AuthenticatedEndpoint, build: CarriedTvBuild, outcome: UpdateOutcome) {
+        val cause = when (outcome) {
+            UpdateOutcome.Restarting -> UpdateResults.NONE
+            UpdateOutcome.Unfinished -> "unfinished"
+            is UpdateOutcome.Refused -> "refused_" + outcome.reason.name.lowercase()
+            is UpdateOutcome.Failed -> TvUpdateProblem.of(outcome.reason).name.lowercase()
+            UpdateOutcome.Cancelled -> "cancelled"
+            UpdateOutcome.Unsupported -> "unsupported"
+            is UpdateOutcome.Broken -> TvUpdateProblem.ofBroken(outcome.reason).name.lowercase()
+            is UpdateOutcome.Status -> "lost"
+        }
         phase = when (outcome) {
             UpdateOutcome.Restarting -> {
                 awaitingOffered = build.manifest.versionCode
@@ -336,6 +352,12 @@ internal class TvUpdateController(
             is UpdateOutcome.Broken -> TvUpdatePhase.Failed(TvUpdateProblem.ofBroken(outcome.reason))
             is UpdateOutcome.Status -> TvUpdatePhase.Failed(TvUpdateProblem.LOST)
         }
+        recordResult(
+            STEP_SEND,
+            if (outcome == UpdateOutcome.Restarting) UpdateResults.OK else UpdateResults.FAIL,
+            cause,
+            build.manifest.versionCode,
+        )
         if (tv != null) tvFor = endpoint.tvId
         publish()
     }
@@ -412,7 +434,16 @@ internal class TvUpdateController(
                     outcome.tv.versionCode >= offered -> TvUpdatePhase.Done(outcome.tv)
                     else -> TvUpdatePhase.Failed(TvUpdateProblem.NOT_INSTALLED)
                 }
-                if (offered != null) log("update confirmed offered=$offered running=${outcome.tv.versionCode}")
+                if (offered != null) {
+                    log("update confirmed offered=$offered running=${outcome.tv.versionCode}")
+                    recordResult(
+                        STEP_CONFIRM,
+                        if (outcome.tv.versionCode >= offered) UpdateResults.OK else UpdateResults.FAIL,
+                        if (outcome.tv.versionCode >= offered) UpdateResults.NONE else "not_installed",
+                        offered,
+                        "running_code" to outcome.tv.versionCode,
+                    )
+                }
             }
             UpdateOutcome.Unsupported -> {
                 tooOldTvId = endpoint.tvId
@@ -424,7 +455,14 @@ internal class TvUpdateController(
         publish()
     }
 
+    private fun recordResult(step: String, result: String, cause: String, toCode: Int, vararg extra: Pair<String, Any?>) {
+        UpdateResults.record(UpdateResults.TV_PUSH, step, result, offeredFrom.toLong(), toCode.toLong(), cause, *extra)
+    }
+
     companion object {
+        const val STEP_SEND = "send"
+        const val STEP_CONFIRM = "confirm"
+
         /** §7: how long Restarting waits for control v2 to drop and return before it reads the status itself. */
         const val RESTART_CONFIRM_MS = 180_000L
 

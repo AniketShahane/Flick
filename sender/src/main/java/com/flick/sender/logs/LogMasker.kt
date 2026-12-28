@@ -1,19 +1,21 @@
 package com.flick.sender.logs
 
 /**
- * Contract §8, applied to the whole shared file in its order: names, URLs, IPv4, IPv6 / MAC /
- * email, paths, media tokens.
+ * Logs contract §8, applied to the whole shared file in its order: GitHub tokens (log-upload
+ * contract §5, first), names, URLs, IPv4, IPv6 / MAC / email, paths, media tokens.
  */
-internal class LogMasker(names: Map<String, Int>) {
+internal class LogMasker(names: Map<String, Int>, former: Collection<String> = emptyList()) {
 
-    // Longest first, so a name that contains another is replaced whole.
-    private val names: List<Pair<String, String>> = names
-        .filterKeys { it.length >= MIN_NAME }
-        .entries.sortedByDescending { it.key.length }
-        .map { it.key to "TV ${it.value}" }
+    // Longest first, so a name that contains another is replaced whole. A name no paired TV
+    // carries now has no number to give, so it reads as [FORMER].
+    private val names: List<Pair<String, String>> = (
+        names.entries.map { it.key to "TV ${it.value}" } + former.filter { it !in names }.map { it to FORMER }
+        )
+        .filter { it.first.length >= MIN_NAME }
+        .sortedByDescending { it.first.length }
 
     fun mask(text: String): String {
-        var out = text
+        var out = GITHUB_TOKEN.replace(text, "<token>")
         for ((name, label) in names) out = replaceName(out, name, label)
         out = URL.replace(out) { match ->
             match.groupValues[1] + match.groupValues[2] + "://" + authority(match.groupValues[3])
@@ -114,6 +116,9 @@ internal class LogMasker(names: Map<String, Int>) {
 
     companion object {
         const val MIN_NAME = 3
+        const val FORMER = "TV (former)"
+
+        private val GITHUB_TOKEN = Regex("""github_pat_[A-Za-z0-9_]{20,}|gh[pousr]_[A-Za-z0-9]{30,}""")
 
         private const val OCTET = "(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])"
 

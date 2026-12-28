@@ -33,17 +33,18 @@ class ReceiverLogsHost(
     override val versionCode: Long = BuildConfig.VERSION_CODE.toLong()
     override val versionName: String = BuildConfig.VERSION_NAME
 
-    override fun report(): String = DeviceReport.assemble(
-        listOf(
-            ReportSection("snapshot", Snapshot.lines(snapshot())),
-            IncidentJournal.lines(SOURCE_WAIT_MS)?.let { ReportSection("journal", it) }
-                ?: ReportSection("journal", emptyList(), unavailable = "journal not readable"),
-            DetailedLog.readAll(SOURCE_WAIT_MS)?.let { ReportSection("log", it) }
-                ?: ReportSection("log", emptyList(), unavailable = "log not readable"),
-            exits(),
-            OwnLogcat.read(),
-        ),
-    )
+    override fun report(): String {
+        val snapshot = ReportSection("snapshot", Snapshot.lines(snapshot()))
+        val journal = IncidentJournal.lines(SOURCE_WAIT_MS)?.let { ReportSection("journal", it) }
+            ?: ReportSection("journal", emptyList(), unavailable = "journal not readable")
+        val exits = exits()
+        val system = OwnLogcat.read()
+        // The log is read last, to the room the rest leave it: anything more would only be cut.
+        val room = DeviceReport.roomFor("log", listOf(snapshot, journal, exits, system))
+        val log = DetailedLog.read(SOURCE_WAIT_MS, room)?.let { ReportSection("log", it.section()) }
+            ?: ReportSection("log", emptyList(), unavailable = "log not readable")
+        return DeviceReport.assemble(listOf(snapshot, journal, log, exits, system))
+    }
 
     private fun snapshot(): List<Pair<String, String?>> {
         val pairs = ArrayList<Pair<String, String?>>()

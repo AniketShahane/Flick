@@ -33,6 +33,7 @@ import com.flick.sender.selfupdate.SelfUpdateProblem
 import com.flick.sender.selfupdate.SelfUpdateState
 import com.flick.sender.ui.theme.FlickText
 import com.flick.sender.ui.theme.LocalFlickColors
+import com.flick.sender.util.ReportUiError
 
 /**
  * Re-reads "Install unknown apps" on each resume, since the person may just have turned it on.
@@ -56,6 +57,7 @@ internal fun PhoneUpdateRow(state: SelfUpdateState, controller: SelfUpdateContro
     val context = LocalContext.current
     val phase = state.phase
     val status = phoneUpdateStatus(state)?.text()
+    ReportUiError(where = "phone_update", what = selfUpdateErrorMessage(phase), cause = (phase as? SelfUpdatePhase.Failed)?.problem)
     val actions = buildList {
         state.downloadSize?.let { size ->
             add(
@@ -193,6 +195,13 @@ internal fun selfUpdateMessage(phase: SelfUpdatePhase): Int? = when (phase) {
     SelfUpdatePhase.Installing -> R.string.self_update_installing
     SelfUpdatePhase.Confirm -> R.string.self_update_confirm
     is SelfUpdatePhase.Failed -> selfUpdateProblemMessage(phase.problem)
+}
+
+/** The message for [phase] when it is a failure the person is shown, else null. */
+@StringRes
+internal fun selfUpdateErrorMessage(phase: SelfUpdatePhase): Int? = when (phase) {
+    SelfUpdatePhase.SignedDifferently, is SelfUpdatePhase.Failed -> selfUpdateMessage(phase)
+    else -> null
 }
 
 @StringRes

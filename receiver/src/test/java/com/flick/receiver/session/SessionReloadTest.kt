@@ -7,6 +7,7 @@ import com.flick.receiver.net.ExternalSubtitle
 import com.flick.receiver.net.ProbeResult
 import com.flick.receiver.player.PlaybackFrame
 import com.flick.receiver.player.AudioTrackInfo
+import com.flick.receiver.player.CastStats
 import com.flick.receiver.player.AudioTrackPick
 import com.flick.receiver.player.SessionPlayer
 import com.flick.receiver.player.audioTrackPick
@@ -626,6 +627,14 @@ internal class RecordingPlayer : SessionPlayer {
     /** What the player reports: where the film is and what it is doing. */
     var frame = PlaybackFrame.IDLE
     override fun readPlaybackState(): PlaybackFrame = frame
+
+    /** What `castStats` answers, and how many times it was asked. */
+    var stats = CastStats.NONE
+    var statsReads = 0
+    override fun castStats(): CastStats {
+        statsReads++
+        return stats
+    }
 
     /** The one signal that ends a startup transaction on real hardware. */
     fun renderFirstFrame() {

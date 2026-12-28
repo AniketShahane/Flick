@@ -187,6 +187,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.roundToInt
+import com.flick.sender.util.ReportUiError
 
 /**
  * Everything about the grid that is a POSITION in it rather than a fact about the library.
@@ -384,6 +385,16 @@ internal fun LibraryScreen(
         )
         return
     }
+    // Out here and not in the grid's rows: a lazy row leaves composition when it scrolls away
+    // and would record the same notice again every time it came back.
+    ReportUiError(
+        where = "library",
+        what = R.string.library_partial_title.takeIf { libraryComplete == false && !loading && library.items.isNotEmpty() },
+    )
+    ReportUiError(
+        where = "library",
+        what = R.string.library_folder_missing_title.takeIf { folderScope is LibraryScope.Missing && !mediaAccess.canReselect },
+    )
 
     // Folder scope comes first. Search only narrows that already-scoped set, never the
     // whole library, and a blank query returns the same list object without allocation.
@@ -1764,6 +1775,10 @@ private fun EmptyState(
         face == LibraryEmptyFace.NOTHING_SELECTED -> R.string.empty_partial_body
         else -> R.string.empty_body
     }
+    ReportUiError(
+        where = "library",
+        what = titleRes.takeIf { blocked || face == LibraryEmptyFace.UNREADABLE },
+    )
     // Mirrors MediaLibraryActionPolicy: a granted permission already sees every video, so
     // the only honest action left is to look again — re-asking for it opens no system UI
     // at all, which is exactly the dead button the BLOCKED arm exists to replace.

@@ -89,10 +89,14 @@ import com.flick.sender.support.SupportCatalog
 import com.flick.sender.support.SupportPromptStore
 import com.flick.sender.update.AssetCarriedTvBuild
 import com.flick.sender.selfupdate.SelfUpdateController
+import com.flick.sender.selfupdate.SelfUpdatePhase
 import com.flick.sender.selfupdate.SelfUpdatePhone
 import com.flick.sender.selfupdate.SelfUpdates
 import com.flick.sender.logs.TvLogs
 import com.flick.sender.logs.TvLogsPhone
+import com.flick.sender.logs.upload.LogUploadController
+import com.flick.sender.logs.upload.LogUploadPhone
+import com.flick.sender.logs.upload.LogUploads
 import com.flick.sender.update.TvUpdateController
 import com.flick.sender.update.TvUpdateLink
 import com.flick.sender.update.TvUpdatePhone
@@ -335,9 +339,11 @@ data class LibraryView(
  * to the label that goes on the wire; [language] is a validated BCP-47 tag, or null
  * when it is genuinely unknown so the field is omitted rather than guessed.
  */
-data class SelectedSubtitle(val uri: Uri, val displayName: String, val language: String?)
+/** [format] is read from the file's own name before [displayName] is cut to fit the wire. */
+data class SelectedSubtitle(val uri: Uri, val displayName: String, val language: String?, val format: String? = null)
 sealed interface CastStartState { data object Idle : CastStartState; data class ConnectingControl(val castId: String) : CastStartState; data class StartingSource(val castId: String) : CastStartState; data class AwaitingAcceptance(val castId: String) : CastStartState; data class AwaitingFirstFrame(val castId: String) : CastStartState; data class Active(val castId: String) : CastStartState; data class Failed(val castId: String, val code: String) : CastStartState }
-internal data class CastRequest(val item: MediaItem, val startMs: Long, val startOver: Boolean = false)
+/** [tappedAtMs] is the person's tap, on the elapsed-realtime clock; 0 for a cast this phone began itself. */
+internal data class CastRequest(val item: MediaItem, val startMs: Long, val startOver: Boolean = false, val tappedAtMs: Long = 0L)
 internal data class RetryStart(val startMs: Long, val startOver: Boolean)
 
 internal object CastRetryPolicy {
@@ -584,6 +590,12 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
     private var echoWatch: Job? = null
     private val echoTrust = DirectLinkEchoTrust()
     private val finishedCast = FinishedCastTimeout()
+    // Read once: a subtitle send is recorded on the main thread.
+    private val cacheDirPath: String? by lazy { runCatching { appContext.cacheDir.path }.getOrNull() }
+    private val castSummary = CastSummaryRecorder(
+        clockMs = SystemClock::elapsedRealtime,
+        servedBytes = TransferTelemetry::processBytes,
+    )
 
     // The running echo watch's cadence, for the ping watch to weigh its proof against.
     private var echoCadence: EchoCadenceState? = null
@@ -1333,6 +1345,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         // between. The socket is gone, so no remote stop is sent.
         if (castProbeRunning()) {
             FlickLog.w("cast", "control lost castIdFp=${FlickLog.fp(castId)} superseded=true")
+            castSummary.outcome(castId, CastSummaryRecorder.SUPERSEDED)
             castJob?.cancel()
             cleanup(castId, stopRemoteIfLoaded = false)
             return
@@ -1366,6 +1379,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         )
         FlickLog.w("cast", "control lost castIdFp=${FlickLog.fp(castId)} serving=$serving attempt=$attempt recovering=$recovers")
         IncidentJournal.record("control_lost", "serving" to serving, "attempt" to attempt, "recovering" to recovers, "reattach" to false)
+        castSummary.onControlLost(castId)
         // A startup whose socket dropped under it is the other half of a stalled TV: one
         // that missed its own adoption budget answers the load by closing this socket. It
         // gets the one quiet re-dial before any face, from where it started.
@@ -1389,7 +1403,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
                 }
                 ?.let { pending ->
                     val start = resumedStartFor(pending, active = reachedActive)
-                    pending.copy(startMs = start.startMs, startOver = start.startOver)
+                    pending.copy(startMs = start.startMs, startOver = start.startOver, tappedAtMs = 0L)
                 }
             // Retryable now, whatever the reason. A link that dropped says nothing about
             // the file, and the error face has to be able to offer the film back — which
@@ -1403,6 +1417,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         }
         controlRecoveries = attempt
         lastControlRecoveryAtMs = nowMs
+        castSummary.outcome(castId, CastSummaryRecorder.RECOVERED)
         val resumed = resumedStartFor(request, active = true)
         // The face before the dial: this cast is being re-established rather than failing,
         // and the connecting screen is the only one that says so.
@@ -1413,7 +1428,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         // a foreground server and a media notification alive behind an error face. No
         // remote stop is sent: the socket that would carry it is the one that just went.
         cleanup(castId, clearStart = false, stopRemoteIfLoaded = false)
-        flickToTv(request.copy(startMs = resumed.startMs, startOver = resumed.startOver))
+        flickToTv(request.copy(startMs = resumed.startMs, startOver = resumed.startOver, tappedAtMs = 0L))
     }
 
     /** The server state while it is serving [castId] with a URL the TV can hold, or null. */
@@ -1463,6 +1478,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
                 "address=${address.name.lowercase()} atMs=$nowMs",
         )
         IncidentJournal.record("control_lost", "serving" to servingAtLoss, "attempt" to attempt, "reattach" to true, "address" to address)
+        castSummary.onControlLost(castId)
         publishTransport()
         reattachJob = scope.launch {
             runReattach(castId, servingAtLoss, nowMs)
@@ -1675,6 +1691,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
             "restarted" to restarted,
             "since_loss_ms" to SystemClock.elapsedRealtime() - lastReattachAtMs,
         )
+        castSummary.onReconnected(castId, SystemClock.elapsedRealtime() - lastReattachAtMs)
         val rotation = session.state.value.rotation
         if (restarted) session.onRestartedByReload()
         // The reattach load already spent the socket's inherited cast, so this repeat
@@ -1740,6 +1757,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         val castId = reattachCastId ?: return
         endReattach()
         FlickLog.w("cast", "reattach abandoned castIdFp=${FlickLog.fp(castId)} reason=dial")
+        castSummary.outcome(castId, CastSummaryRecorder.ABANDONED)
         if (currentCastId == castId) {
             castJob?.cancel()
             cleanup(castId, stopRemoteIfLoaded = false)
@@ -2038,6 +2056,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
     fun onForeground() {
         foreground = true
         selfUpdate?.onForeground()
+        logUpload?.onForeground()
         tvLibrary.onAppForeground()
         reconcileDiscovery()
         checkHeldLine()
@@ -2376,7 +2395,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
             // copy was being proven — a stale recall must never land on either.
             if (currentCastId != null || subtitleOwner?.uri != item.uri) return@launch
             if (_selectedSubtitle.value != null) return@launch
-            _selectedSubtitle.value = SelectedSubtitle(uri, record.displayName, record.language)
+            _selectedSubtitle.value = SelectedSubtitle(uri, record.displayName, record.language, SubtitleLoads.formatOf(record.extension))
             FlickLog.i("cast", "subtitle recalled lang=${record.language ?: "unknown"}")
         }
     }
@@ -2408,7 +2427,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         // shows — including one the viewer picked themselves in the meantime.
         if (!castGate.isCurrent(castId, generation) || currentCastId != castId) return null
         if (_selectedSubtitle.value != null) return null
-        val selection = SelectedSubtitle(uri, record.displayName, record.language)
+        val selection = SelectedSubtitle(uri, record.displayName, record.language, SubtitleLoads.formatOf(record.extension))
         // Published as well as served: this is what the sheet names and what clearSubtitle
         // takes back off, so a recall the viewer cannot see is one they cannot refuse.
         _selectedSubtitle.value = selection
@@ -2430,6 +2449,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
             ControlProtocolV2.normalizedLabel(displayName, ControlProtocolV2.SUBTITLE_LABEL_MAX)
                 ?: appContext.getString(R.string.subtitle_label_generic),
             ControlProtocolV2.languageTag(language),
+            SubtitleLoads.formatOf(displayName),
         )
         // The sheet names the casting item as what it is matching against, so that is
         // the title this pick belongs to; openDetail cannot bind it while a cast owns
@@ -2539,9 +2559,14 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
             // would only reset the clock on screen. The reattach re-sends it once it lands.
             if (reattachCastId == castId) {
                 subtitleOwedCastId = castId
+                recordSubtitleSend(selection, subUrl, served?.url != null, owed = true)
                 return@launch
             }
-            if (control.connection.value != ConnectionStatus.CONNECTED) return@launch
+            if (control.connection.value != ConnectionStatus.CONNECTED) {
+                recordSubtitleSend(selection, subUrl, served?.url != null, notConnected = true)
+                return@launch
+            }
+            recordSubtitleSend(selection, subUrl, served?.url != null)
             reloadArmedSubtitle(castId)
         }
     }
@@ -2561,6 +2586,31 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
             .let { if (item.durationMs > 0L) it.coerceAtMost(item.durationMs) else it }
         linkMonitor.onReload()
         if (session.loadMedia(castId, videoUrl, title, item.durationMs, resumeMs)) tvLibrary.onLoadMedia(castId, item)
+    }
+
+    /**
+     * `subtitle_load` step `send`: [subUrl] is what the load carries, null when the subtitle
+     * never got a servable URL. Taking a subtitle off is not a send.
+     */
+    private fun recordSubtitleSend(
+        selection: SelectedSubtitle?,
+        subUrl: String?,
+        served: Boolean,
+        withFilm: Boolean = false,
+        owed: Boolean = false,
+        notConnected: Boolean = false,
+    ) {
+        selection ?: return
+        val outcome = SubtitleLoads.sendOutcome(subUrl != null, served, owed, notConnected)
+        SubtitleLoads.record(
+            source = SubtitleLoads.sourceOf(selection.uri, cacheDirPath),
+            step = SubtitleLoads.SEND,
+            format = selection.format ?: SubtitleLoads.formatOf(selection.displayName),
+            result = outcome.first,
+            cause = outcome.second,
+            "language" to SubtitleLoads.languageToken(selection.language),
+            "with_film" to withFilm,
+        )
     }
 
     /** The subtitle URL is only ever emitted when it shares the media URL's origin. */
@@ -3105,17 +3155,18 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
 
     fun flickToTv(item: MediaItem) {
         if (castHeldForTvUpdate()) return
+        val tappedAtMs = SystemClock.elapsedRealtime()
         progressResolutionJob?.cancel()
         when (val progress = playbackProgress.value) {
             PlaybackProgressState.Loading -> {
                 progressResolutionJob = scope.launch {
                     val ready = playbackProgress.first { it is PlaybackProgressState.Ready }
                     progressResolutionJob = null
-                    beginUserCast(CastRequest(item, resumePosition(item, ready) ?: 0L))
+                    beginUserCast(CastRequest(item, resumePosition(item, ready) ?: 0L), tappedAtMs)
                 }
             }
             is PlaybackProgressState.Ready ->
-                beginUserCast(CastRequest(item, resumePosition(item, progress) ?: 0L))
+                beginUserCast(CastRequest(item, resumePosition(item, progress) ?: 0L), tappedAtMs)
         }
     }
 
@@ -3131,7 +3182,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
      * [onControlLost] performs: a viewing they started themselves is a fresh run, and the
      * recovery budget the previous one may have spent is not theirs to inherit.
      */
-    private fun beginUserCast(request: CastRequest) {
+    private fun beginUserCast(request: CastRequest, tappedAtMs: Long = SystemClock.elapsedRealtime()) {
         // Including the window that was waiting a block out on the viewer's behalf: they
         // are here, they have chosen, and a second cast arriving behind theirs is the one
         // thing that window may never do.
@@ -3144,7 +3195,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         startupRetrying = null
         _startupRetryItem.value = null
         userDialing = true
-        flickToTv(request)
+        flickToTv(request.copy(tappedAtMs = tappedAtMs))
         userDialing = false
     }
 
@@ -3224,6 +3275,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
             if (line.pongTimedOut) _connectedTv.value?.let { releaseDirectLink(it.host, "ping_unanswered") }
             pendingCast = null
             currentCastId?.let { live ->
+                castSummary.outcome(live, CastSummaryRecorder.SUPERSEDED)
                 castJob?.cancel()
                 cleanup(live, stopRemoteIfLoaded = false)
             }
@@ -3549,6 +3601,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         currentRequest = request
         castStartedAtMs = SystemClock.elapsedRealtime()
         IncidentJournal.record("cast_start", "retry" to (startupRetrying?.logName ?: "none"))
+        castSummary.begin(castId, request.tappedAtMs.takeIf { it > 0L } ?: castStartedAtMs)
         tvLogs.onCastStarting()
         _castFailure.value = null
         _failureItem.value = null
@@ -3645,6 +3698,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
                 )
                 // endpoint() strips the path: the /v/{token} segment IS the capability.
                 FlickLog.i("cast", "source ready ${FlickLog.endpoint(videoUrl)} subtitle=${subUrl != null}")
+                val subtitleServed = SubtitleServingState.state.value?.takeIf { it.castId == castId }?.url != null
                 val served = server.lanIp?.let { withContext(Dispatchers.Default) { com.flick.sender.NetworkUtils.interfaceOwning(it) } }
                 if (superseded()) return@launch
                 servedInterface = served
@@ -3670,6 +3724,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
                 if (!session.loadMedia(castId, videoUrl, title, item.durationMs, request.startMs)) {
                     throw CastStartupFailure("load_not_sent")
                 }
+                recordSubtitleSend(subtitle, subUrl, served = subtitleServed, withFilm = true)
                 tvLibrary.onLoadMedia(castId, item)
                 watchEcho(castId)
                 // Back in force before the first frame is decoded, and in one frame rather
@@ -3707,6 +3762,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
                 if (!castGate.isCurrent(castId, thisGeneration) || currentCastId != castId) return@launch
                 readyCommit = true
                 IncidentJournal.record("cast_ready", "startup_ms" to SystemClock.elapsedRealtime() - castStartedAtMs)
+                castSummary.onPlaying(castId)
                 supportPromptStore.recordSuccess()
                 publishCastStart(CastStartState.Active(castId))
                 watchDirectLink(castId)
@@ -3808,6 +3864,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         startupRetries += 1
         FlickLog.w("cast", "startup retry reason=${reason.logName} castIdFp=${FlickLog.fp(castId)}")
         IncidentJournal.record("startup_retry", "reason" to reason.logName)
+        castSummary.outcome(castId, CastSummaryRecorder.RETRIED, reason.logName)
         val item = _castingItem.value
         publishCastStart(CastStartState.ConnectingControl(castId))
         _route.value = Route.Connecting
@@ -3858,7 +3915,11 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         val queued = pendingCast != null
         pendingCast = null
         val live = currentCastId
-        if (live != null) { castJob?.cancel(); cleanup(live, stopRemoteIfLoaded = true) }
+        if (live != null) {
+            castSummary.outcome(live, if (silent) CastSummaryRecorder.REPLACED else CastSummaryRecorder.CANCELLED)
+            castJob?.cancel()
+            cleanup(live, stopRemoteIfLoaded = true)
+        }
         if (queued) invalidatePairingAttempt()
         if (!silent && (queued || live != null)) _route.value = Route.Library
         if (!silent) endStartupDial()
@@ -3879,6 +3940,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
     private fun stopCast(unattended: Boolean) {
         endBlockWait()
         currentCastId?.let { castId ->
+            castSummary.outcome(castId, if (unattended) CastSummaryRecorder.FINISHED else CastSummaryRecorder.STOPPED)
             control.send(ControlProtocolV2.command("stop", castId))
             completeCastToLibrary(castId, unattended)
             // A film queued behind a liveness check must not start after the viewer said
@@ -3919,6 +3981,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
             // viewer cancelling the nudge on the one that just ended.
             audioDelayRecorder.finish(castId, session.audioDelayTargetMs)?.let(::enqueueAudioDelay)
             tvSubtitleBroker.onCastEnded(castId)
+            castSummary.finish(castId, tvVersion = tvUpdate.state.value.tv?.versionCode ?: -1)
             subtitleJob?.cancel(); subtitleJob = null; control.disarmLoadSubtitle(); currentCastId = null
             requestDiscoveryReconcile()
             currentRequest = null; _castingItem.value = null; session.clear(); linkMonitor.reset()
@@ -4049,6 +4112,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         val beforeStart = reportedBeforeStart || !reachedActive
         FlickLog.w("cast", "terminal castIdFp=${FlickLog.fp(castId)} code=$code origin=$resolvedOrigin retryable=$offerRetry beforeStart=$beforeStart httpStatus=$httpStatus")
         IncidentJournal.record("cast_failed", "code" to code, "origin" to resolvedOrigin, "before_start" to beforeStart, "http_status" to (httpStatus ?: 0))
+        castSummary.outcome(castId, CastSummaryRecorder.FAILED, code)
         _castFailure.value = CastFailure(code, offerRetry, httpStatus, resolvedOrigin, beforeStart)
         publishCastStart(CastStartState.Failed(castId, code))
         cleanup(castId, clearStart = false, stopRemoteIfLoaded = true)
@@ -4073,6 +4137,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
                 state.phase,
             )?.let(::enqueueProgress)
             tvLibrary.onConfirmed(id, state.confirmedMs, state.durationMs, state.phase)
+            castSummary.onPhase(id, playing = state.phase == PlaybackPhase.PLAYING)
             if (endFinishedCast(id, state.phase)) return
         }
         when (frame.optString("t")) {
@@ -4104,7 +4169,10 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
                 _silentAudioFiles.value = silentAudioMemory.mark(item.uriKey, frame.getString("mime"))
             }
             "audioTracks" -> onAudioTracks(frame)
-            "stopped" -> completeCastToLibrary(id)
+            "stopped" -> {
+                castSummary.outcome(id, CastSummaryRecorder.TV_STOPPED)
+                completeCastToLibrary(id)
+            }
         }
     }
 
@@ -4171,6 +4239,9 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         requestRemoteStop(id)
         when (event.kind) {
             SourceServerTerminalKind.STOPPED -> {
+                // Reached for a live cast only from the notification's Stop: every other stop
+                // has already ended the cast here before the service reports it.
+                castSummary.outcome(id, CastSummaryRecorder.STOPPED)
                 completeCastToLibrary(id)
             }
             // The service already names which of its own faults fired; the hardcoded
@@ -4370,8 +4441,7 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
                 ?.takeIf { control.connection.value == ConnectionStatus.CONNECTED }
             override fun pairingKey(endpoint: ControlClient.AuthenticatedEndpoint) =
                 store.get(endpoint.tvId)?.takeIf { !it.needsRepair && it.keyId == endpoint.keyId }?.key
-            override fun tvBusy() = tvWorkBlockedByCast() || tvUpdate.holdsCasts() || tvSetup.holdsCasts() ||
-                selfUpdate?.holdsCasts() == true
+            override fun tvBusy() = logsBusy()
             override fun pairings() = store.all()
             override fun snapshot() = listOfNotNull(
                 "paired_tvs" to store.all().size,
@@ -4384,10 +4454,34 @@ class CastCoordinator(private val appContext: Context, private val scope: Corout
         log = { FlickLog.i("logs", it) },
     )
 
+    private fun logsBusy(): Boolean = tvWorkBlockedByCast() || tvUpdate.holdsCasts() || tvSetup.holdsCasts() ||
+        selfUpdate?.holdsCasts() == true
+
+    /** The daily log upload (log-upload contract §4–7). Null in Play builds. */
+    internal val logUpload: LogUploadController? = if (BuildConfig.LOG_UPLOAD) {
+        LogUploads.create(appContext, scope, object : LogUploadPhone {
+            // A self-update download holds the network too.
+            override fun busy() = logsBusy() || selfUpdate?.state?.value?.phase is SelfUpdatePhase.Downloading
+        }, tvLogs)
+    } else {
+        null
+    }
+
     init {
         scope.launch {
             control.connection.collect { status ->
                 tvLogs.onControl(status == ConnectionStatus.CONNECTED && control.authenticatedEndpoint() != null)
+            }
+        }
+        tvLogs.castStartListener = { logUpload?.onCastStarting() }
+        scope.launch {
+            var casting = false
+            _castingItem.collect { item ->
+                if (casting && item == null) {
+                    tvLogs.onCastEnded()
+                    logUpload?.onCastEnded()
+                }
+                casting = item != null
             }
         }
     }

@@ -8,6 +8,7 @@ import com.flick.sender.update.TvUpdatePhase
 import com.flick.sender.update.TvUpdateProblem
 import com.flick.sender.update.TvUpdateState
 import com.flick.sender.update.UpdateRefusal
+import com.flick.sender.util.ReportUiError
 
 /**
  * The TV's row in Settings > Updates. Not drawn at all by a build that carries no TV build.
@@ -24,6 +25,11 @@ internal fun TvUpdateSection(
     if (state.carried == null) return
     val phase = state.phase
     val status = tvUpdateStatus(state, setupAvailable = onOpenSetup != null)?.text()
+    ReportUiError(
+        where = "tv_update",
+        what = tvUpdateErrorMessage(phase, setupAvailable = onOpenSetup != null),
+        cause = (phase as? TvUpdatePhase.Failed)?.problem ?: (phase as? TvUpdatePhase.Refused)?.reason,
+    )
     val actions = buildList {
         if (state.canUpdate) add(UpdateAction(stringResource(R.string.tv_update_action), onUpdate))
         if (phase == TvUpdatePhase.TvTooOld && onOpenSetup != null) {
@@ -104,6 +110,14 @@ internal fun tvUpdateMessage(phase: TvUpdatePhase, castBlocked: Boolean, setupAv
     is TvUpdatePhase.Done -> R.string.tv_update_done
     is TvUpdatePhase.Refused -> refusalMessage(phase.reason)
     is TvUpdatePhase.Failed -> problemMessage(phase.problem)
+}
+
+/** The message for [phase] when it is a refusal or failure the person is shown, else null. */
+@StringRes
+internal fun tvUpdateErrorMessage(phase: TvUpdatePhase, setupAvailable: Boolean): Int? = when (phase) {
+    TvUpdatePhase.TvTooOld, is TvUpdatePhase.Refused, is TvUpdatePhase.Failed ->
+        tvUpdateMessage(phase, castBlocked = false, setupAvailable = setupAvailable)
+    else -> null
 }
 
 @StringRes

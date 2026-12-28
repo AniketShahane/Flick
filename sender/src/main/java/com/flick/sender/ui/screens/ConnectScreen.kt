@@ -97,6 +97,8 @@ import com.flick.sender.ui.theme.rememberReduceMotion
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import com.flick.sender.util.ReportUiError
+import androidx.annotation.StringRes
 
 /** S1 — first-run connect & pair. Discovery leads; the code card is the escape hatch. */
 @Composable
@@ -120,29 +122,8 @@ fun ConnectScreen(controller: FlickController, onOpenWifiSettings: () -> Unit) {
     val haptics = rememberFlickTouchHaptics()
 
     // Map the typed pairing outcome to localized copy (never raw exception text).
-    val pairErrorText: String? = when (pairError) {
-        PairErrorKind.CODE_MISMATCH -> stringResource(R.string.pair_error_code)
-        PairErrorKind.UNREACHABLE -> stringResource(R.string.pair_error_unreachable)
-        PairErrorKind.INVALID_QR -> stringResource(R.string.pair_error_qr)
-        PairErrorKind.UPDATE_REQUIRED -> stringResource(R.string.pair_error_update)
-        PairErrorKind.INVALID_ENTRY -> stringResource(R.string.pair_error_invalid)
-        PairErrorKind.PAIRING_REQUIRED -> stringResource(R.string.pair_error_pair_required)
-        PairErrorKind.LOCAL_STORAGE -> stringResource(R.string.pair_error_storage)
-        PairErrorKind.TIMED_OUT -> stringResource(R.string.pair_error_timeout)
-        PairErrorKind.REJECTED -> stringResource(R.string.pair_error_rejected)
-        PairErrorKind.CODE_EXPIRED -> stringResource(R.string.pair_error_expired)
-        PairErrorKind.TV_SURFACE -> stringResource(R.string.pair_error_surface)
-        PairErrorKind.LOCKED -> stringResource(R.string.pair_error_locked)
-        PairErrorKind.TV_STORAGE -> stringResource(R.string.pair_error_tv_storage)
-        PairErrorKind.REPAIR_NEEDED -> stringResource(R.string.pair_error_repair)
-        PairErrorKind.ENDPOINT_CHANGED -> stringResource(R.string.pair_error_endpoint_changed)
-        PairErrorKind.REFUSED -> stringResource(R.string.pair_error_refused)
-        PairErrorKind.NO_ROUTE -> stringResource(R.string.pair_error_no_route)
-        PairErrorKind.NO_ANSWER -> stringResource(R.string.pair_error_no_answer)
-        PairErrorKind.NO_NETWORK -> stringResource(R.string.pair_error_no_network)
-        PairErrorKind.ADDRESS_UNSUPPORTED -> stringResource(R.string.pair_error_address_unsupported)
-        null -> null
-    }
+    val pairErrorText: String? = pairError?.let { stringResource(pairErrorMessage(it)) }
+    ReportUiError(where = "connect", what = pairError?.let(::pairErrorMessage), cause = pairError)
     val connecting = pairAttemptInFlight(connection)
     val awaitingTvConfirmation = connection == ConnectionStatus.CONFIRM_ON_TV
 
@@ -781,6 +762,16 @@ private fun DiscoveryNote(
     onEnterAddress: () -> Unit,
 ) {
     val colors = LocalFlickColors.current
+    ReportUiError(
+        where = "connect",
+        what = when (face) {
+            DiscoveryFace.NO_NETWORK -> R.string.connect_no_network_title
+            DiscoveryFace.SEARCH_UNAVAILABLE -> R.string.connect_search_unavailable_title
+            // The face, not its note: the note comes and goes under the same card.
+            DiscoveryFace.NOTHING_FOUND -> R.string.connect_nothing_found_title
+            else -> null
+        },
+    )
     when (face) {
         DiscoveryFace.SEARCHING, DiscoveryFace.FOUND -> Text(
             text = stringResource(R.string.connect_searching),
@@ -1203,4 +1194,29 @@ private fun manualFieldColors(): TextFieldColors {
         focusedPlaceholderColor = colors.onSurfaceDim,
         unfocusedPlaceholderColor = colors.onSurfaceDim,
     )
+}
+
+/** Map the typed pairing outcome to localized copy (never raw exception text). */
+@StringRes
+internal fun pairErrorMessage(kind: PairErrorKind): Int = when (kind) {
+    PairErrorKind.CODE_MISMATCH -> R.string.pair_error_code
+    PairErrorKind.UNREACHABLE -> R.string.pair_error_unreachable
+    PairErrorKind.INVALID_QR -> R.string.pair_error_qr
+    PairErrorKind.UPDATE_REQUIRED -> R.string.pair_error_update
+    PairErrorKind.INVALID_ENTRY -> R.string.pair_error_invalid
+    PairErrorKind.PAIRING_REQUIRED -> R.string.pair_error_pair_required
+    PairErrorKind.LOCAL_STORAGE -> R.string.pair_error_storage
+    PairErrorKind.TIMED_OUT -> R.string.pair_error_timeout
+    PairErrorKind.REJECTED -> R.string.pair_error_rejected
+    PairErrorKind.CODE_EXPIRED -> R.string.pair_error_expired
+    PairErrorKind.TV_SURFACE -> R.string.pair_error_surface
+    PairErrorKind.LOCKED -> R.string.pair_error_locked
+    PairErrorKind.TV_STORAGE -> R.string.pair_error_tv_storage
+    PairErrorKind.REPAIR_NEEDED -> R.string.pair_error_repair
+    PairErrorKind.ENDPOINT_CHANGED -> R.string.pair_error_endpoint_changed
+    PairErrorKind.REFUSED -> R.string.pair_error_refused
+    PairErrorKind.NO_ROUTE -> R.string.pair_error_no_route
+    PairErrorKind.NO_ANSWER -> R.string.pair_error_no_answer
+    PairErrorKind.NO_NETWORK -> R.string.pair_error_no_network
+    PairErrorKind.ADDRESS_UNSUPPORTED -> R.string.pair_error_address_unsupported
 }

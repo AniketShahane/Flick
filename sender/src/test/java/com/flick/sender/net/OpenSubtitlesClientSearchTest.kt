@@ -97,6 +97,61 @@ class OpenSubtitlesClientSearchTest {
         )
     }
 
+    private fun recordedLoads(block: () -> Unit): List<Map<String, Any?>> {
+        val lines = mutableListOf<Map<String, Any?>>()
+        val original = SubtitleLoads.sink
+        SubtitleLoads.sink = { event, fields ->
+            assertEquals(SubtitleLoads.EVENT, event)
+            lines += fields.toMap()
+        }
+        try {
+            block()
+        } finally {
+            SubtitleLoads.sink = original
+        }
+        return lines
+    }
+
+    @Test fun aSearchRecordsOneSubtitleLoadWithNoQueryInIt() {
+        val lines = recordedLoads {
+            runBlocking {
+                OpenSubtitlesClient(Credentials(), Recorder(ArrayDeque(listOf(found(hashMatch = true))))).search(
+                    query = "Example Movie",
+                    season = null,
+                    episode = null,
+                    movieFingerprint = MovieHash.Fingerprint(HASH, 8_765_432_100L),
+                    language = OpenSubtitlesLanguage.PORTUGUESE_BRAZIL,
+                    via = SubtitleLoads.VIA_TV,
+                )
+            }
+        }
+        val line = lines.single()
+        assertEquals("opensubtitles", line["source"])
+        assertEquals("search", line["step"])
+        assertEquals("ok", line["result"])
+        assertEquals("none", line["cause"])
+        assertEquals(1, line["results"])
+        assertEquals(true, line["hash"])
+        assertEquals("pt_br", line["language"])
+        assertEquals("tv", line["via"])
+        assertTrue(line.values.none { it.toString().contains("Example", ignoreCase = true) })
+    }
+
+    @Test fun aFailedOrEmptySearchSaysSo() {
+        val lines = recordedLoads {
+            runBlocking {
+                val client = OpenSubtitlesClient(
+                    Credentials(),
+                    Recorder(ArrayDeque(listOf(SubtitleSearchOutcome.Offline, SubtitleSearchOutcome.Found(emptyList())))),
+                )
+                client.search(query = "Example Movie", season = null, episode = null)
+                client.search(query = "Example Movie", season = null, episode = null)
+            }
+        }
+        assertEquals(listOf("fail", "none"), lines.map { it["result"] })
+        assertEquals(listOf("offline", "none"), lines.map { it["cause"] })
+    }
+
     private fun found(hashMatch: Boolean): SubtitleSearchOutcome.Found =
         SubtitleSearchOutcome.Found(
             listOf(

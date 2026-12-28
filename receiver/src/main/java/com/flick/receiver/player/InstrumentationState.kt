@@ -39,6 +39,18 @@ class InstrumentationState {
     /** Name of the video decoder (e.g. "c2.qti.hevc.decoder") — proves hardware decode. */
     var decoderName: String? = null
 
+    /** RFC 6381 codecs string of the decoded video track (e.g. "dvhe.08.06"), when the container names one. */
+    var videoCodecs: String? = null
+
+    /** The video track's declared peak bitrate in bits/s; 0 when the container gives none. */
+    var videoPeakBitrate: Int = 0
+
+    /** The video track's declared average bitrate in bits/s; 0 when the container gives none. */
+    var videoAverageBitrate: Int = 0
+
+    /** Time spent actually playing this session. */
+    val played = PlayTimeWindow()
+
     /** Sample MIME of the decoded video track (e.g. "video/dolby-vision") — drives the honest HDR badge. */
     var videoMimeType: String? = null
 
@@ -107,6 +119,10 @@ class InstrumentationState {
         droppedFrames = 0L
         decoderName = null
         videoMimeType = null
+        videoCodecs = null
+        videoPeakBitrate = 0
+        videoAverageBitrate = 0
+        played.reset()
         colorTransfer = Format.NO_VALUE
         subtitleTrackSelected = false
         subtitleTrackMimeType = null

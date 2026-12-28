@@ -12,6 +12,7 @@ import android.content.pm.Signature
 import android.os.Build
 import android.provider.Settings
 import androidx.lifecycle.Lifecycle
+import com.flick.receiver.util.AppStart
 import com.flick.receiver.BuildConfig
 import com.flick.receiver.MainActivity
 import com.flick.receiver.util.CrashRecorder
@@ -35,6 +36,26 @@ object UpdateJournal {
 
     fun replaced(versionCode: Long, relaunch: String) {
         IncidentJournal.record("update replaced", "version" to versionCode, "relaunch" to relaunch)
+    }
+
+    /** log-upload §3 `update_result kind=tv_install`; a code this TV cannot know (negative) is left out. */
+    fun resultFields(step: String, result: String, fromCode: Long, toCode: Long, cause: String = "none"): List<Pair<String, Any?>> {
+        val out = mutableListOf<Pair<String, Any?>>("kind" to "tv_install", "step" to step, "result" to result)
+        if (fromCode >= 0) out += "from_code" to fromCode
+        if (toCode >= 0) out += "to_code" to toCode
+        out += "cause" to cause
+        return out
+    }
+
+    fun result(fields: List<Pair<String, Any?>>) {
+        IncidentJournal.record("update_result", *fields.toTypedArray())
+    }
+
+    /** Where in the TV's half a failure happened. */
+    fun stepOf(reason: UpdateFailure): String = when (reason) {
+        UpdateFailure.HASH, UpdateFailure.PARSE, UpdateFailure.PACKAGE, UpdateFailure.SIGNATURE, UpdateFailure.VERSION -> "verify"
+        UpdateFailure.STORAGE, UpdateFailure.TIMEOUT, UpdateFailure.CANCELLED -> "transfer"
+        UpdateFailure.INSTALL -> "install"
     }
 }
 
@@ -288,6 +309,7 @@ object UpdateInstallEvents {
 class UpdateInstallReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != ACTION) return
+        AppStart.entered(AppStart.INSTALL_RECEIVER)
         IncidentJournal.install(context)
         CrashRecorder.install(context)
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
@@ -301,16 +323,18 @@ class UpdateInstallReceiver : BroadcastReceiver() {
                 // "confirm" says only that the screen was asked for.
                 if (startConfirmation(context, intent)) {
                     if (answers.take(sessionId)) UpdateJournal.offer(offer, UpdateOutcome.CONFIRM)
+                    UpdateJournal.result(UpdateJournal.resultFields("confirm", "ok", BuildConfig.VERSION_CODE.toLong(), offer))
                     UpdateInstallEvents.emit(InstallEvent.Confirming(sessionId))
                 } else {
-                    fail(context, sessionId, offer)
+                    fail(context, sessionId, offer, "no_confirmation")
                 }
             }
-            else -> fail(context, sessionId, offer)
+            else -> fail(context, sessionId, offer, "status_$status")
         }
     }
 
-    private fun fail(context: Context, sessionId: Int, offer: Long) {
+    private fun fail(context: Context, sessionId: Int, offer: Long, cause: String) {
+        UpdateJournal.result(UpdateJournal.resultFields("install", "fail", BuildConfig.VERSION_CODE.toLong(), offer, cause))
         InstallMarkerStore(context).clear()
         if (answers.take(sessionId)) UpdateJournal.offer(offer, UpdateOutcome.failed(UpdateFailure.INSTALL))
         UpdateInstallEvents.emit(InstallEvent.Failed(sessionId))
@@ -344,6 +368,7 @@ class UpdateInstallReceiver : BroadcastReceiver() {
 class PackageReplacedReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
+        AppStart.entered(AppStart.REPLACED_RECEIVER)
         IncidentJournal.install(context)
         CrashRecorder.install(context)
         UpdateFiles.sweepOnce(context)
@@ -363,6 +388,10 @@ class PackageReplacedReceiver : BroadcastReceiver() {
             }
         }
         UpdateJournal.replaced(own, relaunch)
+        if (marker != null) {
+            val fresh = InstallMarkerPolicy.fresh(marker, own, System.currentTimeMillis())
+            UpdateJournal.result(UpdateJournal.resultFields("installed", if (fresh) "ok" else "stale", -1L, own))
+        }
     }
 
     private companion object {

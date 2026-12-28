@@ -12,6 +12,8 @@ import com.flick.sender.net.PairingStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -56,6 +58,15 @@ sealed interface TvLogsStatus {
     data object TooOld : TvLogsStatus
 }
 
+/** [tvs] pairs each paired TV's id with what the phone holds of its logs, in pairing-store order. */
+internal class CollectedTvLogs(
+    val tvs: List<Pair<String, LogBundle.Tv>>,
+    val names: Map<String, Int>,
+    val app: List<Pair<String, Any?>>,
+    /** Names of TVs seen in the last 30 days that no paired TV carries now. */
+    val formerNames: Set<String> = emptySet(),
+)
+
 data class TvLogsState(val tvs: List<TvLogsRow> = emptyList(), val collecting: Boolean = false)
 
 /**
@@ -70,7 +81,9 @@ internal class TvLogs(
     private val dialer: TvLogsDialer = TvLogsLink { log(it) },
 ) {
     private val copies = TvLogCopies(File(context.noBackupFilesDir, TvLogCopies.DIR))
+    private val seenNames = TvNameMemory(File(context.noBackupFilesDir, TvNameMemory.FILE))
     private val dial = Mutex()
+    private var afterCast: Job? = null
 
     // Contract §5.1: after a 404 the phone leaves that TV's /logs alone until its next authentication.
     private val tooOld = HashSet<String>()
@@ -106,7 +119,15 @@ internal class TvLogs(
 
     fun sheetOpened() = reload()
 
-    fun onCastStarting() = refresh.onCastStarting()
+    fun onCastStarting() {
+        afterCast?.cancel()
+        afterCast = null
+        refresh.onCastStarting()
+        castStartListener?.invoke()
+    }
+
+    /** Told of every cast start, after the refreshes here have given way. */
+    var castStartListener: (() -> Unit)? = null
 
     /** "Share logs". Ignored while one is being collected. */
     fun share() {
@@ -114,36 +135,16 @@ internal class TvLogs(
         _state.value = _state.value.copy(collecting = true)
         scope.launch {
             try {
-                val endpoint = phone.verifiedEndpoint()
-                val live = endpoint?.let { target ->
-                    val outcome = withTimeoutOrNull(SHARE_FETCH_MS) { fetchFrom(target) }
-                    if (outcome == null) log("fetch outcome=broken:budget ms=$SHARE_FETCH_MS")
-                    (outcome as? LogsOutcome.Fetched)?.let { target.tvId to LogBundle.Tv.Live(it.logs) }
-                }
-                val pairings = phone.pairings()
-                val names = LinkedHashMap<String, Int>()
-                pairings.forEachIndexed { index, pairing -> names[pairing.name] = index + 1 }
-                endpoint?.let { e -> pairings.indexOfFirst { it.tvId == e.tvId }.takeIf { it >= 0 }?.let { names[e.tv] = it + 1 } }
-                val app = phone.snapshot()
-                val unsupported = tooOld.toSet()
+                val collected = collect(live = true)
                 val intent = withContext(Dispatchers.IO) {
-                    copies.prune(pairings.mapTo(HashSet()) { it.tvId })
-                    val tvs = pairings.map { pairing ->
-                        if (live != null && live.first == pairing.tvId) return@map live.second
-                        val copy = copies.read(pairing.tvId)
-                        when {
-                            pairing.tvId in unsupported -> LogBundle.Tv.TooOld(copy)
-                            copy != null -> LogBundle.Tv.Copy(copy)
-                            else -> LogBundle.Tv.NoCopy
-                        }
-                    }
                     val now = System.currentTimeMillis()
                     val text = LogBundle.build(
-                        now, ZoneId.systemDefault(), PhoneLogs.bundlePhone(), PhoneLogs.report(context, app), tvs, names,
+                        now, ZoneId.systemDefault(), PhoneLogs.bundlePhone(), PhoneLogs.report(context, collected.app),
+                        collected.tvs.map { it.second }, collected.names, collected.formerNames,
                     )
                     val bytes = text.toByteArray(Charsets.UTF_8)
                     val file = write(bytes, LogBundle.fileName(now, ZoneId.systemDefault()))
-                    log("share tvs=${pairings.size} bytes=${bytes.size}")
+                    log("share tvs=${collected.tvs.size} bytes=${bytes.size}")
                     sendIntent(file)
                 }
                 _shares.emit(intent)
@@ -155,6 +156,55 @@ internal class TvLogs(
                 _state.value = _state.value.copy(collecting = false)
                 reload()
             }
+        }
+    }
+
+    /**
+     * Every paired TV's logs in pairing-store order, the masking names and the coordinator's
+     * snapshot keys. With [live], the authenticated TV is fetched first (8 s budget).
+     */
+    suspend fun collect(live: Boolean): CollectedTvLogs {
+        val endpoint = phone.verifiedEndpoint()
+        val fetched = endpoint?.takeIf { live }?.let { target ->
+            val outcome = withTimeoutOrNull(SHARE_FETCH_MS) { fetchFrom(target) }
+            if (outcome == null) log("fetch outcome=broken:budget ms=$SHARE_FETCH_MS")
+            (outcome as? LogsOutcome.Fetched)?.let { target.tvId to LogBundle.Tv.Live(it.logs) }
+        }
+        val pairings = phone.pairings()
+        val names = LinkedHashMap<String, Int>()
+        pairings.forEachIndexed { index, pairing -> names[pairing.name] = index + 1 }
+        endpoint?.let { e -> pairings.indexOfFirst { it.tvId == e.tvId }.takeIf { it >= 0 }?.let { names[e.tv] = it + 1 } }
+        val app = phone.snapshot()
+        val unsupported = tooOld.toSet()
+        val former = withContext(Dispatchers.IO) { seenNames.remember(names.keys) - names.keys }
+        val tvs = withContext(Dispatchers.IO) {
+            copies.prune(pairings.mapTo(HashSet()) { it.tvId })
+            pairings.map { pairing ->
+                if (fetched != null && fetched.first == pairing.tvId) return@map pairing.tvId to fetched.second
+                val copy = copies.read(pairing.tvId)
+                pairing.tvId to when {
+                    pairing.tvId in unsupported -> LogBundle.Tv.TooOld(copy)
+                    copy != null -> LogBundle.Tv.Copy(copy)
+                    else -> LogBundle.Tv.NoCopy
+                }
+            }
+        }
+        return CollectedTvLogs(tvs, names, app, former)
+    }
+
+    /**
+     * Log-upload contract §6.1: 60 s after a cast ends, a copy older than 2 minutes is
+     * refreshed, so a film's lines reach the phone soon after it.
+     */
+    fun onCastEnded() {
+        afterCast?.cancel()
+        afterCast = scope.launch {
+            delay(AFTER_CAST_MS)
+            if (phone.tvBusy()) return@launch
+            val endpoint = phone.verifiedEndpoint() ?: return@launch
+            val copiedAt = withContext(Dispatchers.IO) { copies.record(endpoint.tvId)?.copiedAtMs }
+            if (copiedAt != null && System.currentTimeMillis() - copiedAt <= AFTER_CAST_STALE_MS) return@launch
+            fetchFrom(endpoint)
         }
     }
 
@@ -189,10 +239,15 @@ internal class TvLogs(
 
     private fun reload() {
         val pairings = phone.pairings()
-        val connected = phone.verifiedEndpoint()?.tvId
+        val endpoint = phone.verifiedEndpoint()
+        val connected = endpoint?.tvId
         val unsupported = tooOld.toSet()
         scope.launch {
-            val records = withContext(Dispatchers.IO) { pairings.associate { it.tvId to copies.record(it.tvId) } }
+            val records = withContext(Dispatchers.IO) {
+                // Every name the sheet sees is kept a while, so it stays masked after a rename or a forget.
+                seenNames.remember(pairings.map { it.name } + listOfNotNull(endpoint?.tv))
+                pairings.associate { it.tvId to copies.record(it.tvId) }
+            }
             val rows = pairings.map { pairing ->
                 val status = when {
                     pairing.tvId in unsupported -> TvLogsStatus.TooOld
@@ -228,6 +283,8 @@ internal class TvLogs(
     companion object {
         /** Contract §6: the live fetch on share. */
         const val SHARE_FETCH_MS = 8_000L
+        const val AFTER_CAST_MS = 60_000L
+        const val AFTER_CAST_STALE_MS = 2 * 60_000L
         const val SHARE_DIR = "shared-logs"
         const val AUTHORITY_SUFFIX = ".logs"
         private const val NO_KEY = "no_key"

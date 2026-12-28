@@ -1,5 +1,6 @@
 package com.flick.receiver.ui.screens
 
+import com.flick.receiver.util.LogUiError
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ContentTransform
@@ -1287,6 +1288,7 @@ private fun OpenForCastsItem(
         modifier = modifier,
         contentPadding = RowPadding,
     ) {
+        if (state == OpenForCastsRow.Blocked) LogUiError(where = "settings", what = R.string.settings_open_blocked)
         LabeledColumn(
             modifier = Modifier.weight(1f),
             title = stringResource(R.string.settings_open_title),
@@ -1328,6 +1330,7 @@ private fun UpdatesItem(
         modifier = modifier,
         contentPadding = RowPadding,
     ) {
+        if (unresolved) LogUiError(where = "settings", what = R.string.update_settings_fallback)
         LabeledColumn(
             modifier = Modifier.weight(1f),
             title = stringResource(R.string.settings_updates_title),

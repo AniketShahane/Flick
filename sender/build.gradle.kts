@@ -412,6 +412,10 @@ androidComponents {
             "TV_SETUP",
             BuildConfigField("boolean", (!playStore).toString(), "Set up Flick on a TV over Wireless debugging"),
         )
+        variant.buildConfigFields?.put(
+            "LOG_UPLOAD",
+            BuildConfigField("boolean", (!playStore).toString(), "Uploads masked logs daily to a private GitHub repository (log-upload.md)"),
+        )
         // Only a release build outside Play updates itself: debug builds come from a computer,
         // and Play forbids it. The overlay manifest holds the install permissions and components.
         val selfUpdate = variant.buildType == "release" && !playStore

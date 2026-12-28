@@ -55,6 +55,9 @@ import com.flick.sender.ui.theme.PillShape
 import com.flick.sender.ui.theme.PrimaryShadow
 import com.flick.sender.ui.theme.flickRipple
 import com.flick.sender.ui.theme.pressScale
+import com.flick.sender.util.UiErrors
+import com.flick.sender.util.ReportUiError
+import androidx.annotation.StringRes
 
 /**
  * The distinct diagnoses S12 can wear. A face is chosen by what the receiver actually
@@ -349,6 +352,7 @@ fun ErrorScreen(
     val playHere: () -> Unit = {
         val intent = playIntent
         if (intent == null) {
+            UiErrors.shown(context, "cast_error", R.string.error_no_player_toast)
             Toast.makeText(context, R.string.error_no_player_toast, Toast.LENGTH_SHORT).show()
         } else {
             runCatching { context.startActivity(intent) }
@@ -358,6 +362,7 @@ fun ErrorScreen(
                     controller.back()
                 }
                 .onFailure {
+                    UiErrors.shown(context, "cast_error", R.string.error_no_player_toast, it)
                     Toast.makeText(context, R.string.error_no_player_toast, Toast.LENGTH_SHORT).show()
                 }
         }
@@ -376,6 +381,12 @@ fun ErrorScreen(
         LinkFacts(required = Format.bitrate(it.requiredBps), measured = Format.bitrate(it.measuredBps))
     }
     val title = face.title(tvName, beforeStart = failure.beforeStart, sameSubnet = sameSubnet)
+    ReportUiError(
+        where = "cast_error",
+        what = face.titleRes(beforeStart = failure.beforeStart, sameSubnet = sameSubnet),
+        cause = failure.code,
+        key = failure,
+    )
     val body = face.body(
         tvName,
         retryable = failure.retryable,
@@ -546,48 +557,51 @@ private fun CastErrorFace.title(
     tvName: String,
     beforeStart: Boolean,
     sameSubnet: Boolean?,
-): String = when (this) {
-    CastErrorFace.UNSUPPORTED_CONTAINER -> stringResource(R.string.error_container_title)
-    CastErrorFace.UNSUPPORTED_VIDEO -> stringResource(R.string.error_video_title)
-    CastErrorFace.UNSUPPORTED_HDR -> stringResource(R.string.error_hdr_title)
-    CastErrorFace.DAMAGED_FILE -> stringResource(R.string.error_damaged_title)
-    CastErrorFace.UNREADABLE_SOURCE -> stringResource(R.string.error_source_title)
-    CastErrorFace.DECODER_UNAVAILABLE -> stringResource(R.string.error_decoder_title)
-    CastErrorFace.TV_APP_CLOSED -> stringResource(R.string.error_tvclosed_title)
-    CastErrorFace.TV_BUSY -> stringResource(R.string.error_busy_title, tvName)
-    CastErrorFace.UPDATE_REQUIRED -> stringResource(R.string.error_update_title)
-    CastErrorFace.SLOW_START -> stringResource(R.string.error_timeout_title)
-    CastErrorFace.SLOW_LINK -> stringResource(R.string.error_slowlink_title)
-    CastErrorFace.NOT_SERVING -> stringResource(R.string.error_notserving_title)
-    CastErrorFace.UNREACHABLE -> stringResource(R.string.error_unreachable_title, tvName)
-    CastErrorFace.NO_LAN -> stringResource(R.string.error_nolan_title)
-    CastErrorFace.GENERIC -> stringResource(R.string.error_generic_title)
-    CastErrorFace.PHONE_NOT_SERVING -> stringResource(R.string.error_phoneserving_title)
-    CastErrorFace.SERVER_NOT_STARTED -> stringResource(R.string.error_serverstart_title)
-    CastErrorFace.PHONE_REFUSED -> stringResource(R.string.error_refused_title)
-    CastErrorFace.SERVER_BUSY -> stringResource(R.string.error_serverbusy_title)
-    CastErrorFace.SOURCE_LOST -> stringResource(R.string.error_sourcelost_title)
-    CastErrorFace.PHONE_SLOW_START -> stringResource(R.string.error_phonestart_title)
-    CastErrorFace.COMMAND_NOT_SENT -> stringResource(R.string.error_notsent_title)
-    CastErrorFace.SERVER_NOT_ALLOWED -> stringResource(R.string.error_startrefused_title)
-    CastErrorFace.RECEIVER_NOT_OPEN -> stringResource(R.string.error_refuseddial_title)
+): String = stringResource(titleRes(beforeStart, sameSubnet), tvName)
+
+@StringRes
+internal fun CastErrorFace.titleRes(beforeStart: Boolean, sameSubnet: Boolean?): Int = when (this) {
+    CastErrorFace.UNSUPPORTED_CONTAINER -> R.string.error_container_title
+    CastErrorFace.UNSUPPORTED_VIDEO -> R.string.error_video_title
+    CastErrorFace.UNSUPPORTED_HDR -> R.string.error_hdr_title
+    CastErrorFace.DAMAGED_FILE -> R.string.error_damaged_title
+    CastErrorFace.UNREADABLE_SOURCE -> R.string.error_source_title
+    CastErrorFace.DECODER_UNAVAILABLE -> R.string.error_decoder_title
+    CastErrorFace.TV_APP_CLOSED -> R.string.error_tvclosed_title
+    CastErrorFace.TV_BUSY -> R.string.error_busy_title
+    CastErrorFace.UPDATE_REQUIRED -> R.string.error_update_title
+    CastErrorFace.SLOW_START -> R.string.error_timeout_title
+    CastErrorFace.SLOW_LINK -> R.string.error_slowlink_title
+    CastErrorFace.NOT_SERVING -> R.string.error_notserving_title
+    CastErrorFace.UNREACHABLE -> R.string.error_unreachable_title
+    CastErrorFace.NO_LAN -> R.string.error_nolan_title
+    CastErrorFace.GENERIC -> R.string.error_generic_title
+    CastErrorFace.PHONE_NOT_SERVING -> R.string.error_phoneserving_title
+    CastErrorFace.SERVER_NOT_STARTED -> R.string.error_serverstart_title
+    CastErrorFace.PHONE_REFUSED -> R.string.error_refused_title
+    CastErrorFace.SERVER_BUSY -> R.string.error_serverbusy_title
+    CastErrorFace.SOURCE_LOST -> R.string.error_sourcelost_title
+    CastErrorFace.PHONE_SLOW_START -> R.string.error_phonestart_title
+    CastErrorFace.COMMAND_NOT_SENT -> R.string.error_notsent_title
+    CastErrorFace.SERVER_NOT_ALLOWED -> R.string.error_startrefused_title
+    CastErrorFace.RECEIVER_NOT_OPEN -> R.string.error_refuseddial_title
     CastErrorFace.ROUTER_BLOCKING -> if (sameSubnet == null) {
-        stringResource(R.string.error_noroute_title_unproven)
+        R.string.error_noroute_title_unproven
     } else {
-        stringResource(R.string.error_noroute_title)
+        R.string.error_noroute_title
     }
-    CastErrorFace.NO_ANSWER -> stringResource(R.string.error_noanswer_title, tvName)
+    CastErrorFace.NO_ANSWER -> R.string.error_noanswer_title
     CastErrorFace.LINK_DROPPED -> if (beforeStart) {
-        stringResource(R.string.error_linkdropped_title_beforestart, tvName)
+        R.string.error_linkdropped_title_beforestart
     } else {
-        stringResource(R.string.error_linkdropped_title, tvName)
+        R.string.error_linkdropped_title
     }
-    CastErrorFace.TV_LOST_NETWORK -> stringResource(R.string.error_tvnetwork_title)
-    CastErrorFace.RECEIVER_TURNED_AWAY -> stringResource(R.string.error_turnedaway_title, tvName)
-    CastErrorFace.MEDIA_PATH_BLOCKED -> stringResource(R.string.error_mediablocked_title, tvName)
-    CastErrorFace.PHONE_LEFT_NETWORK -> stringResource(R.string.error_phonewifi_title)
-    CastErrorFace.PAIRING_NOT_SAVED -> stringResource(R.string.error_pairstore_title)
-    CastErrorFace.LOAD_UNANSWERED -> stringResource(R.string.error_unanswered_title, tvName)
+    CastErrorFace.TV_LOST_NETWORK -> R.string.error_tvnetwork_title
+    CastErrorFace.RECEIVER_TURNED_AWAY -> R.string.error_turnedaway_title
+    CastErrorFace.MEDIA_PATH_BLOCKED -> R.string.error_mediablocked_title
+    CastErrorFace.PHONE_LEFT_NETWORK -> R.string.error_phonewifi_title
+    CastErrorFace.PAIRING_NOT_SAVED -> R.string.error_pairstore_title
+    CastErrorFace.LOAD_UNANSWERED -> R.string.error_unanswered_title
 }
 
 /**

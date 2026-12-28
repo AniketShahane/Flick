@@ -1,5 +1,6 @@
 package com.flick.receiver.ui.screens
 
+import com.flick.receiver.util.LogUiError
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.FiniteAnimationSpec
@@ -295,6 +296,7 @@ fun IdleScreen(
             // Below the dot's line, not beside it: the dot speaks for the pairing,
             // never for the warning.
             val hint = if (doorbell == DoorbellFace.UNANSWERED) doorbellReason else null
+            if (hint != null) LogUiError(where = "idle", what = wakeHintText(hint))
             FlickSwap(target = hint, label = "idleWakeHint") { why ->
                 if (why != null) {
                     Text(

@@ -69,6 +69,7 @@ import com.flick.sender.ui.theme.rememberReduceMotion
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import com.flick.sender.util.ReportUiError
 
 /**
  * The remote's middle segment: which of the film's audio tracks the TV plays, and the A/V
@@ -157,6 +158,7 @@ private fun AudioDelayContent(controller: FlickController, onDismiss: () -> Unit
                 },
             )
             if (listing.notSwitched) {
+                ReportUiError(where = "audio", what = R.string.audio_track_not_switched)
                 Spacer(Modifier.height(10.dp))
                 Text(
                     stringResource(R.string.audio_track_not_switched),

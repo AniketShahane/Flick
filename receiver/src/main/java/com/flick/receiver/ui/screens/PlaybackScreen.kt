@@ -1,5 +1,6 @@
 package com.flick.receiver.ui.screens
 
+import com.flick.receiver.util.LogUiError
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.BoundsTransform
@@ -676,35 +677,15 @@ fun PlaybackScreen(
         // The band's event slot, in the same place and the same vocabulary as the two
         // cards above, and sequenced against them by `BandNoticePolicy` — never placed
         // clear of them, because all three are one queue and never two cards.
-        var retainedBandNotice by remember { mutableStateOf<BandNotice?>(null) }
-        LaunchedEffect(bandNotice) { if (bandNotice != null) retainedBandNotice = bandNotice }
-        AnimatedVisibility(
-            visible = bandNotice != null,
-            enter = if (reducedMotion) {
-                EnterTransition.None
-            } else {
-                fadeIn(FlickMotion.chromeFadeIn()) + scaleIn(
-                    initialScale = 0.96f,
-                    animationSpec = FlickMotion.flickSettleSpatial(),
-                )
-            },
-            exit = if (reducedMotion) {
-                ExitTransition.None
-            } else {
-                fadeOut(FlickMotion.chromeFadeOut()) + scaleOut(
-                    targetScale = 1.02f,
-                    animationSpec = FlickMotion.flickSettleSpatial(),
-                )
-            },
-            label = "bandNotice",
+        BandNoticeSlot(
+            bandNotice = bandNotice,
+            reducedMotion = reducedMotion,
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .padding(safeArea)
                 // Clears the 32.2 dp top-chrome pill row plus a sibling gap.
                 .padding(top = 42.dp),
-        ) {
-            retainedBandNotice?.let { BandNoticeCard(notice = it) }
-        }
+        )
 
         // Top end, out of the band's column, so it never queues behind or covers a band
         // card while it waits out a reconnect.
@@ -2416,6 +2397,7 @@ internal fun audioSilentFormatLabel(mimeType: String?): String? = when (mimeType
 @Composable
 private fun SilentAudioCard(mimeType: String, modifier: Modifier = Modifier) {
     val format = audioSilentFormatLabel(mimeType)
+    LogUiError(where = "playback", what = R.string.audio_silent_title)
     val spoken = if (format != null) {
         stringResource(R.string.audio_silent_card_description, format)
     } else {
@@ -2478,6 +2460,7 @@ private fun SilentAudioCard(mimeType: String, modifier: Modifier = Modifier) {
  */
 @Composable
 private fun ReconnectingCard(deviceLabel: String, stalled: Boolean, modifier: Modifier = Modifier) {
+    LogUiError(where = "playback", what = R.string.notice_reconnecting_title)
     val spoken = stringResource(
         if (stalled) R.string.notice_reconnecting_stalled_description else R.string.notice_reconnecting_description,
         deviceLabel,
@@ -2508,8 +2491,49 @@ private fun ReconnectingCard(deviceLabel: String, stalled: Boolean, modifier: Mo
     }
 }
 
+/**
+ * The band's event card. Shows the live notice while there is one and the last one only
+ * while it leaves, so a card's `ui_error` names the notice actually shown.
+ */
+@Composable
+internal fun BandNoticeSlot(bandNotice: BandNotice?, reducedMotion: Boolean, modifier: Modifier = Modifier) {
+    var retainedBandNotice by remember { mutableStateOf<BandNotice?>(null) }
+    LaunchedEffect(bandNotice) { if (bandNotice != null) retainedBandNotice = bandNotice }
+    AnimatedVisibility(
+        visible = bandNotice != null,
+        enter = if (reducedMotion) {
+            EnterTransition.None
+        } else {
+            fadeIn(FlickMotion.chromeFadeIn()) + scaleIn(
+                initialScale = 0.96f,
+                animationSpec = FlickMotion.flickSettleSpatial(),
+            )
+        },
+        exit = if (reducedMotion) {
+            ExitTransition.None
+        } else {
+            fadeOut(FlickMotion.chromeFadeOut()) + scaleOut(
+                targetScale = 1.02f,
+                animationSpec = FlickMotion.flickSettleSpatial(),
+            )
+        },
+        label = "bandNotice",
+        modifier = modifier,
+    ) {
+        (bandNotice ?: retainedBandNotice)?.let { BandNoticeCard(notice = it) }
+    }
+}
+
 @Composable
 private fun BandNoticeCard(notice: BandNotice, modifier: Modifier = Modifier) {
+    LogUiError(
+        where = "playback",
+        what = when (notice) {
+            BandNotice.AudioRestart -> R.string.notice_audio_restart_title
+            BandNotice.SubtitleDropped -> R.string.notice_subtitle_dropped_title
+            BandNotice.TurnUnavailable -> R.string.notice_turn_unavailable_description
+        },
+    )
     val spoken = stringResource(
         when (notice) {
             BandNotice.AudioRestart -> R.string.notice_audio_restart_description
@@ -2608,6 +2632,7 @@ private fun BufferingOverlay(
                 BufferingWords(BufferingPlate.TOPPING_UP, device, Modifier.clearAndSetSemantics { })
                 BufferingWords(BufferingPlate.STALLED, device, Modifier.clearAndSetSemantics { })
                 FlickSwap(target = plate, contentAlignment = Alignment.Center, label = "bufferingWords") { p ->
+                    if (p == BufferingPlate.STALLED) LogUiError(where = "playback", what = R.string.buffering_stalled_title)
                     BufferingWords(p, device)
                 }
             },
