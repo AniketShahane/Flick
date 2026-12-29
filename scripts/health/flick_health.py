@@ -60,6 +60,7 @@ NORMAL_EXITS = {
 }
 HIGH_EXITS = {"ANR", "CRASH", "CRASH_NATIVE"}
 MEDIUM_EXITS = {"LOW_MEMORY", "EXCESSIVE_RESOURCE_USAGE", "INITIALIZATION_FAILURE", "DEPENDENCY_DIED"}
+CACHED_IMPORTANCE = 400  # ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED
 # Per-event vocabularies, read from the emitters (see the module docstring of each list).
 # audio_track result (receiver AudioTrackPick + "unconfirmed"): only these are failures.
 AUDIO_OK = {"apply", "already_selected", "ok"}
@@ -664,7 +665,8 @@ class Versions:
         if not points:
             return None
         index = bisect.bisect_right(points, (ms, float("inf"))) - 1
-        return points[max(index, 0)][1]
+        # Before the first known point the build is unknown: an older build wrote no version.
+        return points[index][1] if index >= 0 else None
 
     def label(self, code):
         if code is None:
@@ -850,7 +852,9 @@ def analyze(loaded: Loaded, since: int | None, until: int | None, ref_ms: int, b
             elif e.name == "cast_ready":
                 open_start = None
             elif e.name == "cast_failed":
-                never_phone.append((e, "failed:" + str(safe(e.get("code", "none")))))
+                # After cast_ready the cast played: a later failure (the TV left Flick) is not a start.
+                if open_start is not None:
+                    never_phone.append((e, "failed:" + str(safe(e.get("code", "none")))))
                 open_start = None
         if open_start is not None:
             unresolved_phone = 1
@@ -1070,7 +1074,9 @@ def analyze(loaded: Loaded, since: int | None, until: int | None, ref_ms: int, b
                 frame = safe_frame(line.strip())
                 if frame:
                     break
-            exits.append({"device": device, "ts": ts, "reason": reason, "frame": frame})
+            importance = re.search(r"\bimportance=(\d+)", text)
+            exits.append({"device": device, "ts": ts, "reason": reason, "frame": frame,
+                          "importance": int(importance.group(1)) if importance else None})
 
     system = defaultdict(lambda: {"fatal": [], "anr": [], "errors": Counter()})
     for device in devices:
@@ -1340,7 +1346,10 @@ def analyze(loaded: Loaded, since: int | None, until: int | None, ref_ms: int, b
             continue
         exit_groups[(x["device"], x["reason"])].append(x)
     for (device, reason), items in exit_groups.items():
-        severity = "high" if reason in HIGH_EXITS else "medium" if reason in MEDIUM_EXITS else "low"
+        # IMPORTANCE_CACHED (400) and above: Android reclaiming a background process, which is normal.
+        background = all(x["importance"] is not None and x["importance"] >= CACHED_IMPORTANCE for x in items)
+        severity = "high" if reason in HIGH_EXITS else \
+            "medium" if reason in MEDIUM_EXITS and not background else "low"
         title = ("Crash exit with no journal crash line (%s)" % device) if reason == "CRASH" else \
             "Abnormal exit %s (%s)" % (safe(reason), device)
         add(Finding(severity, "exit:%s:%s" % (device, reason), title, [(x["device"], x["ts"]) for x in items], versions))
@@ -1507,7 +1516,8 @@ def analyze(loaded: Loaded, since: int | None, until: int | None, ref_ms: int, b
     high = sum(1 for f in findings if f.severity == "high")
     medium = sum(1 for f in findings if f.severity == "medium")
     metrics["headline"] = "All good" if not high and not medium else (
-        "%d high, %d medium: %s" % (high, medium, "; ".join(f.title for f in findings[:3])))
+        "%d high, %d medium: %s" % (high, medium, "; ".join(
+            f.title for f in [f for f in findings if f.severity in ("high", "medium")][:3])))
     return metrics
 
 

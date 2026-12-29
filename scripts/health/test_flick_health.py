@@ -151,7 +151,7 @@ class ParsingTest(Fixture):
             "snapshot": ["app: 1.0.500", "version_code: 500", "battery_unrestricted: true", "wifi_band: 5"],
             "journal": ["%s cast_start retry=none" % t(1), "%s cast_ready startup_ms=900" % t(1, 1)],
             "log": ["%s E [ws] control lost EOFException" % t(1, 2), "%s W [ws] slow" % t(1, 3)],
-            "exits": ["%s reason=LOW_MEMORY status=0 importance=400 pss_kb=1 rss_kb=2 description=none" % t(1, 4)],
+            "exits": ["%s reason=LOW_MEMORY status=0 importance=125 pss_kb=1 rss_kb=2 description=none" % t(1, 4)],
             "system": ["--------- beginning of main",
                        "%s  1234  5678 E SomeTag: something broke" % st(1, 5)],
         }
@@ -190,7 +190,8 @@ class ParsingTest(Fixture):
 class ReassemblyAndDedupeTest(Fixture):
     def test_parts_are_joined_and_a_trace_crosses_them(self):
         head = ["%s E [crash] uncaught thread=main type=IllegalStateException" % t(3)]
-        p1 = batch_text(6, {"phone": {"journal": ["%s crash thread=main type=IllegalStateException" % t(3)],
+        p1 = batch_text(6, {"phone": {"journal": ["%s app_start kind=cold first_frame_ms=400 version_code=500" % t(2),
+                                                  "%s crash thread=main type=IllegalStateException" % t(3)],
                                       "log": head}}, k=1, n=2)
         tail = ["%s E [crash] java.lang.IllegalStateException: %s" % (t(3), SECRET),
                 "%s E [crash]     at android.os.Handler.dispatch(Handler.java:1)" % t(3),
@@ -294,6 +295,23 @@ class MetricsTest(Fixture):
         self.assertEqual(m["casts"]["never_played"], 2)
         finding = [f for f in m["findings"] if f["key"] == "never_played"][0]
         self.assertEqual((finding["severity"], finding["count"]), ("high", 2))
+
+    def test_failure_after_ready_played_in_old_phone_lines(self):
+        """An older build's cast_failed after cast_ready (the TV left Flick mid-film) is not a failed start."""
+        phone = {"journal": [
+            "%s cast_start retry=none" % t(1),
+            "%s cast_ready startup_ms=1000" % t(1, 1),
+            "%s cast_failed code=tv_backgrounded origin=RECEIVER before_start=false http_status=0" % t(3),
+            "%s cast_start retry=none" % t(4),
+            "%s cast_failed code=tv_backgrounded origin=RECEIVER before_start=true http_status=0" % t(4, 5),
+        ]}
+        self.write_batch(8, batch_text(8, {"phone": phone, "TV 1": {}}))
+        m = self.run_tool()
+        p = m["casts"]["phone"]
+        self.assertEqual((p["started"], p["reached_playing"], p["failed"]), (2, 1, 2))
+        self.assertEqual(p["never_played_by_reason"], {"failed:tv_backgrounded": 1})
+        finding = [f for f in m["findings"] if f["key"] == "never_played"][0]
+        self.assertEqual(finding["count"], 1)
 
     def test_never_played_from_cast_summaries(self):
         phone = {"journal": [
@@ -477,6 +495,28 @@ class MetricsTest(Fixture):
         self.assertEqual(crash["count"], 2)
         self.assertEqual(crash["versions"], ["1.0.499 (499)", "1.0.500 (500)"])
         self.assertEqual(len(crash["pointers"]), 2)
+
+    def test_lines_before_the_first_version_have_no_version(self):
+        """An older build writes no app_start: its lines must not take the later build's version."""
+        phone = {"journal": ["%s crash thread=other type=IllegalStateException" % t(1),
+                             "%s app_start kind=cold first_frame_ms=300 version_code=531" % t(5),
+                             "%s crash thread=other type=NullPointerException" % t(6)]}
+        self.write_batch(7, batch_text(7, {"phone": phone, "TV 1": {}}, phone_version=("1.0.531", 531)))
+        m = self.run_tool()
+        before = [f for f in m["findings"] if f["key"] == "crash:phone:IllegalStateException"][0]
+        after = [f for f in m["findings"] if f["key"] == "crash:phone:NullPointerException"][0]
+        self.assertEqual(before["versions"], [])
+        self.assertEqual(after["versions"], ["1.0.531 (531)"])
+
+    def test_background_low_memory_exit_is_low(self):
+        """IMPORTANCE_CACHED and above is Android reclaiming a background process."""
+        cached = ["%s reason=LOW_MEMORY status=0 importance=400 pss_kb=0 rss_kb=1 description=none" % t(h) for h in (1, 2)]
+        self.write_batch(6, batch_text(6, {"phone": {"exits": cached}, "TV 1": {
+            "exits": ["%s reason=LOW_MEMORY status=0 importance=125 pss_kb=0 rss_kb=1 description=none" % t(3)]}}))
+        m = self.run_tool()
+        self.assertIn("exit:phone:LOW_MEMORY", self.keys(m, "low"))
+        self.assertIn("exit:TV 1:LOW_MEMORY", self.keys(m, "medium"))
+        self.assertNotIn("(phone)", m["headline"])  # The headline names only high and medium findings.
 
     def test_system_fatal_without_journal_crash(self):
         system = ["%s  100  100 E AndroidRuntime: FATAL EXCEPTION: main" % st(3),
