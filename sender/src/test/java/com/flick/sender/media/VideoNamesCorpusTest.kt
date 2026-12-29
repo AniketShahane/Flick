@@ -14,7 +14,7 @@ class VideoNamesCorpusTest {
 
     @Test fun everyCorpusNameSimplifiesToItsTitle() {
         val failures = Corpus.mapNotNull { (name, expected) ->
-            val shown = VideoNames.parseUncached(name).displayName
+            val shown = VideoNames.parseStrictForTest(name).displayName
             if (shown == expected) null else "$name\n    expected: $expected\n    shown:    $shown"
         }
         if (failures.isNotEmpty()) fail("${failures.size} names simplified wrongly:\n" + failures.joinToString("\n"))
@@ -23,7 +23,7 @@ class VideoNamesCorpusTest {
     @Test fun noCorpusNameShowsATechnicalTag() {
         // `Remux.mkv` and `The Atmos Show` are names whose only words are tag-like.
         val leaks = Corpus.filter { (_, expected) -> leakIn(expected) == null }.mapNotNull { (name, _) ->
-            val shown = VideoNames.parseUncached(name).displayName
+            val shown = VideoNames.parseStrictForTest(name).displayName
             leakIn(shown)?.let { "$name -> $shown (\"$it\")" }
         }
         if (leaks.isNotEmpty()) fail("${leaks.size} names still show a tag:\n" + leaks.joinToString("\n"))
@@ -43,7 +43,7 @@ class VideoNamesCorpusTest {
             if (year == null && title.endsWith("German") && tags.substringBefore(' ') in LanguageLeads) continue
             for (case in Cases) {
                 val name = case.apply(compose(title, year, tags, separator)) + ".mkv"
-                val parsed = VideoNames.parseUncached(name)
+                val parsed = VideoNames.parseStrictForTest(name)
                 val expected = if (year == null) title else "$title (2019)"
                 checked++
                 val matches = parsed.displayName.equals(expected, ignoreCase = true) &&
@@ -66,12 +66,36 @@ class VideoNamesCorpusTest {
             for (marker in listOf("S02E05", "s02e05", "2x05")) {
                 val name = listOf(title.replace(" ", separator), marker, tags.replace(" ", separator))
                     .joinToString(separator) + ".mkv"
-                val parsed = VideoNames.parseUncached(name)
+                val parsed = VideoNames.parseStrictForTest(name)
                 val ok = parsed.displayName == "$title S02E05" && parsed.season == 2 && parsed.episode == 5
                 if (!ok) failures += "$name -> ${parsed.displayName}"
             }
         }
         if (failures.isNotEmpty()) fail("${failures.size} episode names went wrong:\n" + failures.take(40).joinToString("\n"))
+    }
+
+    /** Names built at random from title words, tags, markers, brackets and separators. */
+    @Test fun noNameMakesTheParserThrowOrShowNothing() {
+        val random = java.util.Random(20_261_229)
+        val pieces = FuzzPieces + Titles.flatMap { it.split(' ') } + TagTails.flatMap { it.split(' ') }
+        val failures = mutableListOf<String>()
+        repeat(30_000) {
+            val name = buildString {
+                repeat(1 + random.nextInt(9)) {
+                    if (isNotEmpty()) append(Joints[random.nextInt(Joints.size)])
+                    append(pieces[random.nextInt(pieces.size)])
+                }
+                append(".mkv")
+            }
+            val parsed = try {
+                VideoNames.parseStrictForTest(name)
+            } catch (e: RuntimeException) {
+                failures += "$name threw $e"
+                return@repeat
+            }
+            if (parsed.displayName.isBlank()) failures += "$name showed nothing"
+        }
+        if (failures.isNotEmpty()) fail("${failures.size} names broke the parser:\n" + failures.take(40).joinToString("\n"))
     }
 
     private fun compose(title: String, year: String?, tags: String, separator: String): String {
@@ -98,6 +122,16 @@ class VideoNamesCorpusTest {
         val Separators = listOf(" ", ".", "_")
 
         val LanguageLeads = setOf("Dual", "Hindi")
+
+        val Joints = listOf(" ", ".", "_", "-", " - ", "[", "]", "(", ")", "", "+", " .")
+
+        val FuzzPieces = listOf(
+            "S01E01", "S01", "E01", "Season", "Episode", "Ep", "2", "01", "1x02", "2019", "1984", "2049",
+            "Complete", "The", "A", "Web", "WEB", "English", "GERMAN", "3D", "Clean", "Rip", "Proper",
+            "-", "–", "(2019)", "[1080p]", "www.Example.com", "@Channel", "Join", "4K", "HDR", "DV", "x264",
+            "10bit", "5.1", "2.5GB", "Extended", "Director's", "Cut", "Final", "IV", "Vol.", "Part", "...",
+            "#", "*", "%20", "Galaxy", "S23", "Dual", "Audio", "END", "v2", "[ABCD1234]", "【", "】", "&",
+        )
 
         val YearForms = listOf(null, "2019", "(2019)", "[2019]")
 
@@ -230,7 +264,7 @@ class VideoNamesCorpusTest {
             (1995) Movie Name	Movie Name (1995)
             (500).Days.Of.Movie.(2009).DTS.1080p.BluRay.x264.NLsubs	(500) Days Of Movie (2009)
             Fear Street 1994 (2021) 1080p WEBRip 5.1 x264 -YTS	Fear Street 1994 (2021)
-            [MTBB] Kimi no Na wa. (2016) v2 [97681524].mkv	Kimi no Na wa (2016)
+            [MTBB] Kimi no Na wa. (2016) v2 [97681524].mkv	Kimi no Na wa. (2016)
             [sam] Toward the Terra (1980) [BD 1080p TrueHD].mkv	Toward the Terra (1980)
             [sam] Goblin Slayer - Goblin's Crown [BD 1080p FLAC] [CD298D48].mkv	Goblin Slayer - Goblin's Crown
             [naiyas] Fate Stay Night - Unlimited Blade Works Movie [BD 1080P HEVC10 QAACx2 Dual Audio]	Fate Stay Night - Unlimited Blade Works Movie
@@ -379,6 +413,130 @@ class VideoNamesCorpusTest {
             Movie.Name.Season.1.E.3.720p.mkv	Movie Name S01E03
             Interstellar.DD.5.1.mkv	Interstellar
             Interstellar.TrueHD.7.1.Atmos.mkv	Interstellar
+            The.Rip.2026.1080p.NF.WEB-DL.DDP5.1.Atmos.H.264-FLUX.mkv	The Rip (2026)
+            The Rip (2026) [1080p] [WEBRip] [5.1] [YTS.MX].mp4	The Rip (2026)
+            Get.Real.1998.1080p.WEB-DL.mkv	Get Real (1998)
+            Get Real (1998) 1080p BluRay.mkv	Get Real (1998)
+            Keeping.It.Real.2001.1080p.mkv	Keeping It Real (2001)
+            The.Festival.2018.1080p.WEB-DL.mkv	The Festival (2018)
+            The.Real.S01E01.720p.HDTV.mkv	The Real S01E01
+            Get.Real.S01E01.mkv	Get Real S01E01
+            For Real 1080p.mkv	For Real
+            Plan A (2021).mkv	Plan A (2021)
+            Plan.A.2021.1080p.WEB-DL.mkv	Plan A (2021)
+            Plan A (2019) - S01E01 - Pilot.mkv	Plan A (2019) S01E01
+            Grade A (2019).mkv	Grade A (2019)
+            Game of Thrones - The Complete Season 3 [HDTV].mkv	Game of Thrones S03
+            Friends.The.Complete.Series.1080p.BluRay.mkv	Friends
+            CHARLOTTES WEB (2006) 1080p BLURAY.mkv	CHARLOTTES WEB (2006)
+            MADAME WEB (2024) 1080p HDTS.mkv	MADAME WEB (2024)
+            MADAME.WEB.2024.1080p.WEB-DL.mkv	MADAME WEB (2024)
+            JOHNNY.ENGLISH.1080p.BLURAY.X264.mkv	JOHNNY ENGLISH
+            THE.GOOD.GERMAN.1080p.BLURAY.mkv	THE GOOD GERMAN
+            THE DUTCH 1080p BLURAY.mkv	THE DUTCH
+            Star Wars Episode 4 (1977).mkv	Star Wars Episode 4 (1977)
+            Star.Wars.Episode.4.1977.1080p.mkv	Star Wars Episode 4 (1977)
+            Star Wars - Episode 4 - A New Hope (1977) 1080p.mkv	Star Wars - Episode 4 - A New Hope (1977)
+            Star Wars Ep 4 (1977).mkv	Star Wars Ep 4 (1977)
+            Naruto Shippuden Ep 107 - Strange Bedfellows.mkv	Naruto Shippuden E107
+            Rocky - 2 (1979).mkv	Rocky - 2 (1979)
+            Golmaal - 3 (2010) Hindi 720p.mkv	Golmaal - 3 (2010)
+            Housefull - 4 (2019) 1080p.mkv	Housefull - 4 (2019)
+            Open.Season.2.1080p.BluRay.mkv	Open Season 2
+            Open Season 2 1080p.mkv	Open Season 2
+            Show Name - Season 2 [1080p].mkv	Show Name S02
+            [Judas] Show (Season 2) [1080p].mkv	Show S02
+            Step.Up.3D.1080p.BluRay.mkv	Step Up 3D
+            Piranha.3D.1080p.BluRay.x264.mkv	Piranha 3D
+            Saw.3D.1080p.BluRay.mkv	Saw 3D
+            Come.Clean.1080p.WEB-DL.mkv	Come Clean
+            Jackass 3D 1080p.mkv	Jackass 3D
+            Avatar.2009.3D.HSBS.1080p.mkv	Avatar (2009)
+            Movie.Name.3D.Half-SBS.1080p.mkv	Movie Name
+            8-Bit Christmas (2021).mkv	8-Bit Christmas (2021)
+            8-Bit.Christmas.2021.1080p.WEB.mkv	8-Bit Christmas (2021)
+            8 Bit Christmas 2021 1080p.mkv	8 Bit Christmas (2021)
+            Queen.Live - Wembley 1986.mkv	Queen Live - Wembley (1986)
+            Coldplay.Live - Buenos Aires (2018).mkv	Coldplay Live - Buenos Aires (2018)
+            Hello.World - The Movie (2019).mkv	Hello World - The Movie (2019)
+            Monsters, Inc. (2001).mkv	Monsters, Inc. (2001)
+            Jr. (2020).mkv	Jr. (2020)
+            Kimi no Na wa. (2016).mkv	Kimi no Na wa. (2016)
+            Ready or Not... (2019).mkv	Ready or Not... (2019)
+            Tick, Tick... Boom! (2021).mkv	Tick, Tick... Boom! (2021)
+            #Alive (2020).mkv	#Alive (2020)
+            #Selfie (2014).mkv	#Selfie (2014)
+            *batteries not included (1987).mkv	*Batteries Not Included (1987)
+            K.G.F Chapter 2 (2022).mkv	K.G.F Chapter 2 (2022)
+            [Moozzi2] Kimi no Na wa. (Your Name.) [BD 1080p].mkv	Kimi no Na wa. (Your Name.)
+            E3.2019.Press.Conference.1080p.mkv	E3 (2019)
+            Episode 1.mp4	Episode 1
+            S01 - E03 - Fifty-Fifty.mkv	S01E03
+            (Movie Name) 2019 1080p.mkv	Movie Name (2019)
+            Movie Name Full HD.mkv	Movie Name
+            Movie Name (Full HD 1080p).mkv	Movie Name
+            Movie Name Ultra HD.mkv	Movie Name
+            Movie Name 4K Ultra HD.mkv	Movie Name
+            Movie Name Dolby Atmos 1080p.mkv	Movie Name
+            Movie Name Dolby Digital 5.1.mkv	Movie Name
+            Movie Name BR Rip.mkv	Movie Name
+            Animal Full Movie HD 1080p.mkv	Animal
+            Movie Name 60 fps.mp4	Movie Name
+            Movie Name 4K 60 FPS.mp4	Movie Name
+            Movie Name 700 MB.mkv	Movie Name
+            Movie Name 640 Kbps.mkv	Movie Name
+            Movie Name 1080 60fps.mkv	Movie Name
+            Movie Name 4K60.mp4	Movie Name
+            Movie Name 4k60fps.mp4	Movie Name
+            Movie Name HFR.mkv	Movie Name
+            Movie Name SBS.mkv	Movie Name
+            Movie Name Open Matte.mkv	Movie Name
+            Movie Name IMAX Enhanced.mkv	Movie Name
+            Movie Name DV P8.mkv	Movie Name
+            Movie Name Dolby Vision Profile 8.1.mkv	Movie Name
+            Movie Name NF.mkv	Movie Name
+            Movie Name Netflix.mkv	Movie Name
+            Movie Name Disney+.mkv	Movie Name
+            Movie Name HBO Max.mkv	Movie Name
+            Movie Name Hotstar.mkv	Movie Name
+            Movie Name (Hindi).mkv	Movie Name
+            Movie Name (English) 1080p.mkv	Movie Name
+            Movie Name [English] [1080p].mkv	Movie Name
+            @ExampleChannel - Jawan (2023) 1080p.mkv	Jawan (2023)
+            Join @xyz Jawan 2023 1080p.mkv	Jawan (2023)
+            TG@Example_Hub - Jawan (2023).mkv	Jawan (2023)
+            1XBET Jawan 2023.mkv	Jawan 2023
+            1XBET - Movie Name (2019).mkv	Movie Name (2019)
+            Movierulz - Leo (2023) 1080p.mkv	Leo (2023)
+            OxTorrent.com Movie Name 2019 1080p.mkv	Movie Name (2019)
+            Torrent9.ws Movie Name 2019.mkv	Movie Name 2019
+            www_TamilBlasters_lol_Leo_2023_1080p.mkv	Leo (2023)
+            TamilBlasters_Leo_2023_1080p.mkv	Leo (2023)
+            Downloaded from site.com - Movie Name (2019).mkv	Movie Name (2019)
+            YTS.MX Movie Name (2019).mp4	Movie Name (2019)
+            4K HDR Movie Name (2019).mkv	Movie Name (2019)
+            HDR - Movie Name.mkv	Movie Name
+            2019 - Movie Name 1080p.mkv	Movie Name (2019)
+            Inception+2010+1080p+BluRay.mkv	Inception (2010)
+            Inception%202010%201080p.mkv	Inception (2010)
+            Frieren - 28 END [1080p].mkv	Frieren E28
+            Nisekoi - 20 Final.mkv	Nisekoi E20
+            [Group] Show Name - 01 - Episode Title [1080p].mkv	Show Name E01
+            Galaxy S23 4K.mp4	Galaxy S23
+            Samsung Galaxy S25 Ultra 8K Demo.mp4	Samsung Galaxy S25 Ultra 8K Demo
+            e.t.the.extra-terrestrial.1982.1080p.mkv	E.T. the Extra-Terrestrial (1982)
+            s.w.a.t.2017.s01e01.720p.mkv	S.W.A.T. (2017) S01E01
+            Movie Name.2019.1080p.mkv	Movie Name (2019)
+            1. Детские игры. 1988. 1080p. HEVC. 10bit..mkv	1. Детские игры (1988)
+            Prehistoric park.3iz6.Supercroc.DVDRip.Xvid.avi	Prehistoric park 3iz6 Supercroc
+            Safe .Title.2024.1080p.WEB.mp4	Safe Title (2024)
+            The Sample (2014) 1080p.mkv	The Sample (2014)
+            Movie.Name.PROPER.2019.1080p.mkv	Movie Name (2019)
+            Movie.Name.2019.PROPER.1080p.mkv	Movie Name (2019)
+            Movie Name REMASTERED 1080p.mkv	Movie Name
+            Movie Name Remastered 4K.mkv	Movie Name
+            [REC] (2007) 1080p.mkv	[REC] (2007)
+            [REC] S01E01.mkv	[REC] S01E01
         """.trimIndent().lines().filter(String::isNotBlank).map { line ->
             val (name, expected) = line.split('\t').also { check(it.size == 2) { "bad row: $line" } }
             name to expected
