@@ -115,8 +115,11 @@ class VideoNamesTest {
         assertEquals("Spider-Man", parsed.searchQuery)
     }
 
-    @Test fun oneTechnicalTokenIsNotEnoughToRewriteANoYearName() {
-        assertEquals("Spider-Man.1080p", VideoNames.parse("Spider-Man.1080p.mkv").displayName)
+    @Test fun aSingleTechnicalTagIsStillRemoved() {
+        assertEquals("Spider-Man", VideoNames.parse("Spider-Man.1080p.mkv").displayName)
+        assertEquals("Spider-Man", VideoNames.parse("Spider-Man 10bit.mkv").displayName)
+        // A name hyphenated throughout reads every hyphen as a space.
+        assertEquals("Spider Man", VideoNames.parse("Spider-Man-1080p.mkv").displayName)
         assertEquals("Spider-Man", VideoNames.parse("Spider-Man.mkv").displayName)
     }
 
@@ -133,15 +136,18 @@ class VideoNamesTest {
         assertEquals(2017, parsed.year)
     }
 
-    @Test fun humanTitlesWithYearsAreNotRewrittenWithoutSceneEvidence() {
+    @Test fun yearsThatBelongToTheTitleStayInIt() {
         assertEquals("Class of 1984", VideoNames.parse("Class of 1984.mp4").displayName)
         assertEquals("2001 A Space Odyssey", VideoNames.parse("2001 A Space Odyssey.mp4").displayName)
-        assertEquals("Class.of.1984", VideoNames.parse("Class.of.1984.mp4").displayName)
-        assertEquals("Future.City.2049", VideoNames.parse("Future.City.2049.mp4").displayName)
+        val dotted = VideoNames.parse("Class.of.1984.mp4")
+        assertEquals("Class of 1984", dotted.displayName)
+        assertNull(dotted.year)
+        assertEquals("Future City 2049", VideoNames.parse("Future.City.2049.mp4").displayName)
+        assertNull(VideoNames.parse("Future.City.2049.mp4").year)
     }
 
     @Test fun humanPartTitleIsNotMistakenForReleaseNoise() {
-        assertEquals("My.Part.2", VideoNames.parse("My.Part.2.mp4").displayName)
+        assertEquals("My Part 2", VideoNames.parse("My.Part.2.mp4").displayName)
     }
 
     @Test fun anAlreadyHumanTitleOnlyLosesItsExtension() {
@@ -150,16 +156,18 @@ class VideoNamesTest {
         assertEquals("Quarterly Service Overview", parsed.searchQuery)
     }
 
-    @Test fun arbitraryLocalSeparatorsArePreservedOnTheSafeDisplayFallback() {
+    @Test fun homeVideoNamesKeepTheirWordsAndHyphensButNotTheirSeparators() {
         assertEquals("family-trip-day-one", VideoNames.parse("family-trip-day-one.mov").displayName)
         val snake = VideoNames.parse("family_trip_day_two.mp4")
-        assertEquals("family_trip_day_two", snake.displayName)
+        assertEquals("family trip day two", snake.displayName)
         assertEquals("family trip day two", snake.searchQuery)
+        assertEquals("Too Many Cooks Adult Swim", VideoNames.parse("Too Many Cooks _ Adult Swim.mp4").displayName)
     }
 
-    @Test fun onlyTheFinalVideoExtensionIsRemoved() {
-        assertEquals("clip.mp4", VideoNames.parse("clip.mp4.mov").displayName)
-        assertEquals("clip.mp4.backup", VideoNames.parse("clip.mp4.backup").displayName)
+    @Test fun theFinalVideoExtensionGoesAndAnInnerContainerNameIsATag() {
+        assertEquals("Holiday", VideoNames.parse("Holiday.MOV").displayName)
+        assertEquals("Holiday", VideoNames.parse("Holiday.mp4.mov").displayName)
+        assertEquals("Holiday", VideoNames.parse("Holiday.mkv.backup").displayName)
     }
 
     @Test fun messagingCameraAndGeneratorIdsAreDisplayOnlyNotTextQueries() {
