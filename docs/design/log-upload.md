@@ -1,7 +1,7 @@
-# Flick logs v2: a week of logs, a daily upload, a weekly check
+# Flick logs v2: a week of logs, a daily upload, a daily check
 
 Status: **approved 2026-12-28** (plan: phone uploads masked phone and TV logs once a day to a
-private GitHub repository; a weekly check reads them, reports, and fixes what is wrong). This
+private GitHub repository; a daily check reads them, reports, and fixes what is wrong). This
 is the binding contract for both modules. It extends `logs-channel.md` (v1), whose wire
 protocol (`/logs`), bundle layout (§7) and masking (§8) are unchanged except where §2 and §6
 below say so.
@@ -16,8 +16,8 @@ below say so.
    puts it in a **private** GitHub repository the person names, with a fine-grained token the
    person pastes on the phone (§4–§7). Off until a token is saved. The TV changes nothing on
    the wire: its logs reach GitHub through the phone's copies (`logs-channel.md` §6).
-4. **Weekly check.** A scheduled session reads the week's batches; `docs/health-check.md`
-   describes it. It is not part of either app.
+4. **Health check.** A scheduled session reads each day's batches, and on Mondays the whole
+   week's; `docs/health-check.md` describes it. It is not part of either app.
 
 Not in Play builds: `BuildConfig.LOG_UPLOAD` is `!playStore`, like `TV_SETUP`. Retention and
 fuller logging are in every build.
@@ -40,7 +40,7 @@ fuller logging are in every build.
 
 New journal events, in `IncidentLine` / `JournalLine` grammar (values are booleans, numbers
 or tokens; never a name, title, path, address, id or key). Fields may be added; none may be
-removed or renamed, and the weekly tool (`scripts/health/flick_health.py`) reads exactly the
+removed or renamed, and the health tool (`scripts/health/flick_health.py`) reads exactly the
 vocabulary below, so a change here changes the tool too. A number that was never measured is
 **left out**, never written as `-1` (exceptions: `tv_version` and `token_days` use `-1` for
 "unknown"; `from_code`/`to_code` are `-1` on the phone and left out on the TV when unknown,
