@@ -264,7 +264,7 @@ class VideoNamesCorpusTest {
             (1995) Movie Name	Movie Name (1995)
             (500).Days.Of.Movie.(2009).DTS.1080p.BluRay.x264.NLsubs	(500) Days Of Movie (2009)
             Fear Street 1994 (2021) 1080p WEBRip 5.1 x264 -YTS	Fear Street 1994 (2021)
-            [MTBB] Kimi no Na wa. (2016) v2 [97681524].mkv	Kimi no Na wa. (2016)
+            [MTBB] Kimi no Na wa. (2016) v2 [97681524].mkv	Kimi no Na wa (2016)
             [sam] Toward the Terra (1980) [BD 1080p TrueHD].mkv	Toward the Terra (1980)
             [sam] Goblin Slayer - Goblin's Crown [BD 1080p FLAC] [CD298D48].mkv	Goblin Slayer - Goblin's Crown
             [naiyas] Fate Stay Night - Unlimited Blade Works Movie [BD 1080P HEVC10 QAACx2 Dual Audio]	Fate Stay Night - Unlimited Blade Works Movie
@@ -461,7 +461,7 @@ class VideoNamesCorpusTest {
             Hello.World - The Movie (2019).mkv	Hello World - The Movie (2019)
             Monsters, Inc. (2001).mkv	Monsters, Inc. (2001)
             Jr. (2020).mkv	Jr. (2020)
-            Kimi no Na wa. (2016).mkv	Kimi no Na wa. (2016)
+            Kimi no Na wa. (2016).mkv	Kimi no Na wa (2016)
             Ready or Not... (2019).mkv	Ready or Not... (2019)
             Tick, Tick... Boom! (2021).mkv	Tick, Tick... Boom! (2021)
             #Alive (2020).mkv	#Alive (2020)
@@ -537,6 +537,52 @@ class VideoNamesCorpusTest {
             Movie Name Remastered 4K.mkv	Movie Name
             [REC] (2007) 1080p.mkv	[REC] (2007)
             [REC] S01E01.mkv	[REC] S01E01
+            2001 - A Space Odyssey (1968).mkv	2001 - A Space Odyssey (1968)
+            1984 - Nineteen Eighty-Four (1984).mkv	1984 - Nineteen Eighty-Four (1984)
+            1883 - Season 1 Episode 1.mkv	1883 S01E01
+            MADAME WEB (2024) Hindi 1080p.mkv	MADAME WEB (2024)
+            MADAME WEB 2024 Hindi Dubbed 720p HDRip.mkv	MADAME WEB (2024)
+            CHARLOTTES WEB (2006) Dual Audio 1080p.mkv	CHARLOTTES WEB (2006)
+            DARK WEB (2019) Org Auds 720p.mkv	DARK WEB (2019)
+            Dark.WEB.2019.1080p.WEB-DL.mkv	Dark WEB (2019)
+            [TGx] 2001 A Space Odyssey 1968 1080p.mkv	2001 A Space Odyssey (1968)
+            [Group] 1917 (2019).mkv	1917 (2019)
+            [Group] 2012 (2009).mkv	2012 (2009)
+            [TGx] 1917.2019.1080p.mkv	1917 (2019)
+            [SubsPlease] 1917 - 01 (1080p) [ABCD1234].mkv	1917 E01
+            [SubsPlease] 300 - 01 (1080p).mkv	300 E01
+            [Group] Show Name - 01 (2019) [1080p].mkv	Show Name E01
+            [REC] - S01E01 - Pilot.mkv	[REC] S01E01
+            (Movie Name) 2019 1080p.mkv	Movie Name (2019)
+            Room 1080 (2019).mkv	Room 1080 (2019)
+            Flight 720 1080p.mkv	Flight 720
+            One.Piece.1080.1080p.WEB.mkv	One Piece 1080
+            Movie.Name.1080.60.fps.mkv	Movie Name
+            F1.TV Grand Prix 2023.mp4	F1 TV Grand Prix (2023)
+            24.Live Another Day S01E01.mkv	24 Live Another Day S01E01
+            The Lego Movie 2.The Second Part 2019 1080p.mkv	The Lego Movie 2 The Second Part (2019)
+            Star Wars.Episode IV.A New Hope.1977.mkv	Star Wars Episode IV A New Hope (1977)
+            Kill Bill Vol.1 2003 1080p.mkv	Kill Bill Vol 1 (2003)
+            Kill Bill Vol. 1 (2003) 1080p.mkv	Kill Bill Vol. 1 (2003)
+            Plan B.The Movie (2019).mkv	Plan B The Movie (2019)
+            Ocean's Eleven. 2001. 1080p.mkv	Ocean's Eleven (2001)
+            Movie Name. 1080p.mkv	Movie Name
+            Movie Name . 2019 . 1080p.mkv	Movie Name (2019)
+            Monsters, Inc. (2001).mkv	Monsters, Inc. (2001)
+            Ready or Not... (2019).mkv	Ready or Not... (2019)
+            S.H.I.E.L.D. (2013).mkv	S.H.I.E.L.D. (2013)
+            The Killing (Danish) S01E01.mkv	The Killing (Danish) S01E01
+            Movie Name (Hindi) (2019).mkv	Movie Name (2019)
+            Euro 2016 GB Highlights.mp4	Euro 2016 GB Highlights
+            Profile 5 (2019).mkv	Profile 5 (2019)
+            Full Movie (2019).mkv	Full Movie (2019)
+            Open Matte (2019).mkv	Open Matte (2019)
+            Ultra HD Planet (2019).mkv	Ultra HD Planet (2019)
+            From @home Video.mp4	From @home Video
+            Animal Full Movie HD 1080p.mkv	Animal
+            Movie Name Dolby Vision Profile 8.1.mkv	Movie Name
+            Jawan #2023 #Hindi #720p.mkv	Jawan (2023)
+            #Alive (2020).mkv	#Alive (2020)
         """.trimIndent().lines().filter(String::isNotBlank).map { line ->
             val (name, expected) = line.split('\t').also { check(it.size == 2) { "bad row: $line" } }
             name to expected

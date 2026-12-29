@@ -128,9 +128,10 @@ object VideoNames {
         val count = tokens.size
         val first = start.index
 
-        // A name in one case throughout gives no signal in a word's case. Judged on the words
-        // before the first technical tag, since `MADAME.WEB.1080p` has a lowercase `p`.
-        val leadWords = (first until count).asSequence().map(tokens::get).takeWhile { it.kind != Kind.STRONG }
+        // A name in one case throughout gives no signal in a word's case. Judged on the title's
+        // own words, before any tag, year or bracket: `MADAME WEB (2024) Hindi 1080p` shouts.
+        val leadWords = (first until count).asSequence().map(tokens::get)
+            .takeWhile { !it.kind.isTag && !it.isYear && it.group < 0 }
             .map { it.text }.toList()
         val cased = leadWords.any { word -> word.any(Char::isLowerCase) } && leadWords.any { word -> word.any(Char::isUpperCase) }
         val episode = (first until count).firstNotNullOfOrNull { episodeAt(tokens, it, first, start.strippedGroup) }
@@ -165,7 +166,7 @@ object VideoNames {
         val dropArticle = titleEnd < count && tokens[titleEnd].let { it.kind == Kind.SUFFIX || it.kind == Kind.EDITION } ||
             titleEnd < count && editionPhraseLength(tokens, titleEnd) > 0
         val titleText = titleText(text, tokens, start, titleEnd, cut = titleEnd < count, dropArticle = dropArticle)
-        val year = if (dated) null else yearIndex?.let { tokens[it].text.toInt() } ?: start.year
+        val year = if (dated) null else yearIndex?.let { tokens[it].yearValue } ?: start.year
         val episodeTag = chosenEpisode?.tag()
         val dateTag = if (dated) dateTag(tokens, date) else null
         if (titleText.isEmpty() && episodeTag == null && dateTag == null) return null
@@ -244,9 +245,11 @@ object VideoNames {
         val onlyInGroup: Boolean,
     ) {
         val lower: String = text.lowercase(Locale.ROOT)
-        val core: String = lower.trim('-', '–', '—').ifEmpty { lower }
+        /** `#720p`, `#Hindi`: a hashtag is read as the word it marks. */
+        val core: String = lower.trim('-', '–', '—').trimStart('#').ifEmpty { lower }
         val isDash: Boolean = text.all { it == '-' || it == '–' || it == '—' }
-        val isYear: Boolean = isYearText(text)
+        val isYear: Boolean = isYearText(text.trimStart('#'))
+        val yearValue: Int get() = text.trimStart('#').toInt()
         val kind: Kind = if (isDash) Kind.WORD else kindOf(core, group >= 0 && onlyInGroup)
         val isMetadata: Boolean get() = kind.isTag || isDash || isYear
         val charStart: Int get() = if (firstInGroup && groupStart >= 0) groupStart else start
@@ -408,32 +411,51 @@ object VideoNames {
             val lone = inside.singleOrNull()
             // `(500) Days of Summer`: a bare number in brackets is the title's, unless it is a year.
             if (lone != null && lone.text.all(Char::isDigit) && !lone.isYear) break
-            if (lone != null && lone.isYear) year = lone.text.toInt()
+            if (lone != null && lone.isYear) year = lone.yearValue
             position = close + 1
             stripped = true
         }
         var index = tokens.indexOfFirst { it.start >= position }
         if (index < 0) return null
         // `4K HDR - Movie Name`, `2019 - Movie Name 1080p`: leading tags go when a title follows.
+        // A number before a dash is the title's own when the name has a year or an episode
+        // after it: `2001 - A Space Odyssey (1968)`, `1883 - Season 1 Episode 1`.
         while (index < tokens.lastIndex && titleWordAhead(tokens, index + 1)) {
             val token = tokens[index]
-            val leadingYear = token.isYear && tokens[index + 1].isDash
+            val title = nextNonDash(tokens, index + 1)?.let(tokens::get)
+            val leadingYear = token.isYear && tokens[index + 1].isDash && year == null &&
+                title != null && title.text.any(Char::isLetter) && !title.kind.isTag &&
+                (index + 2 until tokens.size).none { tokens[it].isYear || marksEpisode(tokens[it].core) }
             if (token.kind != Kind.STRONG && !token.isDash && token.core !in LeadingTechTags && !leadingYear) break
-            if (leadingYear && year == null) year = token.text.toInt()
+            if (leadingYear) year = token.yearValue
             index++
         }
         return TitleStart(index, stripped, year)
     }
 
-    /** Whether an ordinary word, outside brackets, comes at [from] or after and before the tags start. */
+    /**
+     * Whether a title word, outside brackets, comes at [from] or after and before the technical
+     * tags start: `[TGx] 2001 A Space Odyssey 1968`, `[Group] 1917 (2019)`, `[Group] 300 - 01`.
+     * A number counts only before a year or another number (`(Movie Name) 2019 1080p`,
+     * `[Group] Show - 01 (1080p)`), and an episode ends the search, since the words after it
+     * name the episode: `[REC] - S01E01 - Pilot`.
+     */
     private fun titleWordAhead(tokens: List<Token>, from: Int): Boolean {
         for (i in from until tokens.size) {
             val token = tokens[i]
-            if (token.kind == Kind.STRONG || token.isYear || SeasonEpisode.matches(token.core)) return false
-            if (token.group < 0 && token.text.any(Char::isLetter) && !token.kind.isTag) return true
+            if (token.kind == Kind.STRONG || SeasonEpisode.matches(token.core)) return false
+            if (token.group >= 0 || token.isDash) continue
+            if (token.text.any(Char::isLetter) && !token.kind.isTag) return true
+            if (!token.text.all(Char::isDigit)) continue
+            val next = nextNonDash(tokens, i + 1)?.let(tokens::get) ?: continue
+            if (next.kind != Kind.STRONG && next.text.all(Char::isDigit)) return true
         }
         return false
     }
+
+    private fun marksEpisode(core: String): Boolean =
+        SeasonEpisode.matches(core) || CrossEpisode.matches(core) || EpisodeOnly.matches(core) ||
+            core in SeasonWords || core in EpisodeWords
 
     private fun matchingClose(text: String, open: Int): Int? {
         var depth = 0
@@ -454,8 +476,15 @@ object VideoNames {
         if (token.firstInGroup && token.kind.isTag &&
             tokens.any { it.group == token.group && (it.kind == Kind.STRONG || it.kind == Kind.WEAK_TECH) }
         ) return true
-        // `(Hindi)`, `[English]`, `(Extended)`: a bracket holding nothing but release words.
-        if (token.firstInGroup && tokens.filter { it.group == token.group }.all { it.kind.isTag }) return true
+        // `(Hindi)`, `[English]`, `(Extended)`: a bracket holding nothing but release words, save
+        // a show's own `The Killing (Danish) S01E01`.
+        if (token.firstInGroup) {
+            val group = tokens.filter { it.group == token.group }
+            val afterGroup = tokens.indexOfLast { it.group == token.group } + 1
+            val showsLanguage = group.all { it.core in Languages } && afterGroup < tokens.size &&
+                episodeAt(tokens, afterGroup, first, false) != null
+            if (group.all { it.kind.isTag } && !showsLanguage) return true
+        }
         val next = nextNonDash(tokens, index + 1)
         val following = next?.let(tokens::get)
         return when (token.kind) {
@@ -487,7 +516,7 @@ object VideoNames {
      * A release word (`Proper`, `Complete`, `Remastered`) ends the title before technical tags.
      * A year after it places the title's end after it instead (`The Sample (2014) 1080p`),
      * unless the word is in a release's capitals (`Movie.PROPER.2019`). `Web` is also a title
-     * word (`Charlotte's Web 1080p`), so only `WEB` in a name that uses both cases is the source.
+     * word (`Charlotte's Web 1080p`), so only `WEB` in a name whose title uses both cases is the source.
      */
     private fun suffixEndsTitle(token: Token, tokens: List<Token>, next: Int, first: Int, cased: Boolean): Boolean {
         val capitals = cased && token.text.length > 1 && token.text.none(Char::isLowerCase)
@@ -503,7 +532,8 @@ object VideoNames {
         var i = next
         while (i < tokens.size && tokens[i].isMetadata) {
             if (tokens[i].kind == Kind.STRONG || (tokens[i].kind == Kind.WEAK_TECH && i == tokens.lastIndex)) return true
-            if (tokens[i].isYear && !capitals) return false
+            // `Movie.PROPER.2019`, but `Dark.WEB.2019`: a source comes after the year.
+            if (tokens[i].isYear && (!capitals || token.core == "web")) return false
             i++
         }
         return false
@@ -545,7 +575,7 @@ object VideoNames {
     private fun yearRangeAt(tokens: List<Token>, index: Int): Boolean {
         val next = tokens.getOrNull(index + 1) ?: return false
         val after = tokens.getOrNull(index + 2)
-        return next.isDash && after?.isYear == true && after.text.toInt() > tokens[index].text.toInt()
+        return next.isDash && after?.isYear == true && after.yearValue > tokens[index].yearValue
     }
 
     /**
@@ -565,7 +595,7 @@ object VideoNames {
         if (laterTag) return true
         return index == tokens.lastIndex &&
             text.substring(0, token.start).containsSceneSeparator() &&
-            token.text.toInt() <= BareYearCeiling
+            token.yearValue <= BareYearCeiling
     }
 
     /** `Movie.Imax.2018.1080p`: a year after the cut counts only where tags surround it. */
@@ -588,7 +618,7 @@ object VideoNames {
     }
 
     private fun dateTag(tokens: List<Token>, index: Int): String =
-        "${tokens[index].text}-${tokens[index + 1].text}-${tokens[index + 2].text}"
+        "${tokens[index].yearValue}-${tokens[index + 1].text}-${tokens[index + 2].text}"
 
     private fun episodeAt(tokens: List<Token>, index: Int, first: Int, strippedGroup: Boolean): Episode? {
         val token = tokens[index]
@@ -695,8 +725,8 @@ object VideoNames {
         val match = AnimeEpisode.matchEntire(number.core) ?: return null
         if (number.isYear) return null
         val following = tokens.getOrNull(index + 2)
-        // `Rocky - 2 (1979)` is a sequel: an episode is never followed by a year.
-        if (following?.isYear == true) return null
+        // `Rocky - 2 (1979)` is a sequel; `[Group] Show - 01 (2019)` an episode.
+        if (following?.isYear == true && !strippedGroup) return null
         val tagsFollow = following != null &&
             (following.kind.isTag || following.group >= 0 || following.core in AnimeEpisodeTails ||
                 (following.isDash && strippedGroup))
@@ -729,25 +759,44 @@ object VideoNames {
         }
         if (to <= from) return ""
         val region = text.substring(from, to)
-        // A name spaced by hand keeps its punctuation (`Monsters, Inc.`, `Ready or Not...`); only
-        // a dot that joins it straight to the next token is a separator.
+        // A name spaced by hand keeps its punctuation: `Monsters, Inc.`, `Ready or Not...`.
         val spaced = '_' !in region && isHandSpaced(text)
-        val raw = if (spaced) {
-            val edge: (Char) -> Boolean = { it.isWhitespace() || it == ',' || it == '|' || it in Dashes }
-            val trimmedEnd = region.trimEnd(edge)
-            val after = from + trimmedEnd.length
-            // `Title. 1988. 1080p.`: dots and spaces together are this name's separators.
-            val joinsNext = after < text.length && !text[after].isWhitespace() || DotSpace.findAll(text).count() >= 3
-            (if (joinsNext) trimmedEnd.trimEnd { it == '.' || edge(it) } else trimmedEnd).trimStart(edge)
+        val separated = if (spaced) {
+            spacedSeparators(region.trim { it.isWhitespace() || it == ',' || it == '|' || it in Dashes })
         } else {
-            region.trim { isSeparator(it) || it in Dashes }
+            readableSeparators(region.trim { isSeparator(it) || it in Dashes })
         }
-        val separated = if (spaced) raw.replace(SpacedNameDot, " ") else readableSeparators(raw)
         var cleaned = unwrapBrackets(balanceBrackets(separated).cleanSpacing())
             .trim { it.isWhitespace() || it in TitleEdgePunctuation }
             .cleanSpacing()
         if (cut && dropArticle) cleaned = dropDanglingArticle(cleaned)
+        // `#Jawan #2023 #Hindi 720p`: hashtags throughout are the name's separators; `#Alive` is a title.
+        if (tokens.count { it.text.startsWith('#') } >= 2) cleaned = cleaned.replace(Hashtag, "").cleanSpacing()
         return titleCaseIfLowercase(cleaned)
+    }
+
+    /**
+     * In a name spaced by hand a dot is punctuation where a space, a bracket or another dot
+     * follows it (`Mr. Nobody`, `Ready or Not...`, `(Your Name.)`), inside initials (`K.G.F`) and
+     * between digits (`4.20`); one joining two words is a separator (`Vol.1`, `Plan B.The`). A
+     * trailing dot stays only on an abbreviation, initials or an ellipsis (`Monsters, Inc.`).
+     */
+    private fun spacedSeparators(text: String): String {
+        val protected = BooleanArray(text.length)
+        InitialsRun.findAll(text).forEach { match -> match.range.forEach { protected[it] = true } }
+        val out = StringBuilder(text.length)
+        text.forEachIndexed { i, char ->
+            val previous = text.getOrNull(i - 1)
+            val next = text.getOrNull(i + 1)
+            val punctuation = protected[i] || next == null || next.isWhitespace() || next == '.' || previous == '.' ||
+                next in CloseBrackets || (previous?.isDigit() == true && next.isDigit())
+            out.append(if (char == '.' && !punctuation) ' ' else char)
+        }
+        val title = out.toString().trimEnd()
+        if (!title.endsWith('.') || title.endsWith("...")) return title
+        val lastWord = title.trimEnd('.').substringAfterLast(' ')
+        val kept = InitialsRun.matches(lastWord + ".") || lastWord.lowercase(Locale.ROOT) in DotAbbreviations
+        return if (kept) title else title.trimEnd { it == '.' || it.isWhitespace() }
     }
 
     /** More spaces than dots between words: `Jr. (2020)` is spaced, `Safe .Title.2024.1080p` dotted. */
@@ -950,9 +999,11 @@ object VideoNames {
     private const val TitleEdgePunctuation = "-–—:;,~/|="
 
     private val WhitespaceRun = Regex("\\s+")
-    /** In a hand-spaced name, `Movie.Name`, `park.3iz6` and ` .Name` are still separators. */
-    private val SpacedNameDot = Regex("(?<=\\p{L}[\\p{L}\\p{N}]|\\p{N}\\p{L})\\.(?=[\\p{L}\\p{N}]{2})|(?<=[\\p{L}\\p{N}]{2})\\.(?=\\p{L}[\\p{L}\\p{N}])|(?<=\\s)\\.+(?=[\\p{L}\\p{N}])")
-    private val DotSpace = Regex("\\.\\s")
+    private val InitialsRun = Regex("(?<![\\p{L}\\p{N}])(?:\\p{L}\\.){2,}\\p{L}?(?![\\p{L}\\p{N}])")
+    private val Hashtag = Regex("(?<![\\p{L}\\p{N}])#(?=[\\p{L}\\p{N}])")
+    private val DotAbbreviations = setOf(
+        "inc", "jr", "sr", "co", "ltd", "st", "vs", "mr", "mrs", "ms", "dr", "vol", "no", "pt", "bros", "corp",
+    )
     private val Initials = Regex("^(?:\\p{L}\\.){2,}\\p{L}?$")
     private val SceneSeparatorRun = Regex("[._\\s]+")
     private val Digits = Regex("\\d+")
@@ -984,21 +1035,25 @@ object VideoNames {
         Regex("(?i)(?<![\\p{L}\\p{N}])dts[ ._-](hd|x|ma|es)(?![\\p{L}\\p{N}])") to "DTS-$1",
         Regex("(?i)(?<![\\p{L}\\p{N}])true[ ._-]hd(?![\\p{L}\\p{N}])") to "TrueHD",
         Regex("(?i)(?<![\\p{L}\\p{N}])(dvd|br|bd|hd|hdtv|tv|cam|uhd)[ ._-]rip(?![\\p{L}\\p{N}])") to "$1rip",
-        Regex("(?i)(?<![\\p{L}\\p{N}])full[ ._-]hd(?![\\p{L}\\p{N}])") to "FullHD",
-        Regex("(?i)(?<![\\p{L}\\p{N}])ultra[ ._-]hd(?![\\p{L}\\p{N}])") to "UltraHD",
-        Regex("(?i)(?<![\\p{L}\\p{N}])dolby[ ._-](atmos|digital)(?:[ ._-]plus)?(?![\\p{L}\\p{N}])") to "Dolby$1",
-        Regex("(?i)(?<![\\p{L}\\p{N}])open[ ._-]matte(?![\\p{L}\\p{N}])") to "OpenMatte",
-        Regex("(?i)(?<![\\p{L}\\p{N}])imax[ ._-]enhanced(?![\\p{L}\\p{N}])") to "ImaxEnhanced",
-        Regex("(?i)(?<![\\p{L}\\p{N}])full[ ._-]movie(?![\\p{L}\\p{N}])") to "FullMovie",
-        Regex("(?i)(?<![\\p{L}\\p{N}])hbo[ ._-]max(?![\\p{L}\\p{N}])") to "HboMax",
+        // `Full HD`, `Dolby Atmos`: two-word tags read as one, but only after a title has begun,
+        // since `Full Movie (2019)` and `Ultra HD Planet` are names too.
+        Regex("(?i)(?<=[\\p{L}\\p{N}\\])][ ._\\-\\[(]{1,3})full[ ._-]hd(?![\\p{L}\\p{N}])") to "FullHD",
+        Regex("(?i)(?<=[\\p{L}\\p{N}\\])][ ._\\-\\[(]{1,3})ultra[ ._-]hd(?![\\p{L}\\p{N}])") to "UltraHD",
+        Regex("(?i)(?<=[\\p{L}\\p{N}\\])][ ._\\-\\[(]{1,3})dolby[ ._-](atmos|digital)(?:[ ._-]plus)?(?![\\p{L}\\p{N}])") to "Dolby$1",
+        Regex("(?i)(?<=[\\p{L}\\p{N}\\])][ ._\\-\\[(]{1,3})open[ ._-]matte(?![\\p{L}\\p{N}])") to "OpenMatte",
+        Regex("(?i)(?<=[\\p{L}\\p{N}\\])][ ._\\-\\[(]{1,3})imax[ ._-]enhanced(?![\\p{L}\\p{N}])") to "ImaxEnhanced",
+        Regex("(?i)(?<=[\\p{L}\\p{N}\\])][ ._\\-\\[(]{1,3})full[ ._-]movie(?![\\p{L}\\p{N}])") to "FullMovie",
+        Regex("(?i)(?<=[\\p{L}\\p{N}\\])][ ._\\-\\[(]{1,3})hbo[ ._-]max(?![\\p{L}\\p{N}])") to "HboMax",
         Regex("(?i)(?<![\\p{L}\\p{N}])(?:dv|dovi)[ ._-]?p([5-8])(?:\\.\\d)?(?![\\p{L}\\p{N}])") to "DVP$1",
-        Regex("(?i)(?<![\\p{L}\\p{N}])(?:(?:dv|dovi|dolbyvision)[ ._-]?)?profile[ ._-]?([5-8])(?:\\.\\d)?(?![\\p{L}\\p{N}])") to "DVP$1",
+        Regex("(?i)(?<![\\p{L}\\p{N}])(?:dv|dovi|dolbyvision)[ ._-]?profile[ ._-]?([5-8])(?:\\.\\d)?(?![\\p{L}\\p{N}])") to "DVP$1",
         // `2.5GB`, `23.976fps`, `5.1`: a decimal point would split them into a bare number. In
         // `Title.2019.5.1` the dot before is a separator, but in `Vol.1.5.1` it is part of a number.
         Regex("(?i)(?<![\\p{L}\\p{N}])(\\d{1,3})[.,](\\d+) ?(gb|mb|gib|mib|tb|fps|kbps|mbps)(?![\\p{L}\\p{N}])") to "$1p$2$3",
         Regex("(?<![\\p{L}\\p{N}]|\\b\\p{N}{1,2}\\.)([5-7])\\.1(?:ch)?(?![\\p{L}\\p{N}]|\\.\\d)") to "$1p1ch",
         // `60 fps`, `700 MB`: a unit written apart from its number.
-        Regex("(?i)(?<![\\p{L}\\p{N}])(\\d{1,4})[ ._](fps|gb|mb|gib|mib|kbps|mbps)(?![\\p{L}\\p{N}])") to "$1$2",
+        Regex("(?i)(?<![\\p{L}\\p{N}])(\\d{1,3})[ ._](fps|gb|mb|gib|mib|kbps|mbps)(?![\\p{L}\\p{N}])") to "$1$2",
+        // `1080 60fps`: a bare height is a resolution only beside a frame rate; `Room 1080` is a title.
+        Regex("(?i)(?<![\\p{L}\\p{N}])(480|576|720|1080|1440|2160|4320)(?=[ ._-]\\d{2,3}fps(?![\\p{L}\\p{N}]))") to "$1p",
     )
 
     /** Domain endings seen on torrent and streaming-site banners that are not English words. */
@@ -1012,7 +1067,7 @@ object VideoNames {
     private const val Tlds = "$CodeTlds|$WordTlds"
 
     /** Site names that only piracy banners use: `Torrent9.ws Movie`, `OxTorrent.com Movie`. */
-    private const val SiteNameHints = "\\d|torrent|movie|film|flix|rulz|hub|blasters|rockers|tamilmv|cinema"
+    private const val SiteNameHints = "torrent|movie|film|flix|rulz|hub|blasters|rockers|tamilmv|cinema"
 
     /**
      * `www.Site.org - `, `[ www.Site.cd ] -`, `【... www.Site.com】`, `Site.org - `, `www Site tel - `,
@@ -1026,7 +1081,7 @@ object VideoNames {
         Regex("(?i)^\\s*www\\s+[a-z0-9-]+\\s+[a-z]{2,6}\\s+[-–]\\s*"),
         Regex("(?i)^\\s*www_[a-z0-9-]+_(?:$Tlds)_+"),
         Regex("(?i)^\\s*(?:(?:join|via|by|from)\\s+)?(?:tg\\s*)?@[\\p{L}\\p{N}_]+\\s*[-–—:|]+\\s*"),
-        Regex("(?i)^\\s*(?:join|via|by|from)\\s+(?:tg\\s*)?@[\\p{L}\\p{N}_]+[\\s._]+"),
+        Regex("(?i)^\\s*join\\s+(?:tg\\s*)?@[\\p{L}\\p{N}_]+[\\s._]+"),
         Regex("(?i)^\\s*downloaded\\s+from\\s+\\S+\\s*[-–—:|]+\\s*"),
         Regex("(?i)^\\s*(?:yts|yify)[._ ](?:mx|am|ag|lt|rs|bz|pm)(?![a-z0-9])[\\s._\\-–]*"),
     )
@@ -1087,12 +1142,8 @@ object VideoNames {
     /** Tags that may lead a hand-named file: `4K HDR - Movie Name`. */
     private val LeadingTechTags = setOf("4k", "8k", "uhd", "fhd", "qhd", "hd", "hdr", "dv")
 
-    /** `v2`, a re-release's version; `R2J`, a disc region; a bare `1080`. */
-    private val WeakTechPatterns = listOf(
-        Regex("^v\\d$"),
-        Regex("^r\\dj?$"),
-        Regex("^(?:480|576|720|1080|1440|2160|4320)$"),
-    )
+    /** `v2`, a re-release's version; `R2J`, a disc region. */
+    private val WeakTechPatterns = listOf(Regex("^v\\d$"), Regex("^r\\dj?$"))
 
     private val WeakWordTags = setOf(
         "multi", "dual", "audio", "dub", "dubbed", "sub", "subs", "subbed", "subtitled", "subtitles",
