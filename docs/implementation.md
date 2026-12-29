@@ -2586,14 +2586,15 @@ are already in the journal and the detailed log).
   and storage paths are masked to the end of the line. The log contracts above remain the
   first layer. A bundle is private: it never goes into this repository, an issue or a PR.
 
-## Daily log upload and the weekly check
+## Daily log upload and the health check
 
-`docs/design/log-upload.md` is the contract; `docs/health-check.md` describes the weekly check.
+`docs/design/log-upload.md` is the contract; `docs/health-check.md` describes the daily check
+and its Monday weekly review.
 Off until the person sets it up in **Settings › Diagnostics › Daily upload** with a private
 GitHub repository and a fine-grained token (Contents: read and write on that repository only).
 The token is kept only on the phone, AES-GCM under a non-exportable Keystore key, and never
 enters a build, a log line or a batch (`LogMasker` masks GitHub token shapes first). Once a
-day, on an unmetered network and never while a cast, TV update, TV setup or self-update is
+day, on any non-roaming network (at most 1 MiB of gzip per run when metered) and never while a cast, TV update, TV setup or self-update is
 busy, the phone builds one masked batch of every phone and TV line it has not sent yet (per
 device and section cursors), gzips it into parts of at most 700 KiB in a local outbox, and
 `PUT`s them through the Contents API as `logs/<yyyy>/<MM>/<dd>/<batch>-p<k>of<n>.txt.gz`. The

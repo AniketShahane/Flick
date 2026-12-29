@@ -112,10 +112,11 @@ committed.
   text file with the phone's and every paired TV's logs (`docs/design/logs-channel.md`). When
   the owner shares one, read it from where he put it (Drive or an upload). Bundles are private:
   never commit them or paste unmasked excerpts into issues or PRs.
-- Daily log upload and the weekly health check: once set up in phone **Settings › Diagnostics ›
+- Daily log upload and the daily health check: once set up in phone **Settings › Diagnostics ›
   Daily upload**, the phone uploads masked phone + TV log batches to a private GitHub repository
-  (`docs/design/log-upload.md`); a weekly session runs `scripts/health/flick_health.py` on them
-  and follows `docs/health-check.md`. Uploaded logs are private like bundles.
+  (`docs/design/log-upload.md`); a daily session (plus a weekly review on Mondays) runs
+  `scripts/health/flick_health.py` on them and follows `docs/health-check.md`. Uploaded logs are
+  private like bundles.
 - Releases also wait for the **cast check** (`.github/workflows/cast-check.yml`, a job of Build):
   a phone emulator and a TV emulator on one shared virtual Wi-Fi cast the release builds end to
   end (pair, play, seek, skip, subtitles, audio track, stop, resume). The `:e2e` UiAutomator
