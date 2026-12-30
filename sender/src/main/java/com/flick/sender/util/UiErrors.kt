@@ -7,6 +7,9 @@ import androidx.annotation.VisibleForTesting
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.flow.first
 
 /**
  * `ui_error` (log-upload contract §3): one journal line for every error or failure the person
@@ -66,7 +69,9 @@ object UiErrors {
  * Records [what] once each time it appears: a null [what] is nothing on screen, and a change
  * of [what] or [key] is a new appearance. Recomposition alone never records. [oncePerProcess]
  * records each [what] and [cause] only the first time this process shows it. Never call this
- * from a lazy row, which leaves composition when it scrolls away.
+ * from a lazy row, which leaves composition when it scrolls away. Composition keeps running
+ * while the Activity is stopped, so a message that appears off screen is recorded only once
+ * the screen is back and it is still there.
  */
 @Composable
 fun ReportUiError(
@@ -78,7 +83,9 @@ fun ReportUiError(
 ) {
     if (what == null) return
     val context = LocalContext.current
-    LaunchedEffect(where, what, key) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(where, what, key, lifecycle) {
+        lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.STARTED) }
         if (oncePerProcess) UiErrors.shownOnce(context, where, what, cause) else UiErrors.shown(context, where, what, cause)
     }
 }

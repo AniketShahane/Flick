@@ -60,7 +60,10 @@ and readers take both as unknown). Existing events stay as they are.
 | `log_upload` | phone | each upload run (§7) | `result`, `files`, `batch_kb`, `outbox`, `token_days`, `metered` |
 
 `ui_error` is written by one helper per app that takes the `@StringRes` id and the screen,
-so a new error message cannot be shown without its line. Detailed-log (`FlickLog`) lines may
+so a new error message cannot be shown without its line. Composition keeps running while the
+app is in the background, so a message composed while the Activity is stopped is written only
+once the screen is back (STARTED) with the message still on it; one that comes and goes unseen
+writes nothing. Detailed-log (`FlickLog`) lines may
 add context, still masked later. The detailed log's crash head is `[crash] uncaught thread=…
 type=…` on the phone and `[crash] thread=… type=…` on the TV.
 
