@@ -5,12 +5,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.flick.receiver.R
 import com.flick.receiver.player.BandNotice
 import com.flick.receiver.session.ReceiverErrorFace
 import com.flick.receiver.ui.components.LocalShellRetained
 import com.flick.receiver.ui.screens.BandNoticeSlot
 import com.flick.receiver.ui.screens.ErrorScreen
 import com.flick.receiver.ui.theme.FlickTvTheme
+import com.flick.receiver.util.LogUiError
 import com.flick.receiver.util.UiError
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -57,6 +63,32 @@ class UiErrorOnceTest {
         retained = true
         composeRule.waitForIdle()
         assertEquals(listOf("error_link_lost_title"), seen.toList())
+    }
+
+    @Test
+    fun anErrorThatAppearsWhileStoppedIsLoggedOnlyOnceTheScreenIsBack() {
+        val owner = object : LifecycleOwner {
+            val registry = LifecycleRegistry(this)
+            override val lifecycle: Lifecycle get() = registry
+        }
+        composeRule.runOnIdle { owner.registry.currentState = Lifecycle.State.CREATED }
+        var lost by mutableStateOf(false)
+        composeRule.setContent {
+            CompositionLocalProvider(LocalLifecycleOwner provides owner) {
+                if (lost) LogUiError(where = "library", what = R.string.libui_reconnecting)
+            }
+        }
+        // Flick on the TV is in the background: the link drops and comes back unseen.
+        lost = true
+        composeRule.waitForIdle()
+        lost = false
+        composeRule.waitForIdle()
+        lost = true
+        composeRule.waitForIdle()
+        assertEquals(emptyList<String>(), seen.toList())
+        composeRule.runOnIdle { owner.registry.currentState = Lifecycle.State.STARTED }
+        composeRule.waitForIdle()
+        assertEquals(listOf("libui_reconnecting"), seen.toList())
     }
 
     @Test

@@ -7,6 +7,9 @@ import androidx.annotation.VisibleForTesting
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.flow.first
 
 /**
  * log-upload §3 `ui_error`: every error or failure this TV shows, by the string resource's entry
@@ -47,10 +50,16 @@ object UiError {
 
 /**
  * Records [what] once each time it appears: a recomposition is not a new appearance, but [what],
- * [cause] or [key] changing while shown is, as is leaving and coming back.
+ * [cause] or [key] changing while shown is, as is leaving and coming back. Composition keeps
+ * running while the Activity is stopped, so a message that appears off screen is recorded only
+ * once the screen is back and it is still there.
  */
 @Composable
 fun LogUiError(where: String, @StringRes what: Int, cause: String = UiError.NONE, key: Any? = null) {
     val context = LocalContext.current
-    LaunchedEffect(where, what, cause, key) { UiError.shown(context, where, what, cause) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(where, what, cause, key, lifecycle) {
+        lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.STARTED) }
+        UiError.shown(context, where, what, cause)
+    }
 }

@@ -1,8 +1,13 @@
 package com.flick.sender.util
 
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
 import android.content.Context
 import com.flick.sender.R
@@ -91,6 +96,37 @@ class UiErrorsTest {
         shown.value = R.string.subs_error_rate
         rule.waitForIdle()
         assertEquals(listOf("subs_online_no_key", "subs_online_no_key", "subs_error_rate"), lines.map { it["what"] })
+    }
+
+    @Test fun anErrorThatAppearsOffScreenIsRecordedOnlyOnceTheScreenIsBack() {
+        val owner = object : LifecycleOwner {
+            val registry = LifecycleRegistry(this)
+            override val lifecycle: Lifecycle get() = registry
+        }
+        rule.runOnIdle { owner.registry.currentState = Lifecycle.State.CREATED }
+        val shown = mutableStateOf<Int?>(null)
+        rule.setContent {
+            CompositionLocalProvider(LocalLifecycleOwner provides owner) {
+                ReportUiError(where = "connect", what = shown.value)
+            }
+        }
+        // Stopped: an error that comes and goes was never seen.
+        shown.value = R.string.subs_error_rate
+        rule.waitForIdle()
+        shown.value = null
+        rule.waitForIdle()
+        // Stopped again: this one is still there when the screen comes back.
+        shown.value = R.string.subs_online_no_key
+        rule.waitForIdle()
+        assertEquals(0, lines.size)
+        rule.runOnIdle { owner.registry.currentState = Lifecycle.State.STARTED }
+        rule.waitForIdle()
+        assertEquals(listOf("subs_online_no_key"), lines.map { it["what"] })
+        // Going away and back with the same message on screen is not a new appearance.
+        rule.runOnIdle { owner.registry.currentState = Lifecycle.State.CREATED }
+        rule.runOnIdle { owner.registry.currentState = Lifecycle.State.RESUMED }
+        rule.waitForIdle()
+        assertEquals(1, lines.size)
     }
 
     @Test fun aNewKeyIsANewAppearanceOfTheSameMessage() {
