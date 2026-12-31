@@ -61,6 +61,11 @@ NORMAL_EXITS = {
 HIGH_EXITS = {"ANR", "CRASH", "CRASH_NATIVE"}
 MEDIUM_EXITS = {"LOW_MEMORY", "EXCESSIVE_RESOURCE_USAGE", "INITIALIZATION_FAILURE", "DEPENDENCY_DIED"}
 CACHED_IMPORTANCE = 400  # ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED
+
+
+def background_exit(x: dict) -> bool:
+    """A non-crash exit of a cached process (importance 400 and above)."""
+    return x["reason"] not in HIGH_EXITS and x.get("importance") is not None and x["importance"] >= CACHED_IMPORTANCE
 # Per-event vocabularies, read from the emitters (see the module docstring of each list).
 # audio_track result (receiver AudioTrackPick + "unconfirmed"): only these are failures.
 AUDIO_OK = {"apply", "already_selected", "ok"}
@@ -1105,7 +1110,9 @@ def analyze(loaded: Loaded, since: int | None, until: int | None, ref_ms: int, b
         "anrs": len(anrs),
         "anr_frames": dict(Counter(a["frame"] for a in anrs if a.get("frame")).most_common()),
         "exits_by_reason": {d: dict(Counter(x["reason"] for x in exits if x["device"] == d).most_common()) for d in devices},
-        "abnormal_exits": sum(1 for x in exits if x["reason"] not in NORMAL_EXITS),
+        # A cached process reclaimed in the background is Android's normal housekeeping, not a failure.
+        "abnormal_exits": sum(1 for x in exits if x["reason"] not in NORMAL_EXITS and not background_exit(x)),
+        "background_exits": sum(1 for x in exits if x["reason"] not in NORMAL_EXITS and background_exit(x)),
         "system_fatal_lines": {d: len(system[d]["fatal"]) for d in devices if d in system},
         "system_anr_lines": {d: len(system[d]["anr"]) for d in devices if d in system},
         "system_error_tags": {d: dict(system[d]["errors"].most_common(top_n)) for d in devices if d in system},
@@ -1347,7 +1354,7 @@ def analyze(loaded: Loaded, since: int | None, until: int | None, ref_ms: int, b
         exit_groups[(x["device"], x["reason"])].append(x)
     for (device, reason), items in exit_groups.items():
         # IMPORTANCE_CACHED (400) and above: Android reclaiming a background process, which is normal.
-        background = all(x["importance"] is not None and x["importance"] >= CACHED_IMPORTANCE for x in items)
+        background = all(background_exit(x) for x in items)
         severity = "high" if reason in HIGH_EXITS else \
             "medium" if reason in MEDIUM_EXITS and not background else "low"
         title = ("Crash exit with no journal crash line (%s)" % device) if reason == "CRASH" else \

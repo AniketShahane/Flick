@@ -517,6 +517,21 @@ class MetricsTest(Fixture):
         self.assertIn("exit:phone:LOW_MEMORY", self.keys(m, "low"))
         self.assertIn("exit:TV 1:LOW_MEMORY", self.keys(m, "medium"))
         self.assertNotIn("(phone)", m["headline"])  # The headline names only high and medium findings.
+        self.assertEqual((m["stability"]["abnormal_exits"], m["stability"]["background_exits"]), (1, 2))
+
+    def test_background_exits_are_no_regression(self):
+        """A day of cached LOW_MEMORY reclaims must not read as abnormal exits getting worse."""
+        def day(start, count):
+            lines = ["%s reason=LOW_MEMORY status=0 importance=400 pss_kb=0 rss_kb=1 description=none" % t(start + h)
+                     for h in range(count)]
+            return batch_text(start + 20, {"phone": {"exits": lines}, "TV 1": {}})
+        self.write_batch(20, day(0, 1))
+        first = self.run_tool(since=t(0), until=t(24))
+        self.write_batch(44, day(24, 6))
+        m = self.run_tool(since=t(24), until=t(48), baseline=first)
+        self.assertEqual(m["stability"]["background_exits"], 6)
+        self.assertEqual(m["stability"]["abnormal_exits"], 0)
+        self.assertNotIn("regression:abnormal_exits", self.keys(m, "medium"))
 
     def test_system_fatal_without_journal_crash(self):
         system = ["%s  100  100 E AndroidRuntime: FATAL EXCEPTION: main" % st(3),
